@@ -35,6 +35,7 @@
 # private captures and reference checkpoints stay in the workspace's tmp/.
 !tools/scenarios.json
 !tools/verify_scenarios.py
+!tools/test_verify_scenarios.py
 
 # 3. Belt and braces: regenerable or retail-derived, named so the intent
 #    survives an edit to the rules above.

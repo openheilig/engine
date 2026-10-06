@@ -46,11 +46,11 @@ This is a **bounded route promise**, not certification of every cell in Ancaria.
 
 Retail's own repeated runs establish temporal/random variability; they do not authorize a blanket pixel allowance or a hidden mask. Store per-region deltas and mean error for diagnosis, but neither a nonzero percentage nor an improved mean error is the release verdict.
 
-`tools/parity/start_scene_gate.sh` in the tools repository is a **historical world-band regression ratchet**. Its nonzero baseline, 0.10 percentage-point tolerance and advisory HUD band mean PASS does **not** establish this contract. The existing engine scenario runner compares engine repeats; its frozen poses and advisory travel pixels do not establish retail equivalence either. Preserve those instruments without relabeling them as the 0.0.1 gate.
+`tools/parity/start_scene_gate.sh` in the tools repository is a **historical world-band regression ratchet**. Its nonzero baseline, 0.10 percentage-point tolerance and advisory HUD band mean PASS does **not** establish this contract. The engine's former pre-drive/frozen-pose/advisory-travel repeat runner also did not establish retail equivalence. The 2026-10-06 schema2 replacement validates ordered after-input state/image pairs and strict whole-frame engine repeats, with no advisory travel PASS; that correctness upgrade still does not certify native C0–C5 or waive existing movement/render failures.
 
 ## Frozen showreel route: required evidence before implementation resumes
 
-The opening anchor is known: Seraphim template `hero01.ptx`, chapel sector 50,39, authored start cell 3236,2511 and quest 1's `novizin1` handle (`res:17095`, creature 679, destination 3237,2514). That is **not yet a recovered end-to-end quest/combat route**.
+The opening anchor is known: Seraphim template `hero01.ptx`, chapel sector50,39, authored start cell3236,2511 and quest1's `novizin1` handle (`res:17095`, creature679, destination3237,2514). Native tag9 binding and ordinary `exit01` acknowledgement are source-cross-checked and observed: quest1 finishes successfully, quest9 starts, and the novice rebinds to `auftrag09`. Six authored `tot1` robber callbacks are the selected encounter, not quest74. **The native continuous C0–C5 reference is now observed and its input routes are declared; this freezes the oracle, not a claim that the engine implements or matches it.**
 
 The first release-blocking work item records the actual retail opening and freezes the following route manifest from observed behavior:
 
@@ -97,6 +97,52 @@ Do not reopen all eight classes, optional movies, arbitrary mod APIs or campaign
 The development snapshot is not a completed 0.0.1 candidate. A fresh 1024×768 Forward+/Vulkan production run opened the Seraphim world, accepted a click (`click_goal` cell 3243,2508), and displayed the `I` inventory panel. Actual presented frames showed an obscured hero and a text-only empty inventory. The run used Dummy audio and the retail configuration had sound muted; it does not prove audible playback. Startup also printed repeated IDLE↔WALK transitions. These observations block fidelity/travel/presentation claims; they are not causes inferred from pixels.
 
 Source includes authoritative session/item/progression work, selected-class dialogue/talk integration, native-body mappings, data-only profiles, engine-owned saves, audio and movie paths. Presence and component checks do not establish the combined C0–C5 journey. Remaining exact causal/timing/UI/stat/save contracts must pass the gates above. No 0.0.1 tag, finished reel or full-game parity claim is authorized by repository publication.
+
+### Oracle correctness and native recovery — 2026-10-06
+
+The scenario runner now refuses unknown selection, incomplete loading/state,
+wrong actor/profile/binding identity, stale or missing image/state pairs and
+any full-frame state/pixel disagreement. A real rendered `click-walk-arrive`
+attempt records actual input and live states, then refuses its final shot
+because no pre-input displacement was observed. This is the correct result
+for the existing travel defect, not permission to loosen arrival. Sixteen
+Python protocol regressions, the GDScript JSON/reference codec and an actual
+held-key camera consumer passed; ordinary `--drive` still captures the reachable
+text-only inventory, without pretending it is the required retail interface.
+
+The owned native observer now binds guarded state to each presented frame,
+records actual event enqueue/drain counts, fails on queue overflow or a missing
+observer, and requires a final capture covering every declared input. Its
+explicit runner pins the executable, owns the passwd-based LGP profile and
+actual game/Xvfb processes, and clones rather than mutates a previous save profile.
+Captures and saves remain private. Capture completeness is not checkpoint acceptance.
+
+Native ordinary right-click changed held sword18 to starting carried torch22;
+ordinary Save wrote an owned retail file. A fresh process restored the compared
+live/max/cache HP119, XP50, selected carried/held references, position,
+quest/journal/dialogue bindings and remaining five robber callbacks. Subsequent
+ordinary walking changed layer1→0 with XP/counter unchanged. These are real
+inventory/persistence component witnesses, **not** the approved C4–C5 chain:
+that source save originated after a death/recovery, and the torch is starting
+inventory rather than a proved generated drop. A separate native fight observed
+XP35, one removed robber callback and liveHP92/119 before pausing.
+
+The third LGP HP word is authoritative live HP; positive eased/cache HP cannot
+prove survival. Source-cross-checked reward, randomized generation, ownership,
+auto-equip and action-slot contracts are in the
+[authored native route research](https://github.com/openheilig/research/blob/main/engine/seraphim-native-route.md).
+The continuous native reference now fights actual foes, acquires generated
+armour1535/type6673 and auto-equips it through ordinaryA, saves alive at119HP/
+XP75/group2, then fresh-loads and walks while preserving item bytes/progress.
+Its declared inputs are `tools/drive/menu.sh m001-new`/`m001-load`.
+The native no-item random-outcome control fails C4 rather than receiving a
+fixed drop or reassuring capture PASS. The older starter-torch/death-recovery
+control remains separate; it is not substituted for this successful route.
+
+Remaining blockers are the **actual engine** journey, aligned native/engine
+chronology, full-frame presentation, audible/event parity, complete support/
+trigger coverage and final repeat/package admission. Correct oracle plumbing
+and recovered native causality do not authorize `v0.0.1` or a 1:1 claim.
 
 ## GitHub tracking
 

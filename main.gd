@@ -80,26 +80,24 @@ const BASE_HIDE := []
 var _export_sera := false               ## --export-sera=path: dump the hero mesh as OBJ for Bevy
 var _export_sera_path := ""
 
-# --- E1 semantic scenario state (tools/scenarios.json, tools/checkpoint.gd) ---
-## The scenario triple a --scenario= run carries. Empty in every other mode;
-## read by Checkpoint.capture and printed on the scenario fact lines. A
-## --scenario= without --checkpoint-out= is refused: a scenario run that
-## captures pixels but records no authoritative state is exactly the
-## loading-relative comparison that refused its own repeats.
+# --- Semantic capture protocol (tools/scenarios.json, tools/checkpoint.gd) ---
+var _scenario_requested := false
 var _scenario_name := ""
 var _scenario_route := ""
-var _scenario_checkpoint := ""
-var _scenario_expect := {}              ## the manifest's expect block for this scenario
-var _scenario_steps := []               ## the manifest's drive steps, handed to Drive.run
-var _scenario_shots: Array[int] = []    ## the manifest's shots, milliseconds from settle
-var _checkpoint_path := ""              ## --checkpoint-out=PATH: the JSON sidecar destination
-var _checkpoint_ref := ""               ## --checkpoint-ref=PATH: reference to compare against
-var _checkpoint_made := false           ## true once world_moved() has run -- a scenario
-                                        ## run that never reaches its checkpoint must
-                                        ## refuse, not quietly capture
-var _scenario_freeze_at := NAN          ## manifest freeze_anim: park every rig at this
-                                        ## clip time before checkpoint+shots so pixel
-                                        ## repeats compare the same pose (NAN = no freeze)
+var _scenario_checkpoints: Dictionary = {}
+var _scenario_steps: Array = []
+var _scenario_shots: Array[int] = []
+var _scenario_run_id := ""
+var _scenario_identity: Dictionary = {}
+var _scenario_reference: Dictionary = {}
+var _scenario_capture_index := 0
+var _scenario_click_goal := PathWindow.NO_GOAL
+var _scenario_click_goal_count := 0
+var _scenario_initial_cell := Vector2.INF
+var _checkpoint_path := ""
+var _checkpoint_ref := ""
+var _checkpoint_made := false
+var _scenario_freeze_at := NAN  ## Input-free stills only; never moving routes.
 ## P1: --save=PATH writes a session snapshot at the settle boundary and
 ## quits; --load=PATH restores one before the first streamed frame. Both
 ## are ordinary CLI flags, not scenario-only -- a save that only works
@@ -796,7 +794,10 @@ func _ready() -> void:
 		elif a.begins_with("--falsify="):
 			_falsify_tick = int(a.trim_prefix("--falsify="))
 		elif a.begins_with("--scenario="):
+			_scenario_requested = true
 			_scenario_name = a.trim_prefix("--scenario=")
+		elif a.begins_with("--scenario-run-id="):
+			_scenario_run_id = a.trim_prefix("--scenario-run-id=")
 		elif a.begins_with("--checkpoint-out="):
 			_checkpoint_path = a.trim_prefix("--checkpoint-out=")
 		elif a.begins_with("--checkpoint-ref="):
@@ -832,37 +833,67 @@ func _ready() -> void:
 		_sim.interior = Interior.new(world, statics,
 			Sacred.Triggers.new(install.path_join("world/triggers.pak")))
 
-	# E1: resolve the scenario from the manifest BEFORE any mode dispatch, so
-	# an ill-formed scenario name or a missing sidecar destination fails the
-	# run at parse time rather than after minutes of streaming.
-	if _scenario_name != "":
-		if _checkpoint_path == "":
-			push_error("scenario: --scenario=%s without --checkpoint-out= is refused -- "
-				+ "a pixel-only scenario run is the failure mode this harness exists to prevent"
-				% _scenario_name)
+	# Resolve explicit scenario identity before mode dispatch. An empty flag
+	# is not ordinary play, and a route without required captures is refused.
+	if not _scenario_requested and (_checkpoint_path != "" or _checkpoint_ref != "" \
+			or _scenario_run_id != ""):
+		push_error("scenario: checkpoint/run identity flags require --scenario")
+		get_tree().quit(1)
+		return
+	if _scenario_requested:
+		if _scenario_name.is_empty() or _checkpoint_path.is_empty() or _scenario_run_id.is_empty():
+			push_error("scenario requires nonempty --scenario, --checkpoint-out and --scenario-run-id")
+			get_tree().quit(1)
+			return
+		for argument: String in OS.get_cmdline_user_args() + OS.get_cmdline_args():
+			if argument.begins_with("--drive=") or argument.begins_with("--shots=") \
+					or argument.begins_with("--drive-out=") or argument.begins_with("--drive-clock="):
+				push_error("scenario: input/shot timeline is owned by the manifest; overrides are refused")
+				get_tree().quit(1)
+				return
+		if not _checkpoint_path.is_absolute_path() or _checkpoint_path.begins_with("res://") \
+				or _checkpoint_path.begins_with("user://"):
+			push_error("scenario: checkpoint output must be an explicit private absolute path")
+			get_tree().quit(1)
+			return
+		_checkpoint_path = _checkpoint_path.simplify_path()
+		var checkout := ProjectSettings.globalize_path("res://").trim_suffix("/")
+		if _checkpoint_path == checkout or _checkpoint_path.begins_with(checkout + "/"):
+			push_error("scenario: capture artifacts must stay outside the engine checkout")
 			get_tree().quit(1)
 			return
 		var manifest := _load_scenario_manifest("res://tools/scenarios.json")
-		if manifest.is_empty():
+		var definitions: Variant = manifest.get("scenarios")
+		if not definitions is Array or definitions.is_empty():
+			push_error("scenario: empty/malformed manifest selection")
 			get_tree().quit(1)
 			return
-		var found := false
-		for s: Dictionary in manifest.get("scenarios", []):
-			if str(s.get("name", "")) == _scenario_name:
-				_scenario_route = str(s.get("route", "default"))
-				_scenario_checkpoint = _scenario_name
-				_scenario_expect = s.get("checkpoint", {})
-				_scenario_steps = s.get("steps", [])
-				for m in s.get("shots_ms", []):
-					_scenario_shots.append(int(m))
-				if s.has("freeze_anim"):
-					_scenario_freeze_at = float(s["freeze_anim"])
-				found = true
-				break
-		if not found:
-			push_error("scenario: '%s' is not in tools/scenarios.json" % _scenario_name)
+		var selected: Dictionary = {}
+		var names: Dictionary = {}
+		for definition: Variant in definitions:
+			if not definition is Dictionary:
+				push_error("scenario: malformed definition")
+				get_tree().quit(1)
+				return
+			var error := ScenarioCheckpoint.validate_scenario(definition)
+			if error != "" or names.has(definition.get("name")):
+				push_error("scenario: %s" % (error if error != "" else "duplicate name"))
+				get_tree().quit(1)
+				return
+			names[definition["name"]] = true
+			if definition["name"] == _scenario_name:
+				selected = definition
+		if selected.is_empty() or selected["class"] != _start_class or selected["campaign"] != _campaign:
+			push_error("scenario: unknown route or selected class/campaign mismatch")
 			get_tree().quit(1)
 			return
+		_scenario_route = selected["route"]
+		_scenario_checkpoints = selected["checkpoints"]
+		_scenario_steps = selected["steps"]
+		for time: Variant in selected["shots_ms"]:
+			_scenario_shots.append(int(time))
+		if selected.has("freeze_anim"):
+			_scenario_freeze_at = float(selected["freeze_anim"])
 		print("scenario\tname=%s\troute=%s\tsteps=%d\tshots=%d\tout=%s" % [
 			_scenario_name, _scenario_route, _scenario_steps.size(),
 			_scenario_shots.size(), _checkpoint_path])
@@ -1148,19 +1179,16 @@ func _ready() -> void:
 		# at once, and the process streams forever at 99% CPU until an outer
 		# timeout kills it with no PNG written -- which is exactly how this
 		# harness broke.
-		await Drive.run(self, OS.get_cmdline_user_args() + OS.get_cmdline_args())
-	elif _scenario_name != "":
-		await _run_scenario()
+		var result: Dictionary = await Drive.run(self, OS.get_cmdline_user_args() + OS.get_cmdline_args())
+		if not result["ok"]:
+			push_error("drive: %s" % result["error"])
+		get_tree().quit(0 if result["ok"] else 1)
 	else:
 		await _maybe_screenshot()
 
 
-## --- E1: the scenario runner. Parses the manifest ONCE, refuses an
-## ill-formed scenario before any capture, settles production readiness,
-## drives the manifest's steps through the SAME Drive grammar, then writes
-## the checkpoint sidecar and compares it against the reference when one was
-## given. A scenario without --checkpoint-out= never reaches here: parse
-## refused it, so a pixel-only run cannot masquerade as a scenario run.
+## Scenario definitions and ordered capture envelopes are schema 2. Old
+## pre-input checkpoints cannot be silently interpreted as per-image state.
 func _load_scenario_manifest(path: String) -> Dictionary:
 	var f := FileAccess.open(path, FileAccess.READ)
 	if f == null:
@@ -1171,8 +1199,8 @@ func _load_scenario_manifest(path: String) -> Dictionary:
 	if typeof(parsed) != TYPE_DICTIONARY:
 		push_error("scenario: %s is not a JSON object" % path)
 		return {}
-	if int(parsed.get("schema", -1)) != 1:
-		push_error("scenario: manifest schema %s is not 1 -- refusing to guess the format" % str(parsed.get("schema")))
+	if parsed.get("schema") != ScenarioCheckpoint.SCHEMA:
+		push_error("scenario: unsupported manifest schema -- refusing to guess the format")
 		return {}
 	return parsed
 
@@ -1228,67 +1256,102 @@ func _session_dict() -> Dictionary:
 
 
 func _run_scenario() -> void:
-	# THE PRECONDITION: the new-game state must actually exist. A scenario
-	# whose world never spawned (no player, no quest log, no cast) has no
-	# semantic content to checkpoint, and capturing that run's pixels would
-	# be exactly the empty-frame comparison E1 exists to prevent.
-	if _player_id == ActorRegistry.INVALID_ID or _quest_log == null:
-		push_error("scenario: no new-game state to checkpoint (player_id=%d, quest_log=%s)"
-			% [_player_id, _quest_log != null])
+	if _session == null or _player_id == ActorRegistry.INVALID_ID \
+			or _quest_log == null or not _checkpoint_made:
+		push_error("scenario: no authoritative new-game state")
 		get_tree().quit(1)
 		return
-	# POSE ALIGNMENT. A looping clip's phase depends on how many wall-clock
-	# frames progressive loading consumed before the settle -- the exact
-	# mechanism that made the old benchmark refuse its own repeats. When the
-	# manifest names a freeze time, every animated rig is parked there BEFORE
-	# the checkpoint and the shots, so `anim_clip_time` is exactly that time
-	# in both runs and the pixel channel compares the same pose.
-	var freeze := _scenario_freeze_at
-	if not is_nan(freeze):
-		var pmv: ModelView = null
-		if _player_view != null:
-			pmv = _player_view.node as ModelView
-		if pmv != null:
-			pmv.freeze_anim(freeze)
-		for id: int in _scripted_views:
-			var svm: ModelView = _scripted_views[id].node as ModelView
-			if svm != null:
-				svm.freeze_anim(freeze)
-	var c: ScenarioCheckpoint = ScenarioCheckpoint.new()
-	c.capture(self)
-	if not _checkpoint_made:
-		push_error("scenario: checkpoint captured but world_moved() never ran -- refusing")
+	if not _hero_path.is_empty() or not _save_path.is_empty() or not _load_path.is_empty() \
+			or _has_spawn_override or _opening_walk != Vector2i.ZERO:
+		push_error("scenario: undeclared hero/save/spawn/opening input changes route identity")
 		get_tree().quit(1)
 		return
-	var err: String = c.save(_checkpoint_path)
-	if err != "":
-		push_error("scenario: checkpoint write failed: %s" % err)
+	var hero := Sacred.Hero.new(_session.install.path_join("templates").path_join(_start_template))
+	if not hero.found or hero.attributes().size() < 4 or hero.class_dir() != _start_class:
+		push_error("scenario: selected retail hero template is missing/invalid; no fallback qualification")
 		get_tree().quit(1)
 		return
-	print("scenario\tcheckpoint=%s\tsim_tick=%d\tcell=%.6f,%.6f\thp=%d\tcast=%d\tquests=%d"
-		% [_checkpoint_path, c.sim_tick, c.player_cell.x, c.player_cell.y,
-		c.player_hp, c.cast_handles.size(), c.quest_states.size()])
+	_scenario_identity = {
+		"engine_root": ProjectSettings.globalize_path("res://").trim_suffix("/"),
+		"install_root": _session.install,
+		"profile": _session.content_identity(),
+		"class": _start_class, "campaign": _campaign, "template": _start_template,
+	}
+	var declared_freeze: Variant = null if is_nan(_scenario_freeze_at) else _scenario_freeze_at
 	if _checkpoint_ref != "":
-		var ref: ScenarioCheckpoint = ScenarioCheckpoint.from_dict(_read_json(_checkpoint_ref))
-		var why: String = c.compare_against(ref)
-		if why != "":
-			push_error("scenario: REFUSED -- %s" % why)
+		_scenario_reference = _read_json(_checkpoint_ref)
+		var reference_error := ScenarioCheckpoint.reference_error(_scenario_reference, {
+			"identity": _scenario_identity, "scenario": _scenario_name,
+			"route": _scenario_route, "steps": _scenario_steps,
+			"shots_ms": _scenario_shots, "freeze_anim": declared_freeze})
+		if reference_error != "":
+			push_error("scenario: %s" % reference_error)
 			get_tree().quit(1)
 			return
-		print("scenario\tstate_match\tcheckpoint=%s" % _checkpoint_ref)
-	# Pixel capture rides AFTER the state gate, so a state mismatch never
-	# produces a PNG that could be mistaken for the reference.
-	if not _scenario_shots.is_empty():
-		var dir := _checkpoint_path.get_base_dir()
-		var script := ""
-		for s: Dictionary in _scenario_steps:
-			script += "%d %s %s; " % [int(s["ms"]), s["verb"], " ".join(
-				PackedStringArray(s["args"].map(func(x) -> String: return str(x))))]
-		await Drive.run(self, ["--drive=" + script, "--shots=" + ",".join(
-			_scenario_shots.map(func(m: int) -> String: return str(m))),
-			"--drive-out=" + dir, "--drive-clock=frames"])
-	else:
-		await _maybe_screenshot()
+	if not is_nan(_scenario_freeze_at):
+		if not _scenario_steps.is_empty():
+			push_error("scenario: refusing to freeze a moving route")
+			get_tree().quit(1)
+			return
+		if _player_view != null and _player_view.node is ModelView:
+			(_player_view.node as ModelView).freeze_anim(_scenario_freeze_at)
+		for id: int in _scripted_views:
+			var model := _scripted_views[id].node as ModelView
+			if model != null:
+				model.freeze_anim(_scenario_freeze_at)
+	var script := ""
+	for step: Dictionary in _scenario_steps:
+		script += "%d %s %s; " % [int(step["ms"]), step["verb"],
+			" ".join(PackedStringArray(step["args"]))]
+	var result: Dictionary = await Drive.run(self, [
+		"--drive=" + script,
+		"--shots=" + ",".join(_scenario_shots.map(func(time: int) -> String: return str(time))),
+		"--drive-out=" + _checkpoint_path.get_base_dir(), "--drive-clock=frames"],
+		_scenario_before_capture)
+	var envelope := {
+		"schema": ScenarioCheckpoint.SCHEMA, "run_id": _scenario_run_id,
+		"identity": _scenario_identity, "scenario": _scenario_name,
+		"route": _scenario_route, "steps": _scenario_steps,
+		"shots_ms": _scenario_shots,
+		"freeze_anim": null if is_nan(_scenario_freeze_at) else _scenario_freeze_at,
+		"complete": result["ok"], "captures": result.get("captures", []),
+	}
+	var error := ScenarioCheckpoint.save_envelope(_checkpoint_path, envelope)
+	if error != "":
+		push_error("scenario: required envelope write failed: %s" % error)
+		get_tree().quit(1)
+		return
+	if not result["ok"]:
+		push_error("scenario: %s" % result["error"])
+		get_tree().quit(1)
+		return
+	print("scenario\tcheckpoint=%s\tcaptures=%d\tcomplete=true" % [
+		_checkpoint_path, result["captures"].size()])
+	get_tree().quit()
+
+
+func _scenario_before_capture(context: Dictionary) -> Dictionary:
+	var checkpoint := ScenarioCheckpoint.new()
+	var error := checkpoint.capture(self)
+	if error == "":
+		error = checkpoint.expect(_scenario_checkpoints.get(str(context["shot_ms"]), {}),
+			_scenario_initial_cell)
+	if error != "":
+		return {"error": "shot %d: %s" % [context["shot_ms"], error]}
+	if context["shot_ms"] == 0 and context["completed_steps"] == 0:
+		_scenario_initial_cell = Vector2(checkpoint.state["player_cell"][0],
+			checkpoint.state["player_cell"][1])
+	var capture := context.duplicate()
+	capture["state"] = checkpoint.state
+	if not _scenario_reference.is_empty():
+		var reference: Variant = _scenario_reference["captures"][_scenario_capture_index]
+		if not ScenarioCheckpoint.matches_json(capture, reference):
+			return {"error": "shot %d: state/time/input reference mismatch" % context["shot_ms"]}
+	_scenario_capture_index += 1
+	print("scenario\tshot=%d\tat=%d\tsteps=%d\tsim_tick=%d\tcell=%s" % [
+		context["shot_ms"], context["at_ms"], context["completed_steps"],
+		checkpoint.state["sim_tick"], str(checkpoint.state["player_cell"])])
+	return {"state": checkpoint.state}
 
 func _initialize_dialogue_runtime(install: String) -> void:
 	if _session == null or not _run_quests:
@@ -1645,6 +1708,9 @@ func _on_move_click(goal: Vector2i) -> void:
 		_sim.pending_goal = goal
 		_sim.pending_goal_tick = -1
 	print("click_goal\tcell=%d,%d\tactor=%d" % [goal.x, goal.y, _player_id])
+	if _scenario_requested:
+		_scenario_click_goal = goal
+		_scenario_click_goal_count += 1
 
 
 ## Door-object transition (retail moveDoorPosition equivalent, generalized).

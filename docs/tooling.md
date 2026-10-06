@@ -42,10 +42,38 @@ Without `--pe-exe`, that PE arm reports SKIP, not cross-build success. Engine-ow
 | Independent reader parity | Agreement on declared sampled inputs from two implementations | All fields/builds or complete gameplay |
 | Record/replay | Repeated simulation intent/output and divergence controls | Native quest causality or correct rendering/audio |
 | Windowed production smoke | The actual commands, frames and state observed | Other unexercised controls, paths or audible playback with Dummy/muted audio |
-| `tools/verify_scenarios.py` | Existing engine spawn/walk repeat workload, subject to the limitations below | A post-walk checkpoint, reference-retail equality or 0.0.1 completion |
+| `tools/verify_scenarios.py` | Strict full-frame engine repeats with one validated after-input state per required image | Native-retail equality or 0.0.1 completion |
 | Tools `parity/start_scene_gate.sh` | Historical world-band regression ratchet | Zero pixel difference, HUD parity or a completed 1:1 reel |
 
-Current scenario limitations are release blockers, not hidden allowances: state is captured before the input drive; declared expected state is not enforced; travel pixels are advisory; the runner has missing-output/empty-selection weaknesses and its advertised reference `--check` mode is not implemented. It assumes the private `godot-port`/`install` workspace aliases and pins the exact Arch Godot build. Do not use a PASS from it as certification of the selected Seraphim route.
+The scenario gate is fail-closed: unknown/empty selections, incomplete loading, invalid state/identity, missing/stale/wrong-size captures, unmet per-shot expectations and any state/pixel mismatch fail with a nonzero exit. No flame budget, animation-time epsilon or advisory travel PASS is permitted. Existing scene/movement/render defects may correctly leave these workloads red; a repeat PASS is not certification of the selected native Seraphim route.
+
+```sh
+python3 /path/to/engine/tools/verify_scenarios.py \
+  --engine-root /path/to/engine --install /path/to/owned/lgp-install \
+  --output-root /private/scenario-runs --scenario click-walk-arrive
+python3 -m unittest discover -s /path/to/engine/tools -p test_verify_scenarios.py
+godot --headless --path /path/to/engine --script res://checks/scenario_checkpoint_check.gd
+```
+
+The current checkout is the default engine root. Install and private output roots are mandatory; no `godot-port` workspace alias or remembered install is used by this runner. It passes the prepared `LC_ALL=C`, `TZ=UTC`, `PYTHONHASHSEED=0` environment to both the version probe and engine subprocesses. Each run uses a unique private directory and input/output nonce. There is no `--check` mode.
+
+Scenario/checkpoint schema 2 replaces the old pre-drive checkpoint completely. `--checkpoint-out=PATH` now writes an ordered envelope with explicit engine/install/content-profile/class/campaign/template identity, route, input timeline, shot list, declared still freeze and `captures`. `complete:true` is written only after every required PNG succeeds; a refused route may retain `complete:false` and its earlier valid capture pairs for private diagnosis, never qualification. Every capture carries requested `shot_ms`, actual `at_ms`, presented frame, completed input count, exact image basename and live state/session. Drive dispatches and flushes inputs before simulation/render and invokes the state callback immediately before saving that frame's image. Only input-free stills may declare `freeze_anim`; driven routes keep motion live. Per-shot `checkpoints` enforce explicit expected fields, required click consequences and final arrival/quiescence against live state. The walk workload also captures shot 0 to prove actual displacement from its observed pre-input state.
+
+Direct engine scenario callers must supply `--scenario-run-id=UNIQUE_ID` together with `--scenario` and `--checkpoint-out`. Optional `--checkpoint-ref` consumes only a complete schema-2 envelope with matching identity/timeline and compares the corresponding after-input capture state/metadata; it is a state gate, not a pixel oracle. Old schema-1 files are refused, not migrated or aliased. Ordinary `--drive`/`--shots` use the same timeline; Drive now returns capture/error ownership to the caller, which exits nonzero on failure. All captures, logs and sidecars remain private, outside the checkout.
+
+The GDScript codec check exercises persisted typed/packed state, exact floating-point round-trip, reference refusals and actual JSON-deserialized scenario admission. Validated integral shot values use one canonical integer lookup; undeclared/noncanonical checkpoint keys, fractional times and booleans are refused. Python protocol regressions exercise the real readers/comparators against authored non-retail fixtures, including inherited opening state, malformed identity/state, stale/missing output and RGB/alpha one-pixel mismatches. The pixel count uses exact per-channel maxima and a histogram, not deprecated pixel iteration or a brightness conversion. Scenario output uses full-precision JSON; state comparisons have no numeric epsilon.
+
+The state reader independently validates mirrored session actor/quest values before type-preserving comparison. Captured dialogue bindings must match the case-insensitive cast membership, refer to a live registry actor unless deleted, and satisfy definition back-references. Multiple NPCs may share a definition; only its retained last-actor back-reference must have a non-deleted binding. Reference admission requires all ten schema-2 fields, including explicit nullable `freeze_anim`; an unrelated field cannot substitute for it.
+
+Held-key durations start at actual input dispatch, not the requested timestamp: a positive sub-frame hold must reach the real held-action consumer even when its first dispatch occurs after the nominal deadline. The rendered, asset-free regression exercises actual `Drive` → `Input` → `IsoCamera` panning (not parsing/mocked events) and requires a graphical renderer:
+
+```sh
+xvfb-run -a -s '-screen 0 1024x768x24' \
+  godot --path /path/to/engine --fixed-fps 60 \
+  --rendering-method forward_plus --rendering-driver vulkan --audio-driver Dummy \
+  --script res://tools/drive_held_action_check.gd
+```
+
 
 The start-scene ratchet permits nonzero disagreement, gates only the world band and can rewrite its tracked baseline on improvement. An existing-directory invocation is therefore not strictly read-only. Preserve its historical measurements; do not silently change the reference/baseline or call the ratchet a strict equality gate.
 
@@ -56,7 +84,7 @@ The start-scene ratchet permits nonzero disagreement, gates only the world band 
 - Explicit-input readers and image analysis are the portable starting points. For example, `python3 TOOLS/parity/png_delta.py PRIVATE/retail.png PRIVATE/port.png --mae` analyzes existing frames without launching either game. Its rounded percentage can print `0.00` for a nonzero changed-pixel count; strict release acceptance must retain the exact count.
 - `SACRED_INSTALL` and `SACRED_PORT` are used by some tools. They are **not universal overrides**, and the engine's install selection is its CLI/config mechanism. Several legacy wrappers still call through private `analysis/tools` aliases. Check the invoked script rather than trusting the old blanket fresh-clone promise.
 - `look.sh`, `shot.sh`, `session.sh`, replay/follow/race drivers and probes launch processes and write output. Some legacy retail drivers also delete shared `/tmp` captures/logs, terminate `sacred`, change persistent retail preferences or use the private `play.sh` launcher. Do not run them as read-only health checks, concurrently against another owned oracle run, or blindly in public CI.
-- Merely setting `TMPDIR` cannot redirect the hardcoded capture/profile paths inside `autopilot.c`. The current private-scratch/process-ownership cutover is still incomplete in that chain. Use the documented private workspace recipe until the whole chain is corrected.
+- Merely setting `TMPDIR` cannot redirect the legacy hardcoded capture/profile chain. The tools `drive/native_route.py` path now explicitly owns its output directory, passwd-based private LGP profile, actual game and Xvfb lifetime; it checks every required frame/state pair, event drain, final-input coverage and qualified bounded item/life witness. This does not silently modernize `look.sh`/`shot.sh`/`session.sh` or turn a complete capture set into accepted C0–C5. See the [native-driver contract](https://github.com/openheilig/tools/blob/main/drive/README.md#native-001-observation).
 - Binary patch/save helpers can mutate their inputs or write executable outputs. `live/patch_1002.py --check` has an explicit no-write mode; its default does not. Read each header and retain originals before an intentionally mutating research operation.
 - Ghidra/IDA rename, type, comment, open, import, patch and save operations are not read-only. A session-list reply is not a successful decompilation or a runtime witness.
 - Old Bevy/OBJ exporter and video-overview probes are not engine prerequisites or exact frame oracles. Bevy stays private; no converted model/video/image is a publication candidate.
@@ -93,6 +121,15 @@ decoded frames, mixer peak 0.537200 and one `extras-smoke` skipped return.
 That is real media-component proof, not world→movie→world or audible
 gameplay-event parity. The normal scene smoke was muted/Dummy and cannot
 inherit the media probe's audio evidence.
+
+Observed on 2026-10-06 after the oracle cutover: the complete component wrapper
+returned `PASS=88 FAIL=0` with the explicit LGP install and owned Gold RUS2.28
+PE fixture, plus16 Python protocol regressions and the GDScript scenario codec.
+Native `continuous-native-08`/`continuous-restart-09` supply the actual recovered
+reference journey, including a naturally generated/auto-equipped item and live
+restart continuation. They do not make the engine's arrival/visibility/UI paths
+qualified; the current real arrival scenario remains red.
+
 
 The layer verifier was also exercised after publication cleanup:
 `files=41 violations=0`, exit 0. A temporary forbidden scene mutation under
