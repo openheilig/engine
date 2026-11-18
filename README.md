@@ -2,20 +2,45 @@
 
 An open reimplementation of the *Sacred Gold* engine on Godot 4.7.
 
-It reads **your own retail install** at runtime and ships none of it — no
-assets, no textures, no models, no audio are contained in or redistributed by
-this repository. Without a legally obtained copy of the game it does nothing.
+It reads **your own retail install** at runtime. No retail archives, executable,
+textures, models or audio are bundled as game resources; without a legally
+obtained copy of the game it does nothing. The documentation screenshots below
+depict retail artwork; they are not runtime assets or an asset licence.
 
 ## Status
 
-Public **development snapshot**, not a released game or a retail-parity
-certificate. The source now supports a bounded Seraphim journey through
-movement, dialogue/quest progression, combat, generated loot, equipment,
-engine-owned Save and fresh-process Load/Continue.
+**Playable early alpha — a working game loop, not a complete Sacred replacement.**
+The strongest end-to-end evidence remains a bounded Seraphim opening:
+movement → NPC dialogue/quests → combat → generated loot → equipment →
+Save → fresh-process Load/Continue. It is more than a world viewer, but complete
+campaigns, all class tutorials and retail parity are not established.
 
-See [current development status](docs/development-status.md) for the supported
-entrypoints, recent verification and known limitations. Older milestone and
-planning documents are historical; they do not certify the current tree.
+This README and its screenshots describe public source revision `82a944b`.
+See [development status](docs/development-status.md) and the
+[parity ledger](docs/parity-ledger.md) for the scope and limits of that snapshot.
+Older milestone/planning documents are historical evidence, not current acceptance.
+
+## Screenshots
+
+Actual OpenHeilig frames from the public checkout, captured on Linux with
+Godot 4.7.2, Forward+/Vulkan and an owned Sacred Gold install. These illustrate
+the build, not a native-retail comparison.
+
+<details>
+<summary>Show screenshots</summary>
+
+![Seraphim outdoors in the chapel courtyard, with the rendered scenery and retail-backed HUD](docs/screenshots/seraphim-outdoors.png)
+
+
+**Inventory and equipment:** the public snapshot's backpack grid and paper doll.
+
+![Backpack grid and equipment paper doll open over the chapel scene](docs/screenshots/inventory.png)
+
+</details>
+
+[Capture provenance and media notice](docs/screenshots/README.md).
+
+## Coverage
 
 Current code is substantially newer than the original world viewer, but
 components, ordinary controls and retail acceptance are different claims:
@@ -34,16 +59,40 @@ components, ordinary controls and retail acceptance are different claims:
 | Menus/movies | Retail-backed main-menu and loading-screen presentation, campaign/load/options flows and explicit movie playback | Complete character-selection/cinematic coverage, menu audio and all retail effects |
 | Mods/cache | Data-only whole-file profiles, exact identity, early mounting and source-keyed derived texture caches | Record merges, media replacements, executable mods or hot reload |
 
-Recent maintained verification: **135 headless checks passed**, with two
-explicit fixture-dependent expected refusals; graphical UI, script
-presentation and recovery-glow checks also passed. These are bounded local
-results, not a promise that every supported class/campaign or every graphical
-fixture passes. The private artifacts and owned retail input are not included.
+### Verification
 
-Performance remains unfinished: sector entry and some simulation updates can
-stall; deferred non-corpse rigs may appear a few frames after sector entry.
-See [provisional presentation limits](docs/parity-ledger.md). No passing check
-count is a claim of 1:1 gameplay or a release-quality frame-time budget.
+Snapshot preparation passed **135 headless checks**, with two explicit
+fixture-dependent expected refusals, plus three graphical checks. These are
+bounded component/integration results, not full-campaign or retail-parity
+acceptance. Private fixtures and retail input are not distributed.
+
+### Unpublished local development
+
+Follow-on work has added persistent backpack cells, capacity refusal, selected
+cell/slot placement, menu music and retail-data action/item cursors in a local
+development worktree. Focused checks and rendered proofs passed there, but
+**those source changes are not included in revision `82a944b` or these screenshots**.
+They need a separate reviewed source update; this documentation update does not
+silently merge or publish them.
+
+### Biggest gaps
+
+- **Content breadth:** classes, creatures, encounters, script effects and quest
+  chains beyond the tested opening need integration and playtesting.
+- **Gameplay systems:** trade, mounts, most arts and full inventory interactions
+  remain unfinished.
+- **Presentation and fidelity:** map annotations, complete character/menu flows,
+  audio mixing and matched retail behavior/pixels remain incomplete.
+- **Performance/support:** sector-entry stalls and delayed actor rigs remain;
+  Linux Forward+/Vulkan is the exercised environment, not a platform-wide promise.
+- **Out of scope:** multiplayer, retail world-save interchange and executable
+  mods. There is no defensible overall completion percentage.
+
+### Next priorities
+
+1. Broaden actual playable content: monster-sector encounters, followers and quest progression.
+2. Complete remaining item/trade and class-specific gameplay paths.
+3. Reduce traversal/loading stalls and qualify defined scenarios against retail.
 
 ## Start here
 
@@ -282,11 +331,12 @@ This is one of three repositories:
 
 ## Licence
 
-MIT — see [LICENSE](LICENSE). Covers this source only; it grants no rights in
-Sacred or Sacred Gold.
+MIT — see [LICENSE](LICENSE). Covers the authored source only; it grants no
+rights in Sacred or Sacred Gold or the retail artwork depicted in screenshots.
 
 ## Legal
 
 Sacred and Sacred Gold are the property of their respective rights holders.
-This project is an unaffiliated reimplementation that reads data the user
-already owns. No game data is included here.
+This is an unaffiliated reimplementation that reads data the user already owns.
+Only the two reviewed documentation screenshots are included as illustrative
+media; retail game resources, saves, traces and analysis artifacts are not bundled.

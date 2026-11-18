@@ -1,14 +1,13 @@
 # DEFAULT DENY. This repo is publishable; the workspace it runs against is not.
 #
-# The engine reads the retail Sacred Gold install at runtime and ships none of
-# it. That property is only true as long as nothing but hand-written source
-# lands here, so this file is an allowlist, not a blocklist. A blocklist fails
-# open: anything you forget to name gets committed. This fails closed.
+# The engine reads the owned retail install at runtime. This allowlist keeps
+# retail runtime resources and private evidence out of the repository.
 #
-# To track a new file type, add an explicit "!" line and think about what is in
-# it first. Extracted terrain blobs, .pak contents, screenshots, traces, save
-# games and decompiler output are all derived from commercial media and must
-# never appear in this history.
+# Documentation exception, explicitly requested by the maintainer: only the
+# two reviewed screenshots named below may be tracked. They are illustrations,
+# not game resources or MIT-licensed retail artwork. Do not widen this to *.png.
+# Extracted terrain, archives, textures/models/audio, other captures, traces,
+# saves and decompiler output remain private.
 
 # 1. Deny everything, but still descend into directories.
 *
@@ -42,6 +41,11 @@
 !tools/checks_runner.py
 !tools/graphical_child.py
 !tools/test_checks_runner.py
+# Reviewed public-checkout documentation frames only; .gdignore excludes them
+# from Godot's resource scan and normal export asset discovery.
+!docs/screenshots/seraphim-outdoors.png
+!docs/screenshots/inventory.png
+!docs/screenshots/.gdignore
 
 # 3. Belt and braces: regenerable or retail-derived, named so the intent
 #    survives an edit to the rules above.
