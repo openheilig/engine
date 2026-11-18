@@ -19,22 +19,25 @@ static func proc_name(a: int, b: int, phase: String, is_region: bool = false) ->
 	return "Sector%02d%03d%s" % [a, b, phase]
 
 
-## Resolve and run one procedure into `cast`. Returns "" on success, a
-## reason otherwise (absent procedures are "" too -- not every sector has
-## one; the caller distinguishes via ran=). refused_op reports through the
-## VM for the refusal report.
+## Resolve and run one procedure into cast. Missing procedures are successful
+## no-work entries; unsupported execution is an explicit failure, never absence.
+## refused_op retains the VM's refusal evidence.
 ## Retail's dispatcher skips these decoded, side-effect-free-at-VM-level
 ## opcodes (E2 gates); sector procedures lean on them.
-const SKIP_OPS: PackedInt32Array = [8, 100, 115]
+const SKIP_OPS: PackedInt32Array = [8, 115]
 
 
 static func run_proc(vec: Sacred.Vectoren, code: PackedByteArray, name: String,
 		cast: QuestCast, vm: ScriptVM) -> Dictionary:
 	var proc: Dictionary = vec.procedure(name)
 	if proc.is_empty():
-		return {"ran": false}
+		return {"ok": true, "ran": false}
+	var match_sector := RegEx.create_from_string("^Sector(\\d+)(Init|Enter|Exit)$").search(name)
+	if match_sector != null and match_sector.get_string(1).length() >= 4:
+		var digits := match_sector.get_string(1)
+		cast.source_sector = Vector2i(int(digits.left(digits.length() - 3)), int(digits.right(3)))
 	var ok: bool = vm.run(code, int(proc["offset"]), int(proc["length"]), cast, SKIP_OPS)
-	return {"ran": ok, "refused_op": vm.refused_op if not ok else -1,
+	return {"ok": ok, "ran": ok, "refused_op": vm.refused_op if not ok else -1,
 		"offset": int(proc["offset"]), "length": int(proc["length"])}
 
 
@@ -43,11 +46,32 @@ static func run_proc(vec: Sacred.Vectoren, code: PackedByteArray, name: String,
 ## entry, then enterSector runs Enter on every entry -- both feed the same
 ## cast. The caller owns which phases have already run.
 static func enter_sector(vec: Sacred.Vectoren, code: PackedByteArray,
-		gx: int, gy: int, first_time: bool, cast: QuestCast, vm: ScriptVM) -> Dictionary:
-	var out := {"ran": false}
+		gx: int, gy: int, first_time: bool, cast: QuestCast, vm: ScriptVM,
+		before_enter: Callable = Callable()) -> Dictionary:
+	# One entry is one preflight boundary. Enter refusal cannot leave Init's
+	# world declarations committed without a visited-sector identity.
+	var selected: Array[Dictionary] = []
+	var phases: Array[String] = ["Enter"]
 	if first_time:
-		out = run_proc(vec, code, proc_name(gx, gy, "Init"), cast, vm)
-	var enter := run_proc(vec, code, proc_name(gx, gy, "Enter"), cast, vm)
-	if bool(enter.get("ran", false)) or not bool(out.get("ran", false)):
-		out = enter
-	return out
+		phases.push_front("Init")
+	var ran := false
+	for phase: String in phases:
+		var proc: Dictionary = vec.procedure(proc_name(gx, gy, phase))
+		if proc.is_empty():
+			continue
+		var offset := int(proc["offset"])
+		var length := int(proc["length"])
+		if offset < 0 or length < 0 or offset + length > code.size():
+			return {"ok": false, "ran": false, "refused_op": -1}
+		var records := vm.decode(code, offset, length)
+		if records.is_empty() and length != 0:
+			return {"ok": false, "ran": false, "refused_op": -1}
+		selected.append_array(records)
+		ran = true
+	var prepared := vm.prepare_records(selected, cast, SKIP_OPS)
+	if not prepared["ok"]:
+		return {"ok": false, "ran": false, "refused_op": vm.refused_op}
+	if before_enter.is_valid() and not bool(before_enter.call()):
+		return {"ok": false, "ran": false, "refused_op": -1}
+	var ok := vm.run_prepared(prepared["records"], cast)
+	return {"ok": ok, "ran": ran and ok, "refused_op": vm.refused_op if not ok else -1}

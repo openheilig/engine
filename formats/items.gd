@@ -27,6 +27,8 @@ extends RefCounted
 
 const Pak := preload("res://formats/pak.gd")
 const Weapons := preload("res://formats/weapons.gd")
+const Common := preload("res://formats/common.gd")
+const LGP_SOURCE_NAME_SHA256 := "8784ae11f876d1c7aeb2f9afeb4d721c8c6ac0c1788ac71b5d817095812528a4"
 
 const SPRITE_OFF := 0x10
 const MINIATURE_TEXTURE_OFF := 0x04
@@ -125,8 +127,26 @@ var _name: Dictionary[int, String] = {}
 
 ## items record -> the +0x2e item category. See category_of for the decode.
 var _category: Dictionary[int, int] = {}
+var _weapon_rows := PackedInt32Array()
+## Native type-table+42 is on-disk record+26 (table base precedes record0
+## by16 bytes). This is the creature.pak row ordinal, not its type id.
+var _creature_rows := PackedInt32Array()
+var _base_name_references := PackedInt64Array()
+## Native table+132 and +122: raw record+116 armour group, +106 rune id.
+var _armour_groups := PackedInt32Array()
+var _rune_descriptors := PackedInt32Array()
+## Blood is DEFINITION byte111, not creature.pak byte127. Linux8139520
+## copies each 128-byte file record to table+16 (00014:10251-10256);
+## 8137A02 reads table+127 (8900-8910), hence file+111. Independently
+## Gold427630 reads normalized definition+111 (ENG00003:4183-4189).
+var _blood_kinds := PackedInt32Array()
+var _source_name_cache: Dictionary[int, Dictionary] = {}
+var _source_name_file: FileAccess
+var _source_name_offset := -1
+var _source_name_problem := ""
 ## Raw definition flags used by retail's static draw-list routing.
 var _draw_flags: PackedInt32Array = PackedInt32Array()
+var _weapons: Weapons
 
 func _init(pak: Pak) -> void:
 	var definitions: Array[PackedByteArray] = []
@@ -135,8 +155,8 @@ func _init(pak: Pak) -> void:
 		definitions[i] = pak.blob(i)
 	# Retail fills generated weapon types before consumers resolve their art.
 	# A single ordered pass is significant for chained and forward parents.
-	var weapons := Weapons.new(pak.requested_path.get_base_dir().path_join("weapon.pak"))
-	weapons.apply_to(definitions)
+	_weapons = Weapons.new(pak.requested_path.get_base_dir().path_join("weapon.pak"))
+	_weapons.apply_to(definitions)
 	# Level-AND form (_0U1_) or single-level form (_1_), then a part number
 	# that may carry a letter suffix (_00A) or a part-range (_11U21). The
 	# part token is `\d+[A-Za-z]?(?:U\d+)?` -- the optional trailing letter
@@ -144,6 +164,15 @@ func _init(pak: Pak) -> void:
 	var lv := RegEx.create_from_string("_(\\d)(?:U(\\d))?_(\\d+[A-Za-z]?(?:U\\d+)?)$")
 	_draw_flags.resize(pak.count())
 	_miniature_texture.resize(pak.count())
+	_weapon_rows.resize(pak.count())
+	_creature_rows.resize(pak.count())
+	_base_name_references.resize(pak.count())
+	_armour_groups.resize(pak.count())
+	_rune_descriptors.resize(pak.count())
+	_blood_kinds.resize(pak.count())
+	_blood_kinds.fill(-1)
+	_armour_groups.fill(-1)
+	_rune_descriptors.fill(-1)
 	for i in pak.count():
 		var r := definitions[i]
 		if r.size() < REC_MIN:
@@ -164,6 +193,14 @@ func _init(pak: Pak) -> void:
 				}
 		_sprite[i] = r.decode_u32(SPRITE_OFF)
 		_category[i] = r[CATEGORY_OFF]
+		_weapon_rows[i] = r.decode_u16(24)
+		_base_name_references[i] = r.decode_u32(32)
+		_creature_rows[i] = r.decode_u16(26)
+		if r.size() > 111:
+			_blood_kinds[i] = int(r[111])
+		if r.size() >= 118:
+			_armour_groups[i] = r.decode_u16(116)
+			_rune_descriptors[i] = r.decode_u16(106)
 		var tex := r.decode_u32(TEXTURE_OFF)
 		if tex != 0:
 			_texture[i] = tex
@@ -307,6 +344,108 @@ func texture_of(record: int) -> int:
 func category_of(record: int) -> int:
 	return _category.get(record, -1)
 
+## Descriptor index from the same ordered normalization as category/model
+## metadata. Consumers must not establish a second inheritance lookup.
+func weapon_row_of(record: int) -> int:
+	return _weapon_rows[record] if has_definition(record) else -1
+
+func creature_row_of(record: int) -> int:
+	return _creature_rows[record] if has_definition(record) else -1
+
+## Native81365C0 definition kind is the existing category byte: table+62
+## minus loader's16 = file+46. Gold426220 independently reads+46.
+func native_definition_kind(record: int) -> int:
+	return category_of(record) if has_definition(record) else -1
+
+func native_blood_kind127(record: int) -> int:
+	return _blood_kinds[record] if has_definition(record) else -1
+
+## The native creature loader's enabled startup pass reconstructs bindings
+## from CIF record ids; shipped item records leave this derived ordinal zero.
+func bind_creatures(creatures: RefCounted) -> void:
+	var ids: PackedInt32Array = creatures.ids()
+	for row in ids.size():
+		var type: int = ids[row]
+		if type >= 0 and type < _creature_rows.size():
+			_creature_rows[type] = row
+
+## cItemBase copies the resolved descriptor's stat identity unchanged.
+## Definition aliases can therefore differ from inline stat word zero.
+func native_payload_type(record: int) -> int:
+	return _weapons.type_at(weapon_row_of(record)) if _weapons != null else -1
+
+## Source8138ABE reads normalized definition+32 (native table+48).
+func base_name_reference(record: int) -> int:
+	return _base_name_references[record] if has_definition(record) else -1
+
+func native_armour_group(record: int) -> int:
+	return _armour_groups[record] if has_definition(record) else -1
+
+func native_rune_descriptor(record: int) -> int:
+	return _rune_descriptors[record] if has_definition(record) else -1
+
+## Source815B3A2's authoring table is embedded in the owned executable.
+## Exact-build qualification is mandatory; never substitute a category/model.
+func native_source_name(record: int, install: String) -> Dictionary:
+	if not has_definition(record):
+		return {"error": "source item name requires a normalized definition"}
+	if _source_name_cache.has(record):
+		return _source_name_cache[record]
+	if not _source_name_problem.is_empty():
+		return {"error": _source_name_problem}
+	var binary := install.path_join("sacred")
+	if _source_name_file == null:
+		_source_name_file = FileAccess.open(binary, FileAccess.READ)
+		if _source_name_file == null:
+			_source_name_problem = "source item names require the owned LGP executable"
+			return {"error": _source_name_problem}
+		var hash := HashingContext.new()
+		hash.start(HashingContext.HASH_SHA256)
+		while _source_name_file.get_position() < _source_name_file.get_length():
+			var bytes := _source_name_file.get_buffer(mini(262144, _source_name_file.get_length() - _source_name_file.get_position()))
+			if bytes.is_empty():
+				_source_name_problem = "source item name executable hash read failed"
+				return {"error": _source_name_problem}
+			hash.update(bytes)
+		if hash.finish().hex_encode() != LGP_SOURCE_NAME_SHA256:
+			_source_name_problem = "source item names refuse an unqualified executable build"
+			return {"error": _source_name_problem}
+		_source_name_offset = Common.elf_vaddr_offset(binary, 0x8735ac0)
+		if _source_name_offset < 0 or _source_name_offset + 5624 * 68 > _source_name_file.get_length():
+			_source_name_problem = "source item name table is truncated or unavailable"
+			return {"error": _source_name_problem}
+	var found := ""
+	var matched := false
+	for index in 5624:
+		_source_name_file.seek(_source_name_offset + index * 68)
+		if _source_name_file.get_32() == record:
+			matched = true
+			found = _native_c_string(_source_name_file.get_buffer(64))
+	if not matched:
+		var model := name_of(record)
+		if model.contains(".grn") or model.contains(".GRN"):
+			found = model
+		else:
+			var pointer_offset := Common.elf_vaddr_offset(binary, 0x87931c8)
+			if pointer_offset < 0:
+				return {"error": "source item name fallback pointer is unavailable"}
+			_source_name_file.seek(pointer_offset)
+			var fallback_offset := Common.elf_vaddr_offset(binary, _source_name_file.get_32())
+			if fallback_offset < 0:
+				return {"error": "source item name fallback string is unavailable"}
+			_source_name_file.seek(fallback_offset)
+			found = _native_c_string(_source_name_file.get_buffer(256))
+	var result := {"name": found}
+	_source_name_cache[record] = result
+	return result
+
+## C strings terminate at the first NUL; a matched empty table value is
+## distinct from a missing key and must never select the model fallback.
+func _native_c_string(bytes: PackedByteArray) -> String:
+	var end := bytes.find(0)
+	return bytes.slice(0, end if end >= 0 else bytes.size()).get_string_from_ascii()
+
+
 ## --- Equipment slots --------------------------------------------------------
 ##
 ## Retail's cCreature carries an 18-slot equipment array at +0x1A4
@@ -342,10 +481,9 @@ const _CATEGORY_TO_SLOT := {
 func slot_of(record: int) -> int:
 	return _CATEGORY_TO_SLOT.get(category_of(record), -1)
 
-## WORN garments displace the base body's own same-part surfaces -- the
-## hiding rule granny-grn.md records as implemented nowhere ("the viewer
-## does not implement hiding at all, it stacks"). BONE-ATTACHED pieces
-## (blades 5, shields 13, mount gear 29) hang off bones and hide nothing.
+## Native worn slots 0..7 use GrannyWearSequence; hand/mount equipment
+## uses named bone attachment instead. Neither classification suppresses
+## the body's source material groups.
 func is_worn(record: int) -> bool:
 	var s := slot_of(record)
 	return s >= Slot.HELMET and s <= Slot.SHOULDER
@@ -354,15 +492,6 @@ func is_bone_attached(record: int) -> bool:
 	var s := slot_of(record)
 	return s == Slot.MAIN_HAND or s == Slot.OFF_HAND or s == Slot.MOUNT
 
-## The base-body material-name tokens each worn slot displaces. Names are
-## per-class (SERAPHIM's groups are Angel_body/Angel_arms/Angel_head/
-## Angel_hair; legs and shoes are unprefixed), so matching is by case-less
-## token, never exact string. SHOULDER and BELT displace nothing: the base
-## body has no shoulder or belt group to hide.
-const SLOT_HIDE_TOKENS := {
-	Slot.BODY: ["body"], Slot.LEGS: ["leg"], Slot.SHOES: ["shoe"],
-	Slot.ARMS: ["arm"], Slot.HELMET: ["head"], Slot.GAUNTLETS: ["hand"],
-}
 
 ## Every items.pak record naming `mesh`, in record order. One mesh is named by
 ## many items precisely because each carries a different skin, so a caller that
@@ -409,3 +538,21 @@ func census_totals(rx: RegEx) -> Dictionary:
 		if rx.search(_name[sid]) != null:
 			parseable += 1
 	return {"named": named, "parseable": parseable}
+
+## TypeManager's armour switch peels generated types through their already
+## mounted weapon descriptors before searching rust.bin (LGP 0x0815AD18,
+## ENG/RUS 0x0043CA20). The native loop reads at most six parent links.
+func base_definition_of(definition: int) -> int:
+	if definition < 1 or definition > NATIVE_TYPE_MAX or _weapons == null:
+		return -1
+	var base := definition
+	for step in 6:
+		if not ((base >= 2000 and base <= 2999) or (base >= 6500 and base <= 7999)):
+			return base
+		var row := _weapons.row_for_type(base)
+		if row < 0:
+			return -1
+		base = _weapons.parent_type(row)
+		if base < 1 or base > NATIVE_TYPE_MAX:
+			return -1
+	return base

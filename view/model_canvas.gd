@@ -8,6 +8,8 @@ extends Node3D
 ## that explicitly disables depth testing/writes. Layer 20 is reserved for blobs.
 
 const ActorBlobShadow := preload("res://view/actor_blob_shadow.gd")
+const ModelColor := preload("res://view/native_model_color.gd")
+const ENCODED_PARAMETER := &"native_encoded_target"
 const SHADOW_LAYER := 1 << 19
 const RASTER_MARGIN := 2.0
 const IDLE_SIZE := Vector2i(2, 2)
@@ -221,9 +223,14 @@ var _viewport: SubViewport
 var _stage: Node3D
 var _camera: Camera3D
 var _active := true
+var _color_encode: CompositorEffect
+var _color_decode: CompositorEffect
+var _requested_render_parent := RID()
 var _watched: Dictionary[int, Node] = {}
 var _poses: Dictionary[int, PoseCache] = {}
 var _meshes: Dictionary[int, MeshBounds] = {}
+## Published projection bounds for input; never the alpha crop/raster margin.
+var _pick_bounds := Rect2i()
 
 
 func capture(model: Node3D) -> void:
@@ -246,6 +253,7 @@ func capture(model: Node3D) -> void:
 	_viewport.gui_disable_input = true
 	_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_viewport.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
+	_viewport.tree_entered.connect(_restore_render_parent)
 	add_child(_viewport)
 	_stage = Node3D.new()
 	_stage.name = "ModelSpace"
@@ -254,6 +262,12 @@ func capture(model: Node3D) -> void:
 	_camera = Camera3D.new()
 	_camera.name = "CropCamera"
 	_camera.projection = Camera3D.PROJECTION_ORTHOGONAL
+	if RenderingServer.get_rendering_device() != null:
+		_color_encode = ModelColor.new()
+		_color_decode = ModelColor.new(true)
+		var compositor := Compositor.new()
+		compositor.compositor_effects = [_color_encode, _color_decode]
+		_camera.compositor = compositor
 	_viewport.add_child(_camera)
 	_model = model
 	model.reparent(_stage, false)
@@ -267,6 +281,8 @@ func sync(camera: Camera3D) -> Rect2i:
 			or not _model.is_visible_in_tree() or not is_instance_valid(camera) \
 			or not camera.is_inside_tree() or camera.projection != Camera3D.PROJECTION_ORTHOGONAL:
 		return _disable()
+	if not color_ready():
+		return _disable()
 	_stage.transform = global_transform
 	var viewport_size := Vector2i(camera.get_viewport().get_visible_rect().size)
 	if viewport_size.x < 2 or viewport_size.y < 2:
@@ -277,6 +293,8 @@ func sync(camera: Camera3D) -> Rect2i:
 	var world_to_camera := camera_transform.affine_inverse()
 	var view_bounds := AABB()
 	var has_bounds := false
+	var shadow_bounds := AABB()
+	var has_shadow := false
 	var mask := camera.cull_mask & ~SHADOW_LAYER
 	for id in _meshes:
 		var bounds := _meshes[id]
@@ -289,9 +307,18 @@ func sync(camera: Camera3D) -> Rect2i:
 		bounds.refresh(palette)
 		if not bounds.update_bounds() or not mesh.global_transform.is_finite():
 			return _disable()
+		var shadow: Variant = mesh.get_meta(&"projected_shadow_xform") \
+			if mesh.has_meta(&"projected_shadow_xform") else null
 		var box: AABB = (world_to_camera * mesh.global_transform) * bounds.current
+		if shadow is Transform3D:
+			box = (world_to_camera * (shadow as Transform3D) * mesh.global_transform) * bounds.current
 		if not box.position.is_finite() or not box.size.is_finite():
 			return _disable()
+		if shadow is Transform3D:
+			# The flattened body widens the crop, never the pick rectangle.
+			shadow_bounds = shadow_bounds.merge(box) if has_shadow else box
+			has_shadow = true
+			continue
 		view_bounds = view_bounds.merge(box) if has_bounds else box
 		has_bounds = true
 	if not has_bounds or view_bounds.position.z > -camera.near or view_bounds.end.z < -camera.far:
@@ -307,6 +334,21 @@ func sync(camera: Camera3D) -> Rect2i:
 		(1.0 - view_bounds.position.y * projection.y.y - projection.w.y) * 0.5 * size_px.y)
 	if not lo.is_finite() or not hi.is_finite():
 		return _disable()
+	var pick_lo := Vector2i(int(lo.x), int(lo.y))
+	var pick_size := Vector2i(int(hi.x) - pick_lo.x, int(hi.y) - pick_lo.y)
+	for axis in 2:
+		if pick_size[axis] <= 34:
+			pick_lo[axis] += pick_size[axis] / 2 - 17
+			pick_size[axis] = 35
+	_pick_bounds = Rect2i(pick_lo, pick_size)
+	if has_shadow:
+		var crop := view_bounds.merge(shadow_bounds)
+		lo = Vector2((crop.position.x * projection.x.x + projection.w.x + 1.0) * 0.5 * size_px.x,
+			(1.0 - crop.end.y * projection.y.y - projection.w.y) * 0.5 * size_px.y)
+		hi = Vector2((crop.end.x * projection.x.x + projection.w.x + 1.0) * 0.5 * size_px.x,
+			(1.0 - crop.position.y * projection.y.y - projection.w.y) * 0.5 * size_px.y)
+		if not lo.is_finite() or not hi.is_finite():
+			return _disable()
 	# Clamp before converting to integers: a finite but distant actor must not
 	# overflow an integer or cause a full-screen allocation while offscreen.
 	var start := Vector2i(floori(clampf(lo.x - RASTER_MARGIN, 0.0, size_px.x)),
@@ -339,10 +381,17 @@ func sync(camera: Camera3D) -> Rect2i:
 	target_world.environment = source_world.environment
 	target_world.fallback_environment = source_world.fallback_environment
 	target_world.camera_attributes = source_world.camera_attributes
-	_viewport.msaa_3d = camera.get_viewport().msaa_3d
+	# The encoder needs a single-sample target; world MSAA still applies to
+	# the main view. Copying it here hid every model when Antialiasing was on.
+	_viewport.msaa_3d = Viewport.MSAA_DISABLED
 	if _viewport.size != rect.size:
 		_viewport.size = rect.size
 	_camera.make_current()
+	# sync runs after the scene-tree transform flush. Submit this crop camera
+	# now: projection/current-camera setters do not deliver its queued
+	# transform notification, and a newly created target otherwise draws its
+	# first UPDATE_ONCE from the initial camera transform.
+	_camera.force_update_transform()
 	# Only an explicit sync schedules a draw. A skipped sync cannot leave an
 	# expensive target rendering forever (or reintroduce a culled model).
 	_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
@@ -352,6 +401,31 @@ func sync(camera: Camera3D) -> Rect2i:
 func texture() -> Texture2D:
 	return _viewport.get_texture() if is_instance_valid(_viewport) else null
 
+func color_ready() -> bool:
+	return _color_encode == null or (_color_encode.is_ready() and _color_decode.is_ready())
+
+func pick_bounds() -> Rect2i:
+	return _pick_bounds
+
+
+## Explicit producer -> compositor viewport hierarchy controls GPU draw order.
+## Bind at activation while the renderer's cached sort is invalidated. Retain
+## the requested dependency across capture exit: SubViewport entry resets its
+## actual parent, so tree_entered reapplies it after that reset, even on reentry.
+## Restore the natural scene parent BEFORE a surviving consumer is released.
+func bind_render_parent(parent: RID) -> void:
+	_requested_render_parent = parent
+	_restore_render_parent()
+
+
+func _restore_render_parent() -> void:
+	if not is_instance_valid(_viewport) or not _viewport.is_inside_tree():
+		return
+	var parent := _requested_render_parent
+	if not parent.is_valid():
+		parent = get_viewport().get_viewport_rid()
+	RenderingServer.viewport_set_parent_viewport(_viewport.get_viewport_rid(), parent)
+
 
 func set_active(active: bool) -> void:
 	_active = active
@@ -360,6 +434,7 @@ func set_active(active: bool) -> void:
 
 
 func _disable() -> Rect2i:
+	_pick_bounds = Rect2i()
 	if is_instance_valid(_viewport):
 		_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 		# Release the formerly visible allocation; hidden actors keep only the
@@ -384,6 +459,7 @@ func _watch_subtree(node: Node) -> void:
 		node.layers = SHADOW_LAYER
 	elif node is MeshInstance3D:
 		_meshes[id] = MeshBounds.new(node)
+		node.set_instance_shader_parameter(ENCODED_PARAMETER, _color_encode != null)
 	for index in node.get_child_count():
 		_watch_subtree(node.get_child(index))
 
@@ -397,6 +473,7 @@ func _unwatch_subtree(node: Node) -> void:
 	for index in node.get_child_count():
 		_unwatch_subtree(node.get_child(index))
 	if _meshes.has(id):
+		node.set_instance_shader_parameter(ENCODED_PARAMETER, false)
 		_meshes[id].dispose()
 		_meshes.erase(id)
 	if _poses.has(id):

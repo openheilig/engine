@@ -8,7 +8,31 @@ extends RefCounted
 ## research/formats/generated/settings-cfg-keys.tsv).
 
 var values: Dictionary[String, String] = {}
+## Every value of a repeated key in file order: retail's settings are a
+## multimap, and GFXSTARTUP/GFXLOADING pick one entry of the list (83B27DE).
+var lists: Dictionary[String, PackedStringArray] = {}
 var found := false
+## Where the values came from: "user", "install-template" or "absent".
+## A first-run profile has no user file; retail starts from the install
+## template, so the reader reports that origin instead of inventing `found`.
+var provenance := "absent"
+
+
+## Startup preferences for a profile that may not have a user file yet:
+## the user's own config wins; otherwise the install template supplies the
+## same keys retail copies on first run. Never reports a template as user.
+static func load_startup(user_path: String, install_root: String) -> RefCounted:
+	var user: RefCounted = new(user_path)
+	if user.found:
+		user.provenance = "user"
+		return user
+	var template: RefCounted = new(install_root.path_join("settings.cfg"))
+	if template.found:
+		template.provenance = "install-template"
+		return template
+	var absent: RefCounted = new("")
+	absent.provenance = "absent"
+	return absent
 
 
 func _init(path: String) -> void:
@@ -20,7 +44,12 @@ func _init(path: String) -> void:
 		var sep := line.find(":")
 		if sep <= 0:
 			continue
-		values[line.substr(0, sep).strip_edges()] = line.substr(sep + 1).strip_edges()
+		var key := line.substr(0, sep).strip_edges()
+		var value := line.substr(sep + 1).strip_edges()
+		values[key] = value
+		var list: PackedStringArray = lists.get(key, PackedStringArray())
+		list.append(value)
+		lists[key] = list
 	found = values.size() > 0
 
 
@@ -36,6 +65,37 @@ func wants_fullscreen() -> bool:
 	return int_value("FULLSCREEN", 0) == 1
 
 
-## SOUND: 0 -> the retail user muted audio; the port starts muted too.
+## 809C010: absent/empty defaults on; otherwise a nonzero integer enables SOUND.
 func wants_sound() -> bool:
-	return int_value("SOUND", 1) == 1
+	var text: String = values.get("SOUND", "")
+	return text.is_empty() or int(text) != 0
+
+
+## Linux809CA66 (00010:3754-3822) reads VIOLENCE, not DETAILLEVEL.
+## Its string constructor's omitted argument is proven by exact disassembly
+## 809CA82 -> literal86D4C4D "VIOLENCE"; nonempty atoi==1 admits blood.
+## An absent/empty entry is explicitly inserted as0 and returnsfalse.
+func native_blood_enabled() -> bool:
+	return int_value("VIOLENCE", 0) == 1
+
+
+## Linux00010:1736-1745 stores atoi(DETAILLEVEL) into an unsigned byte,
+## accepts0..2, otherwise stores2. A missing entry leaves the owned global
+## unchanged, so this reader cannot invent its initial value.
+func native_corpse_detail() -> Dictionary:
+	if not values.has("DETAILLEVEL") or values["DETAILLEVEL"].is_empty():
+		return {"error": "native corpse detail requires owned DETAILLEVEL/global8906DA0"}
+	var byte_value := int(values["DETAILLEVEL"]) & 0xff
+	return {"corpse_detail": byte_value if byte_value <= 2 else 2}
+
+
+## Linux809C010/809C5EC/809F00A (00010), applied by startup2648..2658:
+## SOUND is atoi!=0, missing/empty =>1; quality missing/empty =>2;
+## SFXVOLUME missing/empty =>64, otherwise atoi/128 (NOT /127 or /100).
+## This reads preferences without inserting defaults into the user's file.
+func native_sfx_preferences() -> Dictionary:
+	var quality_text: String = values.get("SOUNDQUALITY", "")
+	var volume_text: String = values.get("SFXVOLUME", "")
+	return {"enabled": wants_sound(),
+		"quality": 2 if quality_text.is_empty() else (int(quality_text) & 0xffff),
+		"sfx_volume": 0.5 if volume_text.is_empty() else float(int(volume_text)) / 128.0}

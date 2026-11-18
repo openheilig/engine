@@ -9,6 +9,8 @@ uniform vec3 light_direction;
 uniform vec3 half_vector;
 uniform float ambient_value;
 uniform sampler2D skin : filter_linear, repeat_enable;
+// Private model target owns this per-mesh flag, including late gear admission.
+instance uniform bool native_encoded_target : instance_index(0) = false;
 varying vec3 vertex_light;
 
 void vertex() {
@@ -30,6 +32,7 @@ void fragment() {
 	// Filter encoded RGB, apply native lighting, then enter Godot's linear space.
 	vec4 texel = texture(skin, UV);
 	if (texel.a <= 64.0 / 255.0) { discard; }
-	ALBEDO = srgb_to_linear(texel.rgb * vertex_light);
+	vec3 encoded = texel.rgb * vertex_light;
+	ALBEDO = native_encoded_target ? encoded : srgb_to_linear(encoded);
 	ALPHA = texel.a;
 }

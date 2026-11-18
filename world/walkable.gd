@@ -1,38 +1,11 @@
 class_name Walkable
 extends RefCounted
-## Cell-space walkability lookup over Sacred.Regions region grids.
-##
-## Nothing in this file references a node type, the scene tree or the
-## camera -- the same disclaimer sim.gd opens with (world/sim.gd:11-13).
-## Constructed with a Sacred.World; every region grid is read straight from
-## Sacred.World's own sector streams, never from anything SectorView happens
-## to have loaded -- reading from the streamer's cache would make
-## walkability a function of streaming order, which is exactly what replay
-## exists to be independent of.
-##
-## ALLOWLIST, not a blocklist (decisions D-08 and D-09): only
-## Sacred.Regions.FLOOR, .DOOR, .STEP and .OPEN are open ground. Everything
-## else -- Sacred.Regions.EMPTY, Sacred.Regions.WALL, every other undecoded
-## 0xd_/0xe_ class, and every cell no region covers -- blocks. A wrong ALLOWLIST fails
-## visibly: the player is stranded against an invisible wall, obvious on
-## sight. A wrong BLOCKLIST fails silently: a mis-decoded class lets the
-## player walk through geometry, which looks plausible on screen. This
-## project's whole verification posture is "make wrongness visible" (the
-## same stance sacred.gd:1038-1040 takes on out-of-range mesh indices), so
-## an allowlist is the only choice consistent with it.
-##
-## Sacred.Regions.OPEN (the 0xd0/0xe0 bytes, 39,644 cells) IS open ground,
-## measured 2026-08-13: the retail Seraphim start stands the hero on a 0xd0
-## cell inside KLOSTER_KAPELLE01 with the roof cut away, and 0xd0/0xe0 tile
-## that chapel's nave and its library wing wall to wall. Before that date
-## Regions.cell_class collapsed them onto EMPTY, so this allowlist never got
-## to see them and every building interior was unwalkable.
-##
-## The raw 0x00 byte is still explicitly UNDECODED, not open ground (D-10): 143,806 of
-## it is the single most common region-cell code in the world, and calling
-## it walkable would encode a guess as fact. The upgrade path is a retail
-## capture through install/shim/autopilot.c; until one exists, adding 0x00
-## to the allowlist is a one-line change this file does not make.
+## Support-aware cell admission from the actor's authored grid or base terrain.
+## Native actor admission: LGP0x08230C90, ENG0x004EBCA0, RUS0x004EC0B0.
+## The world-query companion is NOT the ordinary actor's collision gate.
+## Observed route hero/novice have movement flags0 and no active effects.
+## Unmodeled class2 privileges fail closed; recovered script coordinate patches
+## consume live raw state. High9/10 selects liquid art, not a movement veto.
 
 ## Sectors searched behind (and including) the queried cell's own sector, in
 ## both x and y -- the search block is (SEARCH_BACK+1) x (SEARCH_BACK+1)
@@ -69,6 +42,10 @@ var _class_cache: Dictionary = {}
 ## blocker in the Gold predicate; bit 2 (0x04) marks the save-driven override
 ## cells that P1's save schema will key.
 var _door_cache: Dictionary = {}
+## Bound by Sim for the actor being queried; never copied from the focus to NPCs.
+var interior: Interior = null
+var support_ref: int = 0
+var support_layer: int = 0
 
 func _init(world: Sacred.World) -> void:
 	_world = world
@@ -129,68 +106,27 @@ static func class_is_open(cls: int) -> bool:
 	return cls == Sacred.Regions.STEP
 
 
-## One lookup per axis inside Movement.sweep(): class_at() plus the
-## allowlist, over a WORLD cell.
-##
-## The region grids are the building-footprint layer: where a region covers
-## the cell, its class decides (D-08 allowlist). Cells NO region covers are
-## outdoor ground, which retail walkability decides by WldxEntry byte 26
-## (Armalion canWalk sub_4B0220: `byte26 != 1 && byte26 != 4 && tile >= 0`).
-## Before 2026-08-13 the port returned blocked for every uncovered cell,
-## which made ALL outdoor ground unwalkable and trapped actors inside
-## buildings -- the D-10 "0x00 might be outdoor terrain" case, resolved by
-## this byte being decoded from the retail binary rather than guessed.
-##
-## The coverage test must be separate from the class test: a region-covered
-## cell whose class byte is 0x00 (EMPTY, the most common code, D-10) returns
-## EMPTY from class_at() -- numerically equal to _UNCOVERED -- so an
-## `if cls != _UNCOVERED` gate would fall through to the terrain fallback and
-## open EMPTY cells INSIDE building footprints (2026-08-13: walking "outside"
-## through a building, door corridors flipping state). _region_class_at()
-## returns null for uncovered cells, which is what the gate keys on.
+## The actual support record decides admission, including raw class0. First
+## region coverage formerly blocked outdoor exit cells3226,2520/2521 because
+## the chapel rectangle also covers them with zero-filled child records.
 func is_open(cx: int, cy: int) -> bool:
-	# W1 DECISION POINT (2026-09-29): region grids are shipped data (row 308)
-	# and still load-bearing for storey/door navigation, so a covered cell
-	# keeps the region allowlist; uncovered cells now use the Gold predicate
-	# (the byte-26 fallback they replace was disproved). Reconciling the
-	# region navmesh WITH the grid predicate -- retail's own admission reads
-	# the support-aware cell record, not regions -- is the next W1 evidence
-	# item, not a silent side effect of this cutover.
-	var cls := _region_class_at(cx, cy)
-	if cls != _NO_REGION:
-		return class_is_open(cls)
-	return _terrain_open(cx, cy)
+	return is_open_at_support(cx, cy, support_ref, support_layer)
 
-
-## The region class of one WORLD cell, or -1 if NO region grid covers it.
-## Same scan order as class_at() (ascending sector key, then Regions.list),
-## but returns -1 instead of EMPTY for uncovered cells so a caller can
-## tell "region says EMPTY" apart from "no region here" -- the two must
-## resolve differently (EMPTY stays blocked, uncovered consults terrain).
-const _NO_REGION := -1
-
-func _region_class_at(cx: int, cy: int) -> int:
-	var sx := int(floor(float(cx) / float(Sacred.SECT)))
-	var sy := int(floor(float(cy) / float(Sacred.SECT)))
-	for dy in range(-SEARCH_BACK, 1):
-		var gy := sy + dy
-		if gy < 0:
-			continue
-		for dx in range(-SEARCH_BACK, 1):
-			var gx := sx + dx
-			if gx < 0:
-				continue
-			var regions := _regions_for(gx, gy)
-			if regions == null:
-				continue
-			for r: Dictionary in regions.list:
-				var anchor: Vector2i = r["cell"]
-				var size: Vector2i = r["size"]
-				var lx := cx - anchor.x
-				var ly := cy - anchor.y
-				if lx >= 0 and ly >= 0 and lx < size.x and ly < size.y:
-					return Sacred.Regions.cell_class(r, lx, ly)
-	return _NO_REGION
+## Steering/other actor queries supply their own identity without replacing
+## the bound focus context used by PathWindow and ordinary destination checks.
+func is_open_at_support(cx: int, cy: int, actual_support: int, layer: int) -> bool:
+	if interior == null:
+		return _terrain_open(cx, cy)
+	var data := interior.navigation_cell(Vector2i(cx, cy), actual_support, layer)
+	if data.size() != Sacred.CELL:
+		return false
+	# Script patches override the admission predicate, not the authored class.
+	# LGP 08230C90 resolves cTrigger.state&1 after ordinary terrain admission.
+	var trigger := interior.triggers.script_trigger_at(Vector2i(cx, cy), layer) if interior.triggers != null else -1
+	if trigger >= 0:
+		return (interior.state(trigger) & 1) != 0
+	var cls := data[31] & 15
+	return cls != 1 and cls != 2 and (data[30] & 8) == 0
 
 
 func _regions_for(gx: int, gy: int) -> Sacred.Regions:
@@ -208,82 +144,9 @@ func _regions_for(gx: int, gy: int) -> Sacred.Regions:
 	return regions
 
 
-## Outdoor walkability of one WORLD cell, used where no region grid covers it.
-##
-## THE BYTE-26 RULE BELOW IS UNSUPPORTED AND THIS COMMENT SAYS SO RATHER THAN
-## REPEATING WHAT IT USED TO CLAIM. It was taken from Armalion's canWalk
-## (sub_4B0220) and credited here to "the retail canWalk rule". Three
-## measurements, 2026-08-17, all against the retail data and binary this port
-## actually targets:
-##
-##   1. BYTE 26 IS A TERRAIN HEIGHT CORNER, NOT A WALKABILITY ENUM. Offsets
-##      +0x18, +0x19, +0x1a and +0x1b are statistically indistinguishable over
-##      36,864 start-area cells -- min -6, max 78, mean 0.062, sd 1.357 and 26
-##      distinct values, ALL FOUR IDENTICAL -- and +0x1a correlates with its
-##      neighbour +0x1b at r = +0.86. That is exactly the "signed per-corner
-##      second height" research/formats/world-sectors.md documents at
-##      +0x18..0x1b, and 26 == 0x1a is inside that span.
-##   2. RETAIL NEVER READS IT THIS WAY. A byte-pattern search of the 1.0.02
-##      Linux binary for `cmp byte ptr [reg+0x1A], 1` and `..., 4` returns ZERO
-##      hits, while the control `cmp byte ptr [reg+0x1A], <anything>` returns
-##      matches -- so the search works and the idiom is simply absent.
-##   3. EVEN ARMALION SAYS MORE THAN THIS. sub_4B0220 is
-##      `byte26 != 1 && byte26 != 4 && *(int*)cell >= 0`, and then DISCARDS that
-##      answer entirely when `*(DWORD*)cell & 4`, substituting a static-object
-##      chain lookup. The port implements two of the three terms and none of the
-##      second branch. (The missing `>= 0` term is harmless: 0 of 110,592 cells
-##      have a negative tile id.)
-##
-## The cost is measured, not estimated: this rule opens 96.9% of all cells, the
-## region grids cover only 26.55% of the start area, and 96.06% of the walkable
-## ground the port offers therefore comes from a comparison against terrain
-## height. That is the reported "hero walks randomly against the actual map".
-##
-## It is LEFT IN PLACE rather than deleted or inverted. Blocking every uncovered
-## cell strands the player in the 2026-08-13 way this file's header describes;
-## finding retail's real outdoor walkability is open research, tracked in
-## research/open-questions.md. What this function does NOT do any more is claim
-## a provenance it does not have.
-##
-## LIQUID IS BLOCKED, and that part IS retail-grounded. Row 669 recovered the
-## animated-liquid system from disassembly -- 14 materials, a reflection flag,
-## quest-gated water -- selected by +0x1f's HIGH nibble, 9 and 10. Corroborated
-## geometrically before it was trusted: the 514 such cells in the start block
-## form exactly THREE connected bodies of 356, 121 and 37 cells with ZERO
-## isolated singles, which is a river system and not a mis-read nibble. Blocking
-## them does not strand the hero -- the start cell is not liquid and the flood
-## fill from it saturates the probe's 60,000-cell bound both with and without
-## the block, so no reachability is measurably lost.
-## THE GOLD ADMISSION PREDICATE (W1, 2026-09-29). Replaces both retired
-## branches -- the byte-26 fallback (byte 26 is a terrain-height corner; the
-## 2026-09-29 revision proved retail has no `cmp byte [reg+0x1A],1/4`) and
-## the door-bit static-mask intersection (an Armalion transfer; Gold's bit-4
-## branch is a coordinate-keyed SAVE-state lookup that is empty on new game,
-## so the base answer governs -- research/formats/footprints.md).
-##
-## Recovered identically in three shipping builds and observed live:
-##   base    LGP 0x080EE194 / ENG 0x00636C10 / RUS 0x00637040
-##   companion LGP 0x080EE244 / ENG 0x00636D20 / RUS 0x00637150
-## Both resolve the support-aware cell, then admit iff the low nibble of
-## +0x1f is not 1 and +0x1e bit 3 (0x08) is clear. The BASE variant also
-## rejects class 2; the COMPANION additionally admits class 2.
-##
-## THIS FILE IMPLEMENTS THE COMPANION, deliberately: the port's one navmesh
-## serves outdoor AND interior movement, and interior floors ARE class 2
-## (Regions.FLOOR == 2; door_transition_check asserts entry destinations are
-## class 2). Blocking class 2 here would strand every building interior.
-## The strict base variant stays recovered for the W1 follow-up that routes
-## outdoor-only callers through it; which retail caller uses which is the
-## remaining W1 evidence item (implementation plan, NAV ticket).
-##
-## The bit-4 override (coordinate-keyed trigger record, byte 10 bit 0) is
-## SAVE-DRIVEN state: the only writer is the world-state loader, the map is
-## empty on new game, and the save-carried pairs arrive with P1's save
-## schema. Until then bit-4 cells keep the base answer, which is exactly
-## what retail does on a new game.
-##
-## LIQUID STAYS BLOCKED (row 669, geometrically corroborated), read from the
-## +0x1f HIGH nibble -- orthogonal to the admission class nibble.
+## Same unprivileged actor gate when no Interior reader is bound. Coordinate
+## overrides and native flag/effect-based class2 privileges are not synthesized
+## from object flags, actor type or a generic world-query companion.
 func _terrain_open(cx: int, cy: int) -> bool:
 	if _world == null:
 		return false
@@ -295,8 +158,6 @@ func _terrain_open(cx: int, cy: int) -> bool:
 	var ly := cy - sy * Sacred.SECT
 	if lx < 0 or ly < 0 or lx >= Sacred.SECT or ly >= Sacred.SECT:
 		return false
-	if is_liquid(cx, cy):
-		return false
 	var classes := _class_nibbles_for(sx, sy)
 	if classes.is_empty():
 		return false
@@ -305,7 +166,7 @@ func _terrain_open(cx: int, cy: int) -> bool:
 		return false
 	var i := ly * Sacred.SECT + lx
 	var c: int = classes[i]
-	return c != 1 and (flags[i] & 0x08) == 0
+	return c != 1 and c != 2 and (flags[i] & 0x08) == 0
 
 
 ## WldxEntry +0x1f LOW nibble (the admission class) for every cell of one
@@ -328,10 +189,9 @@ func _class_nibbles_for(gx: int, gy: int) -> PackedByteArray:
 	return out
 
 
-## True when this cell carries one of the 14 animated liquid materials (row
-## 669): +0x1f high nibble 9 or 10. Public because the renderer needs the same
-## answer this walkability path does, and two independent readings of one nibble
-## is how a field drifts out of agreement with itself.
+## Renderer material query only: +0x1f high nibble9/10 selects animated liquid.
+## Native ordinary actor admission uses the independently authored LOW class
+## and flag8. A bridge deck can retain liquid art while its class0 permits travel.
 func is_liquid(cx: int, cy: int) -> bool:
 	if _world == null:
 		return false

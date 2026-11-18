@@ -10,20 +10,20 @@ extends RefCounted
 ## parse consumes 1098 of 1098 u32s and 506 of 506 pairs name a mesh on BOTH
 ## sides; anything less and this class refuses to report found.
 ##
-## HOW IT IS KEYED, and why there is no index to look for (row 744): the ARMOUR
-## MESH is the key. 503 distinct meshes across 506 pairs, only 3 in more than
-## one group, and distinct (wearer, mesh) pairs == distinct meshes -- so the
-## wearer is a function of the mesh and the left column only declares whose
-## version a mesh is. A group is one armour, listed once per character that has
-## it. No file carries a 0..84 ordinal; items.pak has no such column and is not
-## an item catalogue at all.
-##
-## Everything here is by NAME, because that is what a caller holding a
-## models.pak entry has, and because the two paks spell the same file with
-## different case (items.pak stores "Seraphim_leather_04.grn").
+## Groups contain exact numeric (wearer definition, mesh definition) pairs.
+## An item definition selects its group; the wearer selects its variant.
+## Names alone are ambiguous across groups and can lose texture identity.
+## Production uses variants_for_record/worn_record with native stat payloads;
+## the filename-union API is explicitly a best-effort diagnostic.
 
 const Items := preload("res://formats/items.gd")
 const Pak := preload("res://formats/pak.gd")
+## cArmor3D::canUse: LGP 0x08349242, ENG 0x005BA0E0, RUS 0x005BA550.
+## These are native body-definition ids and native inline+4 restriction bits,
+## not a filename-derived class assignment. Day/night Vampiress share a bit.
+const WEARER_FLAGS := {1: 0x1, 2: 0x2, 3: 0x4, 4: 0x8, 5: 0x10,
+	6: 0x20, 7: 0x20, 8: 0x400000, 9: 0x800000}
+const WEARER_MASK := 0xC0003F
 
 ## Meshes ambiguous BY items.pak RECORD -- the real key. Measured: 3.
 var ambiguous_records := 0
@@ -46,9 +46,14 @@ var _group_of_record: Dictionary[int, int] = {}
 var _groups_of_name: Dictionary[String, PackedInt32Array] = {}
 ## group -> Array of [UPPER wearer name, mesh name as items.pak spells it].
 var _members: Array[Array] = []
+## Preserve both original record identities for the production switch. A name
+## can identify neither the armour group nor the variant's texture override.
+var _record_members: Array[Array] = []
+var _ambiguous_record_keys: Dictionary[int, bool] = {}
+var _items: Items
 
-func _init(install: String) -> void:
-	var items := Items.new(Pak.new(install.path_join("pak/items.pak")))
+func _init(install: String, items: Items = null) -> void:
+	_items = items if items != null else Items.new(Pak.new(install.path_join("pak/items.pak")))
 	var raw := FileAccess.get_file_as_bytes(Pak.resolve(install.path_join("bin/rust.bin")))
 	if raw.size() < 4 or raw.size() % 4 != 0:
 		push_warning("Armour: bin/rust.bin missing or not u32-aligned under %s" % install)
@@ -68,18 +73,20 @@ func _init(install: String) -> void:
 			push_warning("Armour: rust.bin group %d declares %d pairs it cannot hold" % [g, c])
 			return
 		var members: Array = []
+		var record_members: Array = []
 		var wearers: Dictionary[String, int] = {}
 		for k in c:
 			var wrec := raw.decode_u32(p + k * 8)
 			var mrec := raw.decode_u32(p + k * 8 + 4)
-			var wname := items.name_of(wrec).to_upper()
-			var mname := items.name_of(mrec)
+			var wname := _items.name_of(wrec).to_upper()
+			var mname := _items.name_of(mrec)
 			if wname == "" or mname == "":
 				# Both sides naming a mesh is what fixes the layout; one that
 				# does not means this is not rust.bin.
 				push_warning("Armour: rust.bin group %d pair %d does not name a mesh" % [g, k])
 				return
 			members.append([wname, mname])
+			record_members.append(Vector2i(wrec, mrec))
 			wearers[wname] = int(wearers.get(wname, 0)) + 1
 			if rec_first.has(mrec):
 				if rec_first[mrec] != g:
@@ -100,22 +107,70 @@ func _init(install: String) -> void:
 				duplicate_wearer_groups += 1
 				break
 		_members.append(members)
+		_record_members.append(record_members)
 		p += c * 8
 	if p != raw.size():
 		push_warning("Armour: rust.bin left %d trailing bytes -- layout rejected" % (raw.size() - p))
 		return
 	ambiguous_records = rec_amb.size()
+	_ambiguous_record_keys = rec_amb
 	ambiguous_names = name_amb.size()
 	distinct_names = _groups_of_name.size()
 	groups = _members.size()
 	found = groups > 0
 
-## EXACT lookup: the wearer's version(s) of the armour held as items.pak
-## record `mesh_record`. This is the form the engine itself can use, because
-## an item names a RECORD, and two records spelling the same .GRN are
-## different armours that merely look alike.
-func variants_for_record(mesh_record: int, wearer_name: String) -> PackedStringArray:
-	return _read(_group_of_record.get(mesh_record, -1), wearer_name)
+## EXACT lookup retains BOTH numeric record identities, including each
+## variant's texture override. Names cannot identify an armour group.
+## Ambiguous source records refuse; repeated wearer rows remain visible.
+func variants_for_record(mesh_record: int, wearer_record: int) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	if not found or _ambiguous_record_keys.has(mesh_record):
+		return out
+	var group: int = _group_of_record.get(mesh_record, -1)
+	if group < 0:
+		return out
+	for pair: Vector2i in _record_members[group]:
+		if pair.x == wearer_record:
+			out.append(pair.y)
+	return out
+
+## Source815AD18 indexes the stored group ordinal directly and stops at the
+## first numeric wearer match. This is NOT the mesh/name-union lookup.
+func native_group_translation(group: int, wearer: int) -> Dictionary:
+	if not found:
+		return {"error": "815AD18 requires the complete owned rust.bin table"}
+	if group == 0:
+		return {"translation": 0}
+	if group < 0:
+		return {"error": "815AD18 requires a normalized armour group ordinal"}
+	if group >= _record_members.size():
+		return {"translation": 32352}
+	for pair: Vector2i in _record_members[group]:
+		if pair.x == wearer:
+			return {"translation": pair.y if wearer > 31 else 0}
+	return {"translation": 32352}
+
+## Native instance -> eligible render definition. Model-rest agreement is not
+## a canUse condition. Only known playable body identities and actual inline
+## restrictions are admitted; unknown/unrestricted or race-conditional
+## eligibility without its native context is not inferred from a mesh name.
+func worn_record(definition: int, native_inline: PackedByteArray, wearer_record: int) -> int:
+	if not found or not WEARER_FLAGS.has(wearer_record) or native_inline.size() != 130:
+		return -1
+	var payload_type := _items.native_payload_type(definition)
+	if payload_type < 1 or native_inline.decode_u32(0) != payload_type:
+		return -1
+	var flags := native_inline.decode_u32(4)
+	if (flags & 0x40) != 0:
+		return -1
+	var base := _items.base_definition_of(definition)
+	if base < 1 or _ambiguous_record_keys.has(base):
+		return -1
+	if _group_of_record.has(base):
+		var variants := variants_for_record(base, wearer_record)
+		return variants[0] if variants.size() == 1 else -1
+	var allowed := flags & WEARER_MASK
+	return definition if allowed != 0 and (allowed & int(WEARER_FLAGS[wearer_record])) != 0 else -1
 
 ## BEST-EFFORT lookup by filename, for a caller holding a models.pak entry
 ## and no item. Returns the UNION over every group any record of that name

@@ -48,8 +48,12 @@ var _walk: Walkable
 var _astar := AStarGrid2D.new()
 var _origin := Vector2i.ZERO
 var _has_origin := false
+var _support_ref: int = 0
+var _support_layer: int = 0
+var _interior: Interior = null
 var _goal := NO_GOAL
 var _path: PackedVector2Array = PackedVector2Array()
+var _needs_fill := false
 
 
 ## `walk` is queried for every window cell's openness at fill time -- never
@@ -106,7 +110,7 @@ static func point_count() -> int:
 ## Task 3's origin-perturbation flag, sourced from the composition root
 ## (main.gd), never from anything in this file.
 ##
-## Recomputes only on an origin change or a new goal request (D-16), and
+## Recomputes on origin, goal or authoritative support changes.
 ## returns an event Dictionary describing what happened this tick, or {} if
 ## neither the origin changed nor a path was (re)computed -- the caller uses
 ## this to decide whether an "astar" dump line is due.
@@ -114,17 +118,30 @@ func track(cell: Vector2i, goal: Vector2i, origin_offset: Vector2i) -> Dictionar
 	var new_origin := origin_for(cell) + origin_offset
 	var origin_changed := (not _has_origin) or new_origin != _origin
 	var goal_changed := goal != NO_GOAL and goal != _goal
+	var support_changed := _walk != null and (
+		_walk.support_ref != _support_ref or _walk.support_layer != _support_layer
+		or _walk.interior != _interior)
+	# Save restore retains the exact path/cursor but defers mask rebuilding
+	# until Sim has rebound the actor's restored support to Walkable.
+	if _needs_fill and not origin_changed and not support_changed:
+		_fill_window()
+		_needs_fill = false
 
 	if goal != NO_GOAL:
 		_goal = goal
 
-	if not origin_changed and not goal_changed:
+	if not origin_changed and not goal_changed and not support_changed:
 		return {}
 
-	if origin_changed:
+	if origin_changed or support_changed:
 		_origin = new_origin
 		_has_origin = true
+		if _walk != null:
+			_support_ref = _walk.support_ref
+			_support_layer = _walk.support_layer
+			_interior = _walk.interior
 		_fill_window()
+		_needs_fill = false
 
 	if _goal != NO_GOAL:
 		_compute_path(cell)
@@ -135,7 +152,7 @@ func track(cell: Vector2i, goal: Vector2i, origin_offset: Vector2i) -> Dictionar
 		"origin": _origin,
 		"goal": _goal,
 		"path_len": _path.size(),
-		"filled": origin_changed,
+		"filled": origin_changed or support_changed,
 	}
 
 
@@ -148,6 +165,9 @@ func current_path() -> PackedVector2Array:
 
 func has_goal() -> bool:
 	return _goal != NO_GOAL
+
+func goal_cell() -> Vector2i:
+	return _goal
 
 
 func clear_goal() -> void:
@@ -186,4 +206,127 @@ func _compute_path(from_cell: Vector2i) -> void:
 	if not region.has_point(from_cell) or not region.has_point(_goal):
 		_path = PackedVector2Array()
 		return
+	if _astar.is_point_solid(from_cell) or _astar.is_point_solid(_goal):
+		_path = PackedVector2Array()
+		return
+	if _straight_path(from_cell):
+		_path.resize(1 if from_cell == _goal else 2)
+		_path[0] = Vector2(from_cell)
+		if from_cell != _goal:
+			_path[1] = Vector2(_goal)
+		return
 	_path = _astar.get_id_path(from_cell, _goal)
+
+## LGP8248B36 / ENG4FABE0 tries a near cell ray before obstacle routing.
+## Actor support stays bound in Walkable; diagonal rays must admit both
+## neighboring side cells. The updater still checks every actual displacement.
+func _straight_path(from_cell: Vector2i) -> bool:
+	var delta := _goal - from_cell
+	var dx := absi(delta.x)
+	var dy := absi(delta.y)
+	if dx > 25 or dy > 25:
+		return false
+	var major := maxi(dx, dy)
+	var error := major / 2
+	var direction := Vector2i(signi(delta.x), signi(delta.y))
+	var cell := from_cell
+	var admitted := 0
+	while cell != _goal:
+		var previous := cell
+		if error < dx:
+			error += dy
+			cell.x += direction.x
+		if error >= dx:
+			error -= dx
+			cell.y += direction.y
+		if admitted == 0 or (cell.x != previous.x and cell.y != previous.y):
+			if not _walk.is_open(cell.x, previous.y) or not _walk.is_open(previous.x, cell.y):
+				return false
+		if not _walk.is_open(cell.x, cell.y):
+			return false
+		admitted += 1
+		if (admitted > 5 and admitted >= (2 * major) / 3) or admitted >= major:
+			return true
+	return true
+
+
+func snapshot() -> Dictionary:
+	var points: Array = []
+	for point: Vector2 in _path:
+		points.append([int(point.x), int(point.y)])
+	return {"origin": [_origin.x, _origin.y], "has_origin": _has_origin,
+		"support_ref": _support_ref, "support_layer": _support_layer,
+		"goal": [_goal.x, _goal.y], "path": points}
+
+
+static func validate_snapshot(state: Variant) -> String:
+	if not SaveState._keys(state, ["origin", "has_origin", "support_ref", "support_layer", "goal", "path"]):
+		return "malformed saved path window"
+	if not state["has_origin"] is bool or not SaveState._pair(state["origin"]) or not SaveState._pair(state["goal"]):
+		return "invalid saved path origin/goal"
+	if not SaveState._integer(state["support_ref"], 0, 0xffffffff) or not SaveState._integer(state["support_layer"], 0, 15):
+		return "invalid saved path support"
+	if not state["path"] is Array or state["path"].size() > WINDOW_EDGE * WINDOW_EDGE:
+		return "invalid saved path points"
+	var origin := Vector2i(int(state["origin"][0]), int(state["origin"][1]))
+	if origin.x > 2147483647 - WINDOW_EDGE or origin.y > 2147483647 - WINDOW_EDGE:
+		return "saved path window exceeds signed coordinate domain"
+	var region := Rect2i(origin, Vector2i(WINDOW_EDGE, WINDOW_EDGE))
+	var previous := NO_GOAL
+	for point: Variant in state["path"]:
+		if not SaveState._pair(point):
+			return "invalid saved path coordinate"
+		var cell := Vector2i(int(point[0]), int(point[1]))
+		if not region.has_point(cell) or previous != NO_GOAL and absi(cell.x - previous.x) + absi(cell.y - previous.y) != 1:
+			return "saved path is outside window or not contiguous"
+		previous = cell
+	var goal := Vector2i(int(state["goal"][0]), int(state["goal"][1]))
+	if not state["path"].is_empty() and (not state["has_origin"] or goal == NO_GOAL or previous != goal):
+		return "saved path lifecycle differs"
+	if not state["has_origin"] and (not state["path"].is_empty() or goal != NO_GOAL
+			or origin != Vector2i.ZERO or state["support_ref"] != 0 or state["support_layer"] != 0):
+		return "uninitialized saved path carries traversal state"
+	return ""
+
+
+## Caller has validated the whole session; no state-dependent failure here.
+func restore_validated(state: Dictionary) -> void:
+	_origin = Vector2i(int(state["origin"][0]), int(state["origin"][1]))
+	_has_origin = state["has_origin"]
+	_support_ref = int(state["support_ref"])
+	_support_layer = int(state["support_layer"])
+	_interior = _walk.interior if _walk != null else null
+	_goal = Vector2i(int(state["goal"][0]), int(state["goal"][1]))
+	_path = PackedVector2Array()
+	for point: Array in state["path"]:
+		_path.append(Vector2(int(point[0]), int(point[1])))
+	_needs_fill = _has_origin
+
+## Native08248B36's secondary, at-most14-cell admitted ray is the fallback
+## when the authored endpoint itself cannot be entered. Keep the authored
+## request separate; only the live action endpoint is replaced.
+static func blocked_action_endpoint(from_world: Vector2i, requested: Vector2i,
+		walk: Walkable, support: int, layer: int) -> Vector2i:
+	if walk.is_open_at_support(requested.x, requested.y, support, layer):
+		return Movement.cell_center(requested)
+	var cursor := Movement.native_cell(from_world)
+	var last := cursor
+	var diff := requested - cursor
+	var dx := absi(diff.x)
+	var dy := absi(diff.y)
+	var error := maxi(dx, dy) / 2
+	var signs := Vector2i(signi(diff.x), signi(diff.y))
+	for _step in mini(14, maxi(dx, dy)):
+		if error >= dx:
+			error -= dx
+			cursor.y += signs.y
+		else:
+			error += dy
+			cursor.x += signs.x
+			if error >= dx:
+				error -= dx
+				cursor.y += signs.y
+		if not walk.is_open_at_support(cursor.x, cursor.y, support, layer):
+			break
+		last = cursor
+	return from_world if last == Movement.native_cell(from_world) else Movement.cell_center(last)

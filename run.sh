@@ -5,12 +5,12 @@
 #
 #   ./run.sh                       play it
 #   ./run.sh --sector=50,39        any main.gd flag; everything is passed through
-#   ./run.sh --checks              run every gate in checks/, print PASS/FAIL
+#   ./run.sh --checks --install=... --output-root=...   run every component gate
 #   ./run.sh --flags               list the flags main.gd actually parses
 #
-# --checks is here because it is the one thing worth running before believing a
-# change, and `godot --headless --script res://checks/<x>_check.gd` one file at
-# a time is the version people skip.
+# --checks keeps whole-suite selection unless --only or --profile is explicit.
+# Its Python runner retains strict diagnostics and private per-process artifacts.
+# Player launch and --flags do not require Python or Xvfb.
 set -eu
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 GODOT=${GODOT:-godot}
@@ -18,21 +18,7 @@ GODOT=${GODOT:-godot}
 case "${1:-}" in
 --checks)
 	shift
-	pass=0 fail=0
-	for c in "$DIR"/checks/*_check.gd; do
-		name=$(basename "$c" .gd)
-		# A failed assert() HANGS rather than exits, which is why every gate
-		# is under a timeout: a hung gate must be a red line, not a red evening.
-		if timeout 300 "$GODOT" --headless --path "$DIR" \
-			--script "res://checks/$name.gd" -- "$@" >/dev/null 2>&1; then
-			pass=$((pass + 1))
-		else
-			fail=$((fail + 1))
-			printf 'FAIL %s\n' "$name"
-		fi
-	done
-	printf 'PASS=%d FAIL=%d\n' "$pass" "$fail"
-	[ "$fail" -eq 0 ]
+	exec python3 "$DIR/tools/checks_runner.py" --engine-root "$DIR" "$@"
 	;;
 --flags)
 	# Read out of the sources rather than listed here, so this cannot go stale.

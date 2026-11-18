@@ -134,6 +134,11 @@ func has(id: int) -> bool:
 func ids() -> PackedInt32Array:
 	return _order
 
+## Native items binds this table by row ordinal. The id remains the canonical
+## definition key for the existing attribute/speed/profile readers.
+func id_at_row(row: int) -> int:
+	return _order[row] if row >= 0 and row < _order.size() else -1
+
 
 ## The creature's class, or 0 for an id the table does not carry. Feed it
 ## straight to Sacred.Factions.hostile().
@@ -205,6 +210,16 @@ func skills(id: int) -> PackedInt32Array:
 	for k in N_SKILLX:
 		if r[O_SKILLX + k] != 0:
 			out.append(r[O_SKILLX + k])
+	return out
+
+## Native birth enables ranks in the first eight RAW slots, not the compacted
+## 18-entry `skills()` result. Empty slots still occupy their native ordinal.
+func source_skill_slots(id: int) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	if not _rec.has(id):
+		return out
+	for i in 8:
+		out.append(int(_rec[id][O_SKILL + i]))
 	return out
 
 

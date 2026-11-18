@@ -15,9 +15,8 @@ extends "res://checks/check.gd"
 ##   - class-0 cells with height byte 1 return TRUE (3201,2469 and
 ##     3239,2490).
 ##
-## Plus two structural asserts: the class nibble the port reads from the
-## sector stream must equal the class retail observed on every sample cell,
-## and the spawn cell stays open.
+## Class/flag observations qualify base-grid decoding. Occupied-surface
+## admission additionally requires the actor's actual authored support.
 
 const SAMPLES := [
 	# [x, y, observed_class, observed_result]
@@ -71,17 +70,19 @@ func _init() -> void:
 	# Exactly one sample may diverge, and only for the documented reason.
 	expect(divergent <= 1, "at most the documented support-layer cell may diverge")
 
-	# Companion semantics where it MATTERS: interior floors are class 2 and
-	# must be admitted (door_transition_check asserts entry destinations are
-	# class 2); class 1 walls stay blocked; bit-3-flagged cells stay blocked.
+	# Base companion controls. Class2 is an independent acceptance, not a
+	# universal bit8 blocker; source-specific support tests cover that branch.
 	expect(walk.is_open(3223, 2480), "class-0 outdoor cell admitted by is_open")
 	expect(not walk.is_open(3228, 2487), "class-1 cell blocked")
 
-	# The hero's spawn cell stays open -- a predicate that strands the player
-	# fails here before any walk is attempted.
-	expect(walk.is_open(3236, 2511), "the retail spawn cell must remain open")
-	# Liquid still blocks: the spawn block is not liquid (row 669 nibbles).
-	expect(not walk.is_liquid(3236, 2511), "spawn is not liquid")
+	# The base is a wall, while the actual authored child admits the hero.
+	var world := Sacred.World.new(install.path_join("world"))
+	var statics := Sacred.Statics.new(Sacred.Pak.new(install.path_join("world/static.pak")))
+	walk.interior = Interior.new(world, statics, Interior.Triggers.new(install.path_join("world/triggers.pak")))
+	expect(not walk.is_open(3236, 2511), "base-only actor cannot inherit child support")
+	walk.support_ref = walk.interior.initial_support_ref(Vector2i(3236, 2511), 1, 1)
+	walk.support_layer = 1
+	expect(walk.is_open(3236, 2511), "native authored spawn support must admit the hero")
 
 	print("gold_admission_check\tOK\tsamples=%d\tknown_divergent=%d" % [SAMPLES.size(), divergent])
 	finish(0)

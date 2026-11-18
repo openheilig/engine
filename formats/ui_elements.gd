@@ -31,6 +31,10 @@ const ROW12_REL := 11 * STRIDE   ## element 12 sits at base + 11*STRIDE
 var _sheets: Dictionary[int, Texture2D] = {}
 ## element id -> {sheet: String, rect: Rect2i}
 var _elements: Dictionary[int, Dictionary] = {}
+## Rows whose u1<u0 / v1<v0 draw their texels mirrored (window frame style 1's
+## right edge and corners, 85F9ED8). Kept apart so has()/rect() stay unchanged:
+## id -> {sheet, rect: Rect2i (positive), flip_h: bool, flip_v: bool}.
+var _mirrored: Dictionary[int, Dictionary] = {}
 ## element id -> retail's own name ("UI_SPELL_51_EMPTY"), where the name blob
 ## covers it. The blob offset is NOT constant: -5 up to id 351, -3 from 443,
 ## unresolved in between (row 1042's correction). An unnamed id is "", never a
@@ -76,9 +80,19 @@ func _init(install: String, tex_pak: Sacred.Pak) -> void:
 		var rid := bytes.decode_s32(off + 0x4C)
 		if rid != id:
 			break   # past the real table -- stop, do not store misaligned rows
-		if sname.is_empty() or u1 <= u0 or v1 <= v0:
+		if sname.is_empty() or u1 == u0 or v1 == v0:
 			continue
-		_elements[id] = {"sheet": sname, "rect": Rect2i(u0, v0, u1 - u0, v1 - v0)}
+		if u1 < u0 or v1 < v0:
+			_mirrored[id] = {"sheet": sname, "rect": Rect2i(mini(u0, u1), mini(v0, v1), absi(u1 - u0), absi(v1 - v0)),
+				"flip_h": u1 < u0, "flip_v": v1 < v0}
+			continue
+		# +0x38/+0x3C are sheet-space anchor lines; the table loader sub_8501A40
+		# (which also sets width = u1+1-u0) rebases each non-zero one by v0/u0.
+		# Window builders place pieces at edge - anchor.
+		var ay := bytes.decode_s32(off + 0x38)
+		var ax := bytes.decode_s32(off + 0x3C)
+		_elements[id] = {"sheet": sname, "rect": Rect2i(u0, v0, u1 - u0, v1 - v0),
+			"anchor": Vector2i(ax - u0 if ax != 0 else 0, ay - v0 if ay != 0 else 0)}
 	if _elements.is_empty():
 		return
 	# Two anchors the rest of the HUD already measured. A table that misplaces
@@ -208,8 +222,16 @@ func has(id: int) -> bool:
 func rect(id: int) -> Rect2i:
 	return _elements.get(id, {}).get("rect", Rect2i())
 
+## Rebased anchor (x, y) a window builder subtracts from its edge position.
+func anchor(id: int) -> Vector2i:
+	return _elements.get(id, {}).get("anchor", Vector2i.ZERO)
+
 func sheet_name(id: int) -> String:
-	return _elements.get(id, {}).get("sheet", "")
+	return _elements.get(id, _mirrored.get(id, {})).get("sheet", "")
+
+## A mirrored row ({sheet, rect, flip_h, flip_v}), or {} for a normal/absent id.
+func mirrored(id: int) -> Dictionary:
+	return _mirrored.get(id, {})
 
 ## Retail's own element name, or "" inside the unresolved band.
 func name(id: int) -> String:

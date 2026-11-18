@@ -50,7 +50,7 @@ const WIDTH := {
 	0x00: END, 0x01: STR, 0x02: 4, 0x03: 2, 0x04: VARIANT, 0x05: STR,
 	0x09: STR, 0x0a: 2, 0x0b: 4, 0x0c: VARIANT, 0x0d: VARIANT, 0x11: 4,
 	0x15: 8, 0x16: STR, 0x17: END, 0x18: END, 0x19: 12, 0x1c: 4, 0x1d: 4,
-	0x1e: STR, 0x1f: 3, 0x20: 12, 0x21: END, 0x22: END, 0x28: 1, 0x29: STR,
+	0x1e: STR, 0x1f: 4, 0x20: 12, 0x21: END, 0x22: END, 0x28: 1, 0x29: STR,
 	0x2a: 12, 0x33: 8, 0x34: 8, 0x35: 12, 0x36: 4, 0x37: VARIANT, 0x38: 4,
 	0x3a: STR2, 0x3b: 4, 0x3c: VARIANT, 0x3d: 16, 0x3e: STR, 0x40: STR,
 	0x41: STR, 0x47: STR, 0x48: NUMSTR, 0x49: NUMSTR, 0x4a: NUMSTR,
@@ -69,6 +69,7 @@ const OP_CREATE_NPC := 1        ## CreateNPC(handle, creature, name, task, ?, ar
 const OP_SET_NPC_STATE := 3
 const OP_QUEST_COMPASS := 64    ## QuestKompassObj(handle)
 const OP_SET_VAR := 67          ## SetVar(name, value)
+const OP_INC_VAR := 75          ## IncVar(name, amount)
 const OP_NPC_GOTO := 72         ## NPC_Goto(handle, cell)
 const OP_QUEST_BOOK := 53       ## QuestBook(quest_id, kind, res_key)
 const OP_SET_VAR_BIT := 68      ## SetVarBit(name, value)
@@ -88,17 +89,27 @@ const OP_COMPASS_POS := 63
 const OP_DIALOG_STATE := 86
 const OP_SOUND := 104
 const OP_DIALOG_DEF := 40
+const OP_DELETE_TRIGGER := 5
+const OP_CREATE_TRIGGER := 48
+const OP_TRIGGER_PATCH := 50
+const OP_FILL_SECTOR := 51
+const OP_SPAWN_VALUES := 100
+const OP_TELEPORT := 46
+const OP_RESET_VAR_BIT := 69
+const OP_ANIM_MODE := 88
+const OP_PLAY_MODE := 89
+const OP_DIALOG := 95
+const OP_GAME_ACTIVE := 131
+const OP_INFO_PLAYER := 132
+const OP_ACTIVATE_QUEST := 117  ##8296D96: selects main/side compass quest.
 
-## The opcodes run() will execute. Deliberately small: every one of these was
-## read from a real quest's disassembly and its argument shape checked against
-## the bytes, rather than assumed from the name. The five added on 2026-08-25
-## are exactly what quest 1's OnEnter needs and not one opcode more -- quest 9
-## sits next to it using Teleport, SetIcon, SetAnimMode and PlaySound, and is
-## still refused, which is what checks/quest_check.gd's refusal arm asserts.
+## Only recovered forms are admitted; an implemented opcode is not blanket
+## permission to execute every operand variant.
 const IMPLEMENTED := {
 	OP_CREATE_NPC: "CreateNPC",
 	OP_QUEST_COMPASS: "QuestKompassObj",
 	OP_SET_VAR: "SetVar",
+	OP_INC_VAR: "IncVar",
 	OP_NPC_GOTO: "NPC_Goto",
 	OP_QUEST_BOOK: "QuestBook",
 	OP_SET_VAR_BIT: "SetVarBit",
@@ -119,6 +130,14 @@ const IMPLEMENTED := {
 	OP_DIALOG_STATE: "SetDialogState",
 	OP_SOUND: "PlaySound",
 	OP_DIALOG_DEF: "DialogDefinition",
+	OP_DELETE_TRIGGER: "DelBaseTrigger", OP_TELEPORT: "Teleport",
+	OP_RESET_VAR_BIT: "ResetVarBit", OP_ANIM_MODE: "SetAnimMode",
+	OP_PLAY_MODE: "SetPlayMode", OP_DIALOG: "Dialog",
+	OP_GAME_ACTIVE: "GameActive", OP_INFO_PLAYER: "InfoPlayer",
+	OP_CREATE_TRIGGER: "CreateTrigger", OP_TRIGGER_PATCH: "TriggerPatch",
+	OP_FILL_SECTOR: "FillSector",
+	OP_SPAWN_VALUES: "SpawnValues",
+	OP_ACTIVATE_QUEST: "ActivateQuest",
 }
 
 ## Opcode -> the host method it calls. Checked BEFORE anything executes, in the
@@ -133,6 +152,7 @@ const HOST_METHOD := {
 	OP_SET_QUEST_INFO: "quest_info",
 	OP_AUTOSAVE: "autosave",
 	OP_SET_VAR: "set_script_var",
+	OP_INC_VAR: "inc_script_var",
 	OP_CREATE_NPC: "create_npc",
 	OP_NPC_GOTO: "npc_goto",
 	OP_QUEST_COMPASS: "quest_compass",
@@ -147,6 +167,14 @@ const HOST_METHOD := {
 	OP_DIALOG_STATE: "dialogue_state",
 	OP_SOUND: "play_sound",
 	OP_DIALOG_DEF: "define_dialogue",
+	OP_DELETE_TRIGGER: "delete_base_trigger", OP_TELEPORT: "script_teleport",
+	OP_RESET_VAR_BIT: "reset_var_bit", OP_ANIM_MODE: "set_anim_mode",
+	OP_PLAY_MODE: "set_play_mode", OP_DIALOG: "request_dialogue",
+	OP_GAME_ACTIVE: "game_active", OP_INFO_PLAYER: "info_player",
+	OP_CREATE_TRIGGER: "create_trigger", OP_TRIGGER_PATCH: "trigger_patch",
+	OP_FILL_SECTOR: "fill_sector",
+	OP_ACTIVATE_QUEST: "activate_quest",
+	OP_SPAWN_VALUES: "spawn_values",
 }
 
 ## QuestBook's second argument. Measured on quests 65 and 74: the log TITLE
@@ -166,15 +194,32 @@ var quest_origin := Vector2i.ZERO
 ## dialogue callers never pass it. Host validation includes nested quest hooks.
 func run(code: PackedByteArray, offset: int, length: int, host: Object,
 		skip_ops: PackedInt32Array = PackedInt32Array()) -> bool:
+	var prepared := prepare(code, offset, length, host, skip_ops)
+	return prepared["ok"] and run_prepared(prepared["records"], host)
+
+## Decode/reachability/host admission once, without applying a single record.
+## The sector owner uses this boundary to run an admitted Exit before Enter.
+func prepare(code: PackedByteArray, offset: int, length: int, host: Object,
+		skip_ops: PackedInt32Array = PackedInt32Array()) -> Dictionary:
 	refused_op = -1
 	var recs := decode(code, offset, length)
 	if recs.is_empty():
-		return length == 0        # an empty hook runs vacuously, and every
-		                          # Trigger in the corpus is exactly that
-	var selected := reachable(recs, host.named_variables() if host.has_method("named_variables") else {})
+		return {"ok": length == 0, "records": []}
+	return prepare_records(recs, host, skip_ops)
+
+## Keep decoded source offsets when admitting multiple real procedure spans
+## as one hook. Concatenating their bytes destroys creation provenance.
+func prepare_records(recs: Array, host: Object,
+		skip_ops: PackedInt32Array = PackedInt32Array()) -> Dictionary:
+	refused_op = -1
+	if recs.is_empty():
+		return {"ok": true, "records": []}
+	var selected := reachable(recs, host.named_variables() if host.has_method("named_variables") else {}, host)
 	if not selected.get("ok", false):
-		return false
+		return {"ok": false, "records": []}
 	var path: Array = selected["records"]
+	if host.has_method("begin_script_validation"):
+		host.begin_script_validation()
 	for r: Dictionary in path:
 		var op := int(r["op"])
 		if op == OP_NOP:
@@ -182,10 +227,17 @@ func run(code: PackedByteArray, offset: int, length: int, host: Object,
 		if not IMPLEMENTED.has(op) or not HOST_METHOD.has(op) or not host.has_method(HOST_METHOD[op]):
 			if not skip_ops.has(op):
 				refused_op = op
-				return false
+				if host.has_method("end_script_validation"): host.end_script_validation()
+				return {"ok": false, "records": []}
 		elif host.has_method("validate_script_record") and not host.validate_script_record(r):
 			refused_op = op
-			return false
+			if host.has_method("end_script_validation"): host.end_script_validation()
+			return {"ok": false, "records": []}
+	if host.has_method("end_script_validation"):
+		host.end_script_validation()
+	return {"ok": true, "records": path}
+
+func run_prepared(path: Array, host: Object) -> bool:
 	for r: Dictionary in path:
 		if not _apply(r, host):
 			refused_op = int(r["op"])
@@ -196,25 +248,38 @@ func run(code: PackedByteArray, offset: int, length: int, host: Object,
 
 ## LGP sub_82A77C0: predicates are ANDed and stop on the first false.
 ## Unknown evaluated predicates return -1, never guessed true/false.
-func condition(args: Array, variables: Dictionary) -> int:
+func condition(args: Array, variables: Dictionary, host: Object = null) -> int:
 	var i := 0
 	while i < args.size():
 		var tag := int(args[i][0])
+		if tag == 0x91:
+			return 0 # IsMultiplayer: zero-payload predicate, single player.
+		if tag == 0x52:
+			if host == null or not host.has_method("is_hero_type"):
+				return -1
+			if not host.is_hero_type(str(args[i][1])):
+				return 0
+			i += 1
+			continue
 		if tag == 0xa0:
 			# IsNotMultiplayer, native !byte_94FE644. Engine single-player only.
 			i += 1
 			continue
-		if tag not in [0x49, 0x4a, 0x6d, 0x6e] or i + 1 >= args.size():
+		if tag not in [0x48, 0x49, 0x4a, 0x6d, 0x6e] or i + 1 >= args.size():
+			return -1
+		if int(args[i + 1][0]) != tag or not args[i][1] is int or not args[i + 1][1] is String:
+			return -1
+		# LOC_RG equality reads another native namespace, not named variables.
+		if tag == 0x48 and str(args[i + 1][1]).to_lower().begins_with("loc_rg"):
 			return -1
 		var operand := int(args[i][1])
 		var name := str(args[i + 1][1]).to_lower()
-		if int(args[i + 1][0]) != tag:
-			return -1
 		if not variables.has(name):
 			return 0
 		var value := int(variables[name])
 		var success := false
 		match tag:
+			0x48: success = value == operand
 			0x49: success = ((value >> (operand & 31)) & 1) != 0
 			0x4a: success = ((value >> (operand & 31)) & 1) == 0
 			0x6d: success = value > operand
@@ -229,7 +294,7 @@ func condition(args: Array, variables: Dictionary) -> int:
 ## branch encountering ELSEIF skips through ELSE AND its next record.
 ## ELSE encountered normally skips precisely the next record. No invented
 ## nesting/end-if convention: retail's scanner is flat.
-func reachable(recs: Array, variables: Dictionary) -> Dictionary:
+func reachable(recs: Array, variables: Dictionary, host: Object = null) -> Dictionary:
 	var shadow := variables.duplicate()
 	var out: Array[Dictionary] = []
 	var i := 0
@@ -237,7 +302,7 @@ func reachable(recs: Array, variables: Dictionary) -> Dictionary:
 		var r: Dictionary = recs[i]
 		var op := int(r["op"])
 		if op == OP_IF:
-			var result := condition(r["args"], shadow)
+			var result := condition(r["args"], shadow, host)
 			if result < 0:
 				refused_op = op
 				return {"ok": false, "error": "unsupported IF predicate"}
@@ -248,7 +313,7 @@ func reachable(recs: Array, variables: Dictionary) -> Dictionary:
 					if next_op == OP_ELSE:
 						break
 					if next_op == OP_ELSEIF:
-						result = condition(recs[i]["args"], shadow)
+						result = condition(recs[i]["args"], shadow, host)
 						if result < 0:
 							refused_op = next_op
 							return {"ok": false, "error": "unsupported ELSEIF predicate"}
@@ -273,12 +338,28 @@ func reachable(recs: Array, variables: Dictionary) -> Dictionary:
 		else:
 			out.append(r)
 			var a: Array = r["args"]
-			if op in [OP_SET_VAR, OP_SET_VAR_BIT] and a.size() == 2:
+			if op in [65, OP_SET_VAR, OP_SET_VAR_BIT, OP_RESET_VAR_BIT, OP_INC_VAR] and a.size() == 2 \
+					and a[0][1] is String and a[1][1] is int:
 				var name := str(a[0][1]).to_lower()
 				var value := int(a[1][1])
-				shadow[name] = value if op == OP_SET_VAR else int(shadow.get(name, 0)) | (1 << value)
+				if op in [65, OP_SET_VAR]:
+					shadow[name] = value
+				elif op == OP_INC_VAR:
+					shadow[name] = incremented_value(int(shadow.get(name, 0)), value) if shadow.has(name) else value
+				elif op == OP_SET_VAR_BIT:
+					shadow[name] = int(shadow.get(name, 0)) | (1 << (value & 31))
+				elif shadow.has(name):
+					var bits := (int(shadow[name]) & ~(1 << (value & 31))) & 0xffffffff
+					shadow[name] = bits - 0x100000000 if (bits & 0x80000000) != 0 else bits
 		i += 1
 	return {"ok": true, "records": out}
+
+## LGP082AE58C / Gold arithmetic handler: addition may not lower the old value.
+## The absent-variable insertion copies the supplied amount.
+static func incremented_value(previous: int, amount: int) -> int:
+	var bits := (previous + amount) & 0xffffffff
+	var value := bits - 0x100000000 if (bits & 0x80000000) != 0 else bits
+	return value if value >= previous else previous
 
 
 ## Splits a span into records without executing anything: [{op, args}], where
@@ -303,7 +384,7 @@ func decode(code: PackedByteArray, offset: int, length: int) -> Array[Dictionary
 				return []
 			args = []
 		else:
-			args = _args(code, p + 4, p + l, op in [OP_IF, OP_ELSEIF])
+			args = _args(code, p + 4, p + l, op in [OP_IF, OP_ELSEIF, OP_CREATE_TRIGGER, OP_FILL_SECTOR, OP_SPAWN_VALUES])
 		if args == null:
 			return []
 		var record := {"op": op, "args": args, "offset": p, "length": l}
@@ -336,6 +417,9 @@ func _args(code: PackedByteArray, from: int, to: int, keep_markers: bool = false
 				out.append([tag, 0])
 			continue
 		var w: int = WIDTH[tag]
+		# ponytail: named numeric levels require their qualified scoped owner.
+		if tag == 31 and p + 5 <= to and code[p] == 0x9f and code.decode_u32(p + 1) == 0xfeedbeef:
+			return null
 		if w == VARIANT:
 			# The u32 decides the shape -- read it ONLY when four bytes
 			# remain, exactly like the Python reference: a shorter tail is
@@ -424,13 +508,26 @@ func _args(code: PackedByteArray, from: int, to: int, keep_markers: bool = false
 			p = e + 1
 		else:
 			if p + w > to:
-				break     # payload overruns the record; retail reads on
+				# Fixed-width overruns terminate arguments, like VARIANT/
+				# NUMSTR tails in the maintained source decoder.
+				break
 			# READ THE DECLARED WIDTH, not four bytes every time. Every tag here
 			# was 4 wide until 0x6b (2) arrived with CreateNPC, and decode_s32 on
 			# a 2-byte payload silently reads the next tag byte into the value
 			# while the cursor advances correctly -- a wrong number, not a parse
 			# error, which is the failure mode this class exists to avoid.
-			out.append([tag, code.decode_s16(p) if w == 2 else code.decode_s32(p)])
+			if tag == 0x2a:
+				out.append([tag, code.slice(p, p + w)])
+			elif tag in [0x19, 0x35]:
+				out.append([tag, Vector3i(code.decode_s32(p), code.decode_s32(p + 4), code.decode_s32(p + 8))])
+			elif tag in [0x33, 0x34]:
+				out.append([tag, Vector2i(code.decode_s32(p), code.decode_s32(p + 4))])
+			elif w == 0:
+				out.append([tag, null])
+			elif w == 1:
+				out.append([tag, int(code[p])])
+			else:
+				out.append([tag, code.decode_s16(p) if w == 2 else code.decode_s32(p)])
 			p += w
 	return out
 
@@ -440,6 +537,8 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 	match int(rec["op"]):
 		OP_DIALOG_DEF:
 			return host.define_dialogue(rec["definition"])
+		OP_INC_VAR:
+			return host.inc_script_var(str(a[0][1]), int(a[1][1]))
 		OP_QUEST_BOOK:
 			# (i32 quest id, i32 kind, string res key). The quest id is in the
 			# record rather than implied by the hook, which is why it is passed
@@ -490,15 +589,19 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 									cell = placed
 					0x05: task = str(arg[1])
 					0x09:
-						task = str(arg[1])
 						dialogue = str(arg[1])
 					0x67: art = str(arg[1])
 			if handle.is_empty() or ids.is_empty():
 				return false
-			host.create_npc(handle, ids[0], name, task, art, cell)
+			if not host.create_npc(handle, ids[0], name, task, art, cell):
+				return false
 			if host.has_method("configure_npc"):
 				host.configure_npc(handle, ids[1] if ids.size() > 1 else 0,
 					ids[2] if ids.size() > 2 else 0, dialogue)
+			if host.has_method("configure_creation"):
+				if not host.configure_creation(handle, a, int(rec.get("offset", -1)),
+						rec.get("source_birth_plan", {})):
+					return false
 		OP_NPC_GOTO:
 			# (string handle, VARIANT cell). The cell is the (x, y, z) triple;
 			# z is 0 on every record read so far and is dropped HERE rather than
@@ -507,11 +610,16 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 				var c: Vector3i = a[1][1]
 				host.npc_goto(str(a[0][1]), Vector2i(c.x, c.y))
 		OP_QUEST_COMPASS:
-			# (string handle). Marks whose head the quest compass points at --
-			# the `?!` in a retail capture. Recorded, not drawn: the marker's
-			# art has not been identified and guessing it would be invention.
-			if a.size() >= 1:
-				host.quest_compass(str(a[0][1]))
+			var handle := ""
+			var quest: int = host.dialogue.current_quest if host.dialogue != null else -1
+			var radius := 1200
+			for arg: Array in a:
+				if int(arg[0]) == 11: quest = int(arg[1])
+				elif int(arg[0]) == 1:
+					var text := str(arg[1])
+					if text.to_lower().begins_with("rad:"): radius = int(text.substr(4))
+					else: handle = text
+			if not handle.is_empty(): host.quest_compass(handle,quest,radius)
 		OP_NOP:
 			pass
 		OP_SET_NPC_STATE:
@@ -522,18 +630,46 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 			return host.dialogue_button(a)
 		OP_START_QUEST:
 			return host.start_quest(int(a[0][1]))
+		OP_ACTIVATE_QUEST:
+			return host.activate_quest(int(a[0][1]))
 		OP_END_QUEST:
-			return host.end_quest(int(a[0][1]))
+			return host.end_quest(int(a[0][1]) if not a.is_empty() else host.dialogue.current_quest)
 		OP_GOLD:
 			return host.give_gold(str(a[0][1]), int(a[1][1]))
 		OP_DELETE_NPC:
 			return host.delete_npc(str(a[0][1]))
 		OP_COMPASS_POS:
-			return host.quest_compass_pos(Vector2i(int(a[0][1]), int(a[1][1])), int(a[2][1]))
+			return host.quest_compass_pos(Vector2i(int(a[0][1]), int(a[1][1])), int(a[2][1]) if a.size() == 3 else host.dialogue.current_quest)
 		OP_DIALOG_STATE:
-			return host.dialogue_state(str(a[0][1]), int(a[1][1]))
+			return host.dialogue_state(str(a[0][1]) if a.size() == 2 else host.dialogue.current_definition, int(a[-1][1]))
 		OP_SOUND:
 			return host.play_sound(str(a[0][1]))
+		OP_DELETE_TRIGGER:
+			return host.delete_base_trigger(a)
+		OP_CREATE_TRIGGER:
+			return host.create_trigger(a)
+		OP_TRIGGER_PATCH:
+			return host.trigger_patch(a)
+		OP_FILL_SECTOR:
+			if rec.has("ambient_plan") and host.has_method("fill_sector_prepared"):
+				return host.fill_sector_prepared(a, rec["ambient_plan"])
+			return host.fill_sector(a)
+		OP_TELEPORT:
+			return host.script_teleport(a)
+		OP_RESET_VAR_BIT:
+			return host.reset_var_bit(str(a[0][1]), int(a[1][1]))
+		OP_ANIM_MODE:
+			return host.set_anim_mode()
+		OP_PLAY_MODE:
+			return host.set_play_mode(a)
+		OP_DIALOG:
+			return host.request_dialogue(str(a[0][1]))
+		OP_SPAWN_VALUES:
+			return host.spawn_values(a)
+		OP_GAME_ACTIVE:
+			return host.game_active(int(a[0][1]) if not a.is_empty() else 1)
+		OP_INFO_PLAYER:
+			return host.info_player(a)
 	return true
 
 

@@ -87,6 +87,33 @@ func _init() -> void:
 	var two := a.variants_for("Gladiator_Metal_01.grn", "DARKELVE.GRN")
 	assert(two.size() >= 2, "the known duplicate-wearer case returned %d meshes, want >= 2" % two.size())
 
+	# Production must keep those same-name records distinct, including the
+	# numeric variant/texture identity. Do not replace this with filename union.
+	var items := Sacred.Items.new(Sacred.Pak.new(install.path_join("pak/items.pak")))
+	var weapons := Sacred.Weapons.new(install.path_join("pak/weapon.pak"))
+	var numeric_with_sera := false
+	var numeric_without_sera := false
+	var duplicate_refused := false
+	for record in items.records_naming("Gladiator_Metal_01.grn"):
+		var numeric := a.variants_for_record(record, 1)
+		if numeric.is_empty():
+			numeric_without_sera = true
+		else:
+			numeric_with_sera = true
+			for variant in numeric:
+				assert(sera.has(items.name_of(variant)),
+					"exact-record switch picked a different armour's Seraphim variant")
+		var dark := a.variants_for_record(record, 4)
+		if dark.size() > 1:
+			var payload := weapons.native_payload(items.weapon_row_of(record))
+			if payload.size() == 130:
+				assert(a.worn_record(record, payload, 4) < 0,
+					"duplicate native wearer variants silently chose a mesh")
+				duplicate_refused = true
+	assert(numeric_with_sera and numeric_without_sera,
+		"production exact-record switch collapsed the distinct same-name armours")
+	assert(duplicate_refused, "duplicate-wearer production refusal was not exercised")
+
 	print("armour_check: %d groups, %d pairs; ambiguous by record %d, by filename %d of %d names; %d duplicate-wearer groups; GLAD_s_boots on a Magician -> %s"
 		% [a.groups, a.pairs, a.ambiguous_records, a.ambiguous_names, a.distinct_names, a.duplicate_wearer_groups,
 			a.variants_for("GLAD_s_boots.grn", "MAGICIAN.GRN")[0]])

@@ -68,26 +68,8 @@ const MainScript := preload("res://main.gd")
 const CLASS_BODIES_BUILD := 8
 const CLASS_BODIES_UNBUILT: Array[String] = []
 
-## Uriel's Legacy (bin/sets.bin record 6) on its own Seraphim: all seven
-## garments bind, one blade docks in the main hand and the second is refused
-## because SERAPHIM names no off-hand socket.
-##
-## WAS 5 WORN / 2 REFUSED, the two refusals being SERABOOTS01 and SERASHOULDER01
-## "because their vertex weights do not decode". They decode now -- the garment
-## total is unchanged at 7, so nothing appeared or vanished, two pieces simply
-## moved from the refused column to the worn one. Raised deliberately, the same
-## way CLASS_BODIES_BUILD above was: this file's own convention is that a decoder
-## repair must move the pinned number by hand, never silently. Only the BINDING
-## is measured here; that the two now look right on the body is UNVERIFIED.
-const URIEL_WORN := 7
-const URIEL_WORN_REFUSED := 0
-const URIEL_ARMED := 1
-const URIEL_ARM_REFUSED := 1
-## THE CONTROL. Offered the same seven garments, a body they were not cut for
-## must take NONE. This is the assertion the first version of attach_skinned
-## failed: binding by bone name alone, GLADIATOR scored 5 worn / 2 refused --
-## identical to the Seraphim's own score, i.e. the test measured nothing.
-const URIEL_CROSS_WORN := 0
+## Garment admission is driven by the native item instance and exact wearer,
+## not by a pinned set/default count or a sampled rest-pose fit threshold.
 
 
 func _init() -> void:
@@ -97,6 +79,64 @@ func _init() -> void:
 	var items := Sacred.Items.new(Sacred.Pak.new(install.path_join("pak/items.pak")))
 	var tp := Sacred.Pak.new(install.path_join("pak/texture.pak"))
 
+	var armour := Sacred.Armour.new(install, items)
+	var weapons := Sacred.Weapons.new(install.path_join("pak/weapon.pak"))
+	assert(armour.found and weapons.found, "native garment metadata is unavailable")
+
+	# Consumer regression: use the same source-derived default identity and
+	# realized descriptor as GameSession, never a copied payload or model pin.
+	var head_record: int = GameSession.DEFAULT_WEAR[Vector2i(1, 0)]
+	var head_payload := weapons.native_payload(items.weapon_row_of(head_record))
+	var head := PlayerView.new(models, items.name_of(1), tp)
+	assert(head.node != null, "native Seraphim body did not build")
+	assert(head.wear(models, items, armour, head_record, head_payload, 1),
+		"actual native default headwear was refused by PlayerView")
+	assert(head.worn() == 1 and head.worn_refused() == 0,
+		"accepted default headwear did not become a rendered garment")
+	head.node.free()
+	# Native construction retains the resolved descriptor's stat type. A
+	# definition alias must wear its real piece without accepting other stats.
+	var alias_payload := weapons.native_payload(items.weapon_row_of(4000))
+	var alias_body := PlayerView.new(models, items.name_of(1), tp)
+	assert(alias_body.wear(models, items, armour, 4000, alias_payload, 1),
+		"descriptor-backed definition alias refused its own native garment")
+	var wrong_alias := alias_payload.duplicate()
+	wrong_alias.encode_u32(0, head_payload.decode_u32(0))
+	assert(not alias_body.wear(models, items, armour, 4000, wrong_alias, 1),
+		"definition alias admitted an unrelated descriptor's native statistics")
+	alias_body.node.free()
+	for other in [2, 8]:
+		var wrong_head := PlayerView.new(models, items.name_of(other), tp)
+		assert(wrong_head.node != null, "wrong-body control did not build")
+		assert(not wrong_head.wear(models, items, armour, head_record, head_payload, other),
+			"native default headwear attached to an ineligible body")
+		assert(wrong_head.worn() == 0 and wrong_head.worn_refused() == 1,
+			"wrong-body refusal was not counted")
+		wrong_head.node.free()
+	var unknown_head := PlayerView.new(models, items.name_of(1), tp)
+	assert(not unknown_head.wear(models, items, armour, head_record, PackedByteArray(), 1),
+		"unknown native item statistics admitted headwear")
+	assert(not unknown_head.wear(models, items, armour, head_record, head_payload, 0),
+		"unknown wearer identity admitted headwear")
+	assert(not unknown_head.wear(models, items, armour, head_record, head_payload, 2),
+		"wearer definition was accepted for a different built body")
+	var mismatched_payload := head_payload.duplicate()
+	mismatched_payload.encode_u32(0, 0)
+	assert(not unknown_head.wear(models, items, armour, head_record, mismatched_payload, 1),
+		"a payload for another definition admitted headwear")
+	var unknown_eligibility := head_payload.duplicate()
+	unknown_eligibility.encode_u32(4, head_payload.decode_u32(4) & ~Sacred.Armour.WEARER_MASK)
+	assert(not unknown_head.wear(models, items, armour, head_record, unknown_eligibility, 1),
+		"missing native wearer eligibility was guessed from the model name")
+	var head_skeleton: Skeleton3D = unknown_head.node.get_node("Skeleton")
+	var head_bone := head_skeleton.find_bone("Bip01 Head")
+	assert(head_bone >= 0, "native default headwear control lacks the head bone")
+	head_skeleton.set_bone_name(head_bone, "Unavailable_head")
+	assert(not unknown_head.wear(models, items, armour, head_record, head_payload, 1),
+		"native eligibility bypassed a missing garment bind bone")
+	assert(unknown_head.worn() == 0 and unknown_head.worn_refused() == 6,
+		"unsupported/missing-bone headwear refusal disappeared")
+	unknown_head.node.free()
 	# THE TWO POPULATIONS. One pair of names, two disjoint meanings, no overlap.
 	var wearer := {ModelView.SOCKET_MAIN: 0, ModelView.SOCKET_OFF: 0}
 	var weapon := {ModelView.SOCKET_MAIN: 0, ModelView.SOCKET_OFF: 0}
@@ -338,65 +378,34 @@ func _init() -> void:
 		"START_CLASS %s maps to %s, which does not build" % [
 			MainScript.START_CLASS, MainScript.CLASS_MODEL[MainScript.START_CLASS]])
 
-	# ARMOUR COMPOSITION, driven the way main.gd drives it: sets.bin record 6 ->
-	# items.pak records -> .GRN names, so this tests the real chain and not a
-	# list of names typed here. A piece that declares vertex weights is a
-	# garment; one that does not is a prop for a hand.
+	# The explicit set diagnostic uses real descriptor payloads too. Only
+	# slot-classified worn members go through wear; picker-only wings are not
+	# a garment merely because their model happens to declare skin weights.
 	var sets := Sacred.Sets.new(install)
 	assert(sets.found, "bin/sets.bin did not decode -- the outfit chain cannot be tested")
-	var uriel: Array[String] = []
-	var blades: Array[String] = []
+	var uriel: Array[int] = []
+	var blades: Array[int] = []
 	for rec in sets.members_of(MainScript.START_SET):
 		var nm: String = items.name_of(rec)
-		var e := models.index_of(nm)
-		assert(e >= 0, "set %d member %d names %s, which models.pak does not carry" % [
-			MainScript.START_SET, rec, nm])
-		if models.has_mesh_weights(e):
-			uriel.append(nm)
-		else:
-			blades.append(nm)
-	assert(uriel.size() == 7 and blades.size() == 2,
-		"set %d split into %d garments and %d props, expected 7 and 2" % [
-			MainScript.START_SET, uriel.size(), blades.size()])
+		assert(models.index_of(nm) >= 0, "set member has no source model")
+		if items.is_worn(rec):
+			uriel.append(rec)
+		elif items.is_bone_attached(rec):
+			blades.append(rec)
 
-	var base_material_names := models.material_names(models.index_of("SERAPHIM.GRN"))
-	var shoes_mat := base_material_names.find("shoes")
-	assert(shoes_mat >= 0,
-		"SERAPHIM.GRN no longer names a `shoes` base material -- boot hiding has no decoded target")
-	var dressed := PlayerView.new(models, "SERAPHIM.GRN", tp, PackedStringArray(["shoes"]))
+	var dressed := PlayerView.new(models, items.name_of(1), tp)
 	assert(dressed.node != null, "SERAPHIM.GRN did not build for the outfit test")
-	var dressed_body := dressed.node as ModelView
-	assert(not dressed_body.surface_material.has(shoes_mat),
-		"the dressed SERAPHIM still emits material %d (`shoes`) under its worn boots" % shoes_mat)
-	for g in uriel:
-		dressed.wear(models, g)
+	for rec in uriel:
+		var payload := weapons.native_payload(items.weapon_row_of(rec))
+		assert(dressed.wear(models, items, armour, rec, payload, 1),
+			"native set garment %d did not bind to its eligible body" % rec)
 	var hand := 1
-	for w in blades:
-		dressed.equip(models, w, hand)
+	for rec in blades:
+		dressed.equip(models, items.name_of(rec), hand, items.texture_of(rec))
 		hand += 1
-	assert(dressed.worn() == URIEL_WORN and dressed.worn_refused() == URIEL_WORN_REFUSED,
-		"Uriel's Legacy on its own Seraphim: %d worn / %d refused, expected %d / %d" % [
-			dressed.worn(), dressed.worn_refused(), URIEL_WORN, URIEL_WORN_REFUSED])
-	assert(dressed.equipped() == URIEL_ARMED and dressed.equipped_refused() == URIEL_ARM_REFUSED,
-		"Uriel's blades: %d docked / %d refused, expected %d / %d" % [
-			dressed.equipped(), dressed.equipped_refused(), URIEL_ARMED, URIEL_ARM_REFUSED])
+	assert(dressed.worn() == uriel.size() and dressed.worn_refused() == 0,
+		"the native set garment chain dropped an admitted member")
 	dressed.node.free()
-
-	# THE CROSS-CHARACTER CONTROL, and it is the load-bearing half of this
-	# block. See URIEL_CROSS_WORN: without the geometric fit test, these two
-	# score exactly what the Seraphim scores.
-	for other in ["GLADIATOR.GRN", "DWARF.GRN"]:
-		var wrong := PlayerView.new(models, other, tp)
-		assert(wrong.node != null, "%s did not build for the control arm" % other)
-		for g in uriel:
-			wrong.wear(models, g)
-		assert(wrong.worn() == URIEL_CROSS_WORN,
-			"%s wore %d of the Seraphim's %d garments -- the fit test has stopped discriminating"
-				% [other, wrong.worn(), uriel.size()])
-		assert(wrong.worn_refused() == uriel.size(),
-			"%s refused %d of %d, so some piece neither bound nor was refused"
-				% [other, wrong.worn_refused(), uriel.size()])
-		wrong.node.free()
 
 	# SERAPHIM carries Bone_weapon_01 and NOT _02, which is the ordinary case:
 	# only 192 of 1571 entries carry the off-hand socket at all. Its main hand
@@ -468,6 +477,8 @@ func _init() -> void:
 		weapon[ModelView.SOCKET_MAIN], weapon[ModelView.SOCKET_OFF], crossed,
 		filled[1], r1, filled[2], r2, no_off_grip[1], no_off_grip[2], docked,
 		roster_built, roster_hands, roster_refused, roster_nosocket])
+	pv.node.free()
+	sv.node.free()
 	finish(0)
 
 

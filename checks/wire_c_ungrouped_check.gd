@@ -14,9 +14,7 @@ extends "res://checks/check.gd"
 ##
 ## Three properties are pinned:
 ##   1. ungrouped_triangles STILL increments for any not-claimed triangle.
-##   2. surface_texture does NOT contain "<clay>" added by the leftovers path
-##      (declared groups may legitimately use <clay> only when hide_materials
-##      refused them, which does not apply to the entries tested below).
+##   2. surface_texture does NOT contain "<clay>" added by the leftovers path.
 ##   3. surfaces equals material_groups().size() -- one per declared group,
 ##      never groups+1.
 ##

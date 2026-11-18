@@ -41,6 +41,11 @@ func _init() -> void:
 		printerr("session identity missing: install=%s template=%s"
 			% [s1.install, s1.start_template])
 	var hero := s1.registry.get_actor(s1.player_id)
+	expect(hero != null and hero.cell == Movement.world_to_cell(hero.native_movement.world_position)
+		and s1.player_cell == hero.cell,
+		"fresh session position must be the native integer projection")
+	expect(hero != null and hero.native_movement.world_position == Vector2i(173688, 134781),
+		"authored Seraphim creation truncates native world coordinates before projecting to cell space")
 	if hero == null:
 		fails += 1
 		printerr("player_id does not resolve in the session's own registry")
@@ -54,25 +59,82 @@ func _init() -> void:
 			fails += 1
 			printerr("player hp is not max_hp(STK, REPHY, 1)")
 
-	# --- renderless equals rendered: the state is view-independent ---
-	# The session cannot name a view type (world/ layer rule); "renderless"
-	# is simply this construction path. The rendered path consumes the SAME
-	# session object, so equality is by construction -- what this asserts is
-	# that snapshotting a session that was never rendered works.
+	# Actual support and raw trigger words survive a session roundtrip.
+	var world := Sacred.World.new(install.path_join("world"))
+	var statics := Sacred.Statics.new(Sacred.Pak.new(install.path_join("world/static.pak")))
+	var interior := Interior.new(world, statics, Interior.Triggers.new(install.path_join("world/triggers.pak")))
+	s1.sim.interior = interior
+	s1.sim.walk = Walkable.new(world)
+	interior.place_focus(s1.player_cell, 1, 1)
+	hero.support_ref = interior.support_ref()
+	hero.support_layer = interior.support_layer()
+	var saved_support := hero.support_ref
+	var parent := interior.parent_for_cell(Vector2i(hero.cell))
+	var trigger: int = parent["trigger"]
+	interior.replace_state(trigger, 3)
 	var snap := s1.snapshot()
-	if int(snap.get("schema", 0)) != GameSession.SCHEMA:
-		fails += 1
-		printerr("session snapshot missing schema %d" % GameSession.SCHEMA)
-	if s1.restore(snap) != "":
-		fails += 1
-		printerr("session roundtrip of its own snapshot failed")
+	hero.support_ref = 0
+	hero.support_layer = 0
+	interior.bind_focus_support(0, 0)
+	interior.replace_state(trigger, 1)
+	var reason := s1.restore(snap)
+	expect(reason == "", "supported session snapshot must restore: %s" % reason)
+	hero = s1.registry.get_actor(s1.player_id)
+	expect(hero.support_ref == saved_support and hero.support_layer == 1,
+		"restored hero must retain its own authored support")
+	expect(interior.support_ref() == saved_support and interior.state(trigger) == 3,
+		"focus rebinding must preserve saved raw trigger state")
 
-	# --- commands route through the session, not raw sim fields ---
-	s1.move_command(Vector2i(3240, 2514))
-	if s1.sim.pending_goal != Vector2i(3240, 2514) \
-			or s1.sim.pending_goal_actor_id != s1.player_id:
-		fails += 1
-		printerr("move_command did not route through the session")
+	var malformed: Dictionary = snap.duplicate(true)
+	malformed["actors"][0]["support_ref"] = 77
+	malformed["actors"][0]["support_layer"] = 2
+	var before := s1.registry.get_actor(s1.player_id)
+	expect(s1.restore(malformed) != "", "unresolved world support must refuse before mutation")
+	expect(s1.registry.get_actor(s1.player_id) == before and before.support_ref == saved_support,
+		"invalid support restore cannot replace the live registry")
+
+	var retained_items := s1.items
+	var retained_quest := s1.quest_log
+	var retained_sim := s1.sim
+	var retained := s1.snapshot()
+	var invalid_inputs: Array[Dictionary] = []
+	malformed = snap.duplicate(true)
+	malformed["schema"] = 11
+	invalid_inputs.append(malformed)
+	malformed = snap.duplicate(true)
+	malformed.erase("hero_base_attributes")
+	invalid_inputs.append(malformed)
+	malformed = snap.duplicate(true)
+	malformed["hero_xp"] = 0.5
+	invalid_inputs.append(malformed)
+	for invalid_timer: Variant in [null, "5.0", -0.25, INF, NAN]:
+		malformed = snap.duplicate(true)
+		var native: Dictionary = malformed["actors"][0]["native_source"]
+		var runtime: Dictionary = ActorState.decode_source_data(native["runtime"])
+		runtime["action96"] = 4
+		runtime["action104"] = invalid_timer
+		native["runtime"] = var_to_bytes(runtime).hex_encode()
+		invalid_inputs.append(malformed)
+	malformed = snap.duplicate(true)
+	malformed["items"][0]["owner_id"] = int(snap["next_actor_id"])
+	invalid_inputs.append(malformed)
+	# Duplicate an actual equipped instance into the same owner/slot; this
+	# exercises corruption refusal without assuming two starter worn slots.
+	for item: Dictionary in snap["items"]:
+		if int(item["location"]) != ItemInstances.Location.EQUIPPED:
+			continue
+		malformed = snap.duplicate(true)
+		var duplicate := item.duplicate(true)
+		duplicate["instance_id"] = int(malformed["next_item_id"])
+		malformed["next_item_id"] = int(malformed["next_item_id"]) + 1
+		malformed["items"].append(duplicate)
+		invalid_inputs.append(malformed)
+		break
+	for invalid: Dictionary in invalid_inputs:
+		expect(s1.restore(invalid) != "" and s1.snapshot() == retained
+			and s1.registry.get_actor(s1.player_id) == before and s1.items == retained_items
+			and s1.quest_log == retained_quest and s1.sim == retained_sim,
+			"malformed hero/item inputs preserve every live owner and complete state")
 
 	print("game_session_check\tOK\thp=%d" % s1.player_hp)
 	finish(1 if fails > 0 else 0)

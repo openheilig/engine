@@ -9,6 +9,7 @@ var size := Vector2i.ZERO         ## sector grid, 100x100
 var _f: FileAccess
 var _by_key: Dictionary[int, int] = {}   ## gy*100+gx -> record index
 var _key_by_native_id: Dictionary[int, int] = {}
+var _native_ids := PackedInt32Array()
 var _off := PackedInt64Array()
 var _csize := PackedInt64Array()
 var _dsize := PackedInt64Array()
@@ -33,12 +34,14 @@ func _init(world_dir: String) -> void:
 	_off.resize(n)
 	_csize.resize(n)
 	_dsize.resize(n)
+	_native_ids.resize(n)
 	_liq9.resize(n)
 	_liq10.resize(n)
 	for i in n:
 		var base := i * Common.KEY_REC
 		_by_key[keys.decode_u32(base + Common.KEY_COORD)] = i
 		_key_by_native_id[keys.decode_u32(base + Sectors.O_INDEX)] = keys.decode_u32(base + Common.KEY_COORD)
+		_native_ids[i] = keys.decode_u32(base + Sectors.O_INDEX)
 		_off[i] = keys.decode_u32(base + Common.KEY_OFF)
 		_csize[i] = keys.decode_u32(base + Common.KEY_CSIZE)
 		_dsize[i] = keys.decode_u32(base + Common.KEY_DSIZE)
@@ -53,6 +56,11 @@ func count() -> int:
 
 func has_sector(gx: int, gy: int) -> bool:
 	return _by_key.has(gy * 100 + gx)
+
+## 80ED884 returns the actual registered sector ID, not its keyx ordinal.
+func native_id_at(gx: int, gy: int) -> int:
+	var ordinal: int = _by_key.get(gy * 100 + gx, -1)
+	return 0 if ordinal < 0 else _native_ids[ordinal]
 
 ## Static+12 is this authored sector id, NOT the keyx record ordinal.
 func coordinates_for_id(native_id: int) -> Vector2i:

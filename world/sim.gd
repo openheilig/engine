@@ -1,6 +1,6 @@
 class_name Sim
 extends RefCounted
-## The single fixed-tick accumulator over the actor registry.
+## One elapsed update over the actor registry, with an explicit replay clock.
 ##
 ## main.gd's _advance_sim() is the ONLY Sim.advance call site outside
 ## godot-port/world/ -- a hard constraint, not a style preference: it is
@@ -12,22 +12,10 @@ extends RefCounted
 ## camera: `focus` arrives as a plain Vector2 in cell space, so this class
 ## has no dependency on how, or whether, anything is drawn.
 
-## ponytail: 30 Hz is a PLACEHOLDER. No measurement of retail Sacred's own
-## tick rate has been made -- the upgrade path is a retail capture through
-## install/shim/autopilot.c. Do not read this as a measured constant. It is
-## also the DEFAULT tick rate; per-instance tick_hz (below) is what --tickhz=
-## on main.gd actually overrides. TICK_DT is sized for that default only --
-## any caller that needs to drive advance() by an exact tick count (the
-## --actor-probe route, for instance) MUST feed in this instance's own
-## tick_dt(), not this class constant, or the delta fed to advance() and the
-## delta the accumulator drains it at will disagree the moment --tickhz
-## differs from 30, and the promised "exactly N ticks" silently breaks.
-const TICK_HZ := 30
+## Native requests 60Hz but translates by observed elapsed timer difference.
+## tick_hz is only the nominal clock for explicitly clockless offline callers.
+const TICK_HZ := 60
 const TICK_DT := 1.0 / float(TICK_HZ)
-
-## Bounds catch-up so a 186 ms worst-case sector build (see PROJECT.md
-## "Performance") cannot spiral into an unbounded tick burst.
-const MAX_CATCHUP_TICKS := 5
 
 ## Three activity radii, all in cells, all with a real consumer (R10.2,
 ## R10.4). `R_SIM < R_RENDER < R_LOAD` is checked at runtime in `_init()`
@@ -59,11 +47,10 @@ var dropped: int = 0
 ## ever reaches the division in tick_dt() -- see main.gd's CLI parsing and
 ## threat T-01-02.
 var tick_hz: int = TICK_HZ
-var _accum: float = 0.0
+## Recorder must persist the supplied elapsed interval, not infer it from tick.
+var last_elapsed: float = 0.0
+var capped_elapsed: float = 0.0
 
-## Phase 4 additive members -- neither is read anywhere inside advance(),
-## its accumulator drain loop, or the dropped-tick report; both are
-## consumed only from tick_once(), below.
 
 ## Navmesh lookup for _step_actor's collision sweep. Unset (null) by
 ## default: main.gd's --actor-probe route never assigns one, so an actor
@@ -87,23 +74,24 @@ var interior: Interior = null
 ## produce the same state. Invalid (Callable()) by default, so tick_once()
 ## costs nothing extra when unset.
 var output_hook: Callable = Callable()
+## The authoritative owner may suppress detached source-cache bodies while
+## leaving unrelated actor/death simulation unchanged. Runtime-only binding.
+var actor_admission: Callable = Callable()
+## Runtime command seams. The session remains the sole action owner; none of
+## these bindings or returned descriptors is serialized in Sim.
+var primary_actor_tick: Callable = Callable()
+var destination_command: Callable = Callable()
+var destination_result: Callable = Callable()
+var actor_committed: Callable = Callable()
+## Native retry consumes the caller's one ambient sequence, never a local RNG.
+var pursuit_draw: Callable = Callable()
+var pursuit_admission: Callable = Callable()
+var counter_rate: float = 60.0
 
-## When set (!= ActorRegistry.INVALID_ID), tick_once() derives its focus
-## from that actor's own cell instead of the caller-supplied focus.
-## Unset by default, so --actor-probe's caller-supplied-focus behaviour is
-## byte-for-byte unchanged. This is not decoration: --record='s one
-## advance() call can run several ticks, which would otherwise hold one
-## frame's camera focus across all of them, while --replay= recomputes
-## focus per tick_once() call -- a silent divergence in which actors
-## in_radius() selects, in the one phase whose purpose is detecting
-## divergence.
+## Replay and elapsed live updates derive focus from the actor's own position,
+## not a caller camera snapshot or streaming lifetime.
 var focus_actor_id: int = ActorRegistry.INVALID_ID
 
-## Plan 04-02 additive members -- the optional path window and its three
-## single-shot "pending" fields. Like `walk`/`output_hook`/`focus_actor_id`
-## above, none of these is read inside advance()'s accumulator drain loop or
-## the dropped-tick report; all are consumed only from tick_once() and
-## _step_actor(), below.
 
 ## Optional sliding AStarGrid2D window for the focus actor (world/path_window.gd).
 ## Unset (null) by default -- main.gd's --actor-probe route never assigns
@@ -125,18 +113,6 @@ var pending_goal: Vector2i = PathWindow.NO_GOAL
 ## same thing there. A caller that cannot know which tick will run next sets
 ## this instead, and the request then fires on the tick that carries this
 ## number and no other.
-##
-## Why this exists (04-REVIEW CR-01). main.gd used to decide BEFORE calling
-## advance() whether the upcoming tick was the goal tick, testing
-## `pre_tick + 1 == GOAL_REQUEST_TICK`. But advance() runs up to
-## MAX_CATCHUP_TICKS ticks per call, so after a slow frame the goal tick could
-## be the second or third tick of the burst -- the test then failed and the
-## goal was applied ZERO times, while the recorder, which range-tests every
-## tick it ran, still wrote the goal line. Replay obeyed the recording, the
-## live run had not, and the two diverged: a false failure in the project's
-## only determinism gate. Comparing against Sim's OWN counter here removes the
-## disagreement by construction, because the counter and the recorder are now
-## reading the same number.
 var pending_goal_tick: int = -1
 
 ## Single-shot window-origin offset, consumed the same way as the goal
@@ -146,8 +122,8 @@ var pending_goal_tick: int = -1
 var pending_origin_offset: Vector2i = Vector2i.ZERO
 
 ## Index into path_window.current_path() the focus actor is currently
-## walking toward. Reset to 1 (never 0 -- path[0] is the actor's own
-## from-cell, already reached) whenever track() reports a fresh recompute.
+## walking toward. Skip the from-cell on multi-cell replans; a one-cell path
+## still needs travel to its own center.
 var _path_step: int = 1
 
 
@@ -166,31 +142,16 @@ func tick_dt() -> float:
 	return 1.0 / float(tick_hz)
 
 
-## Adds `delta` to the accumulator and runs whole ticks while it holds at
-## least one tick's worth, up to MAX_CATCHUP_TICKS. Returns the number of
-## ticks run. delta == 0.0 runs zero ticks and mutates nothing. Any whole
-## ticks still pending after the cap are DROPPED, never silently absorbed --
-## reported on stdout as "sim\tdropped=<n>\ttick=<tick>".
+## One caller update is one native elapsed update. There is no fixed-rate
+## accumulator drain, catch-up burst, or dropped-displacement fallback.
 var last_registry: ActorRegistry
 
 
 func advance(delta: float, reg: ActorRegistry, focus: Vector2) -> int:
-	last_registry = reg
-	if delta == 0.0:
+	if not is_finite(delta) or delta <= 0.0:
 		return 0
-	_accum += delta
-	var dt := tick_dt()
-	var ran := 0
-	while ran < MAX_CATCHUP_TICKS and _accum >= dt:
-		_accum -= dt
-		tick_once(reg, focus)
-		ran += 1
-	if _accum >= dt:
-		var excess := int(_accum / dt)
-		dropped += excess
-		_accum -= excess * dt
-		print("sim\tdropped=%d\ttick=%d" % [excess, tick])
-	return ran
+	tick_once(reg, focus, delta)
+	return 1
 
 
 ## Iterates reg.in_radius(focus, R_SIM) -- ascending id order -- calling
@@ -205,7 +166,91 @@ func advance(delta: float, reg: ActorRegistry, focus: Vector2) -> int:
 ## focus actor itself) is selected against its pre-step position, matching
 ## in_radius's existing precedent of reading position once per call rather
 ## than per actor visited.
-func tick_once(reg: ActorRegistry, focus: Vector2) -> void:
+## 81A08EA: exact loaded cell, actual support chain, ordinary
+## 8230C90 admission, then source cell-center placement. No nearest floor.
+## A rejected position returns false; native recovery still restores life.
+func native_recovery_position(actor: ActorState, cell: Vector2i, layer: int) -> Dictionary:
+	if walk == null or interior == null:
+		return {"error": "hero recovery positioning requires actual mounted world/support admission"}
+	if layer < 0 or layer >= 16 or actor.native_movement.is_horse \
+			or actor.native_movement.linked_ref != 0 or (actor.native_flags & 2) != 0:
+		return {"error": "hero recovery position is outside ordinary unlinked support family"}
+	if cell == Vector2i(6300, 1425) and actor.native_reference <= 16:
+		return {"error": "special final-win recovery position requires its source object/script consumer"}
+	var support := 0
+	if layer != 0:
+		var parent := interior.parent_for_cell(cell)
+		if not parent.is_empty():
+			support = interior.substate(int(parent["id"]), layer)
+		if support == 0:
+			return {"accepted": false}
+	walk.interior = interior
+	if not walk.is_open_at_support(cell.x, cell.y, support, layer):
+		return {"accepted": false}
+	var parent_id := 0
+	var cutaway := false
+	if layer != 0:
+		parent_id = int(interior.parent_for_cell(cell)["id"])
+		var guard := _native_recovery_cutaway_guard(cell, layer)
+		if guard.has("error"):
+			return guard
+		cutaway = bool(guard["allowed"])
+	return {"accepted": true, "world_position": Movement.cell_center(cell),
+		"support_ref": support, "support_layer": layer, "parent_id": parent_id,
+		"select_cutaway": cutaway}
+ 
+## 80F1B76, independently Gold63A160: inspect first-child cells in the
+## 5x5 neighborhood; marked cells consult the association at the ORIGINAL
+## position/layer. Absence is the actual native bypass, not a fake trigger.
+func _native_recovery_cutaway_guard(cell: Vector2i, layer: int) -> Dictionary:
+	if interior.triggers == null:
+		return {"error": "native recovery cutaway requires the actual trigger association owner"}
+	for y in range(-2, 3):
+		for x in range(-2, 3):
+			var neighbor := cell + Vector2i(x, y)
+			var support := interior.support_ref_at(neighbor, 1)
+			if support == 0:
+				continue
+			var data := interior.cell_data(neighbor, support)
+			if data.is_empty() or (data[30] & 4) == 0:
+				continue
+			var trigger := interior.triggers.script_trigger_at(cell, layer)
+			if trigger >= 0 and (interior.triggers.state(trigger) & 1) == 0:
+				return {"allowed": false}
+	return {"allowed": true}
+
+## 8160B68 consumes the real event265 action clock. It is a visual action,
+## not an alive/death flag, UI acknowledgement, invulnerability or user pause.
+var _recovery_f32 := PackedFloat32Array([0.0])
+
+func _advance_native_recovery_action(actor: ActorState, dt: float) -> void:
+	var runtime := actor.native_runtime
+	var action := int(runtime.get("action96", 0))
+	if action not in [4, 5]:
+		return
+	_recovery_f32[0] = dt
+	var delta := float(_recovery_f32[0]) #Native 8160B68's float argument.
+	_recovery_f32[0] = float(runtime["action104"]) - delta
+	var remaining := float(_recovery_f32[0])
+	if remaining < 0.0:
+		if action == 4 and remaining >= -2.0:
+			action = 5
+			remaining = 2.0
+		else:
+			action = 0
+			remaining = 0.0
+	runtime["action96"] = action
+	runtime["action104"] = remaining
+
+func tick_once(reg: ActorRegistry, focus: Vector2, elapsed_time: float = -1.0) -> void:
+	var dt := tick_dt() if elapsed_time == -1.0 else elapsed_time
+	if not is_finite(dt) or dt <= 0.0:
+		return
+	last_elapsed = dt
+	capped_elapsed += maxf(0.0, dt - Movement.MAX_ELAPSED)
+	last_registry = reg
+	#83D0214 retains float32 .75*old + .25*observed update frequency.
+	counter_rate = maxf(1.0, float(PackedFloat32Array([0.75 * counter_rate + 0.25 / dt])[0]))
 	tick += 1
 	var effective_focus := focus
 	var tracked: ActorState = null
@@ -213,79 +258,310 @@ func tick_once(reg: ActorRegistry, focus: Vector2) -> void:
 		tracked = reg.get_actor(focus_actor_id)
 		if tracked != null:
 			effective_focus = tracked.cell
+	if interior != null and tracked != null:
+		if not interior.bind_focus_support(tracked.support_ref, tracked.support_layer):
+			push_error("Sim: invalid authored focus support")
+			return
+	if tracked != null:
+		_bind_walk(tracked)
 
-	# Single-shot goal/origin-offset consumption -- reset before track() runs
-	# so a re-entrant call (none exists today, but the contract is "consumed
-	# on the very next tick_once()") can never see stale state.
 	var astar_event: Dictionary = {}
-	if path_window != null and tracked != null:
-		var goal_this_tick := PathWindow.NO_GOAL
-		# pending_goal_tick < 0 means "the next tick", whichever that is (the
-		# original contract, still used by Replay.replay()). Otherwise the
-		# request is FOR a numbered tick and waits, unconsumed, until `tick`
-		# reaches it -- so a catch-up burst that runs several ticks in one
-		# advance() call still fires it on the right one. See CR-01 above.
-		var due := pending_goal_tick < 0 or pending_goal_tick == tick
-		if due and pending_goal_actor_id == tracked.id and pending_goal != PathWindow.NO_GOAL:
-			goal_this_tick = pending_goal
-		var offset := pending_origin_offset
-		if due:
-			pending_goal_actor_id = ActorRegistry.INVALID_ID
-			pending_goal = PathWindow.NO_GOAL
-			pending_goal_tick = -1
-		pending_origin_offset = Vector2i.ZERO
-
-		var from_cell := Vector2i(floori(tracked.cell.x), floori(tracked.cell.y))
-		var t0 := Time.get_ticks_usec()
-		astar_event = path_window.track(from_cell, goal_this_tick, offset)
-		if not astar_event.is_empty():
-			_path_step = 1   # path[0] is the from-cell itself, already reached
-			if bool(astar_event.get("filled", false)):
-				print("path_window\tfill_us=%d\ttick=%d" % [Time.get_ticks_usec() - t0, tick])
-
-	for id: int in reg.in_radius(effective_focus, R_SIM):
-		_step_actor(reg.get_actor(id))
+	for id: int in reg.ids():
+		if actor_admission.is_valid() and not bool(actor_admission.call(id)):
+			continue
+		var actor := reg.get_actor(id)
+		_bind_walk(actor)
+		_advance_native_recovery_action(actor, dt)
+		if actor.native_motion != null:
+			actor.native_motion.advance(dt)
+		# Native actor dispatch: this actor's primary KiTalk precedes its
+		# secondary EiMove. Do not sweep all primaries ahead of other actors.
+		if primary_actor_tick.is_valid():
+			primary_actor_tick.call(id)
+		# A primary corpse may unregister/remove this identity. Dead secondary6
+		# belongs to CorpseAction, never the alive locomotion/idle dispatcher.
+		if reg.get_actor(id) == null:
+			continue
+		if actor.native_death_consumed:
+			actor.ticks_simulated += 1
+			if actor.native_motion != null:
+				actor.native_motion.consume_request(dt)
+			if actor_committed.is_valid():
+				actor_committed.call(id)
+			continue
+		if actor.native_corpse.recovery_emitted and actor.native_motion != null \
+				and int(actor.native_runtime["secondary"]) == 0 \
+				and int(actor.native_runtime["state338"]) == 0:
+			var idle_reason := actor.native_motion.enter_native_idle()
+			if not idle_reason.is_empty():
+				push_error(idle_reason)
+				continue
+			actor.native_runtime["state338"] = 1
+		if path_window != null and actor == tracked and not actor.native_pursuit.moving():
+			astar_event = _track_destination(tracked)
+		_step_actor(actor, dt)
+		if actor.native_motion != null:
+			actor.native_motion.consume_request(dt)
+		if actor_committed.is_valid():
+			actor_committed.call(id)
 	# Derive after movement so this tick's dump observes the cell the actor
 	# actually reached. The source is still the focus actor itself -- never
 	# effective_focus's caller value, camera state, or streaming state.
 	if interior != null and tracked != null:
+		# Primary source positioning can replace support after the initial
+		# binding. Actor state is authoritative at this boundary too.
+		if not interior.bind_focus_support(tracked.support_ref, tracked.support_layer):
+			push_error("Sim: invalid committed focus support")
+			return
 		interior.derive(tracked.cell)
+		tracked.support_ref = interior.support_ref()
+		tracked.support_layer = interior.support_layer()
+		if actor_committed.is_valid():
+			actor_committed.call(tracked.id)
+	if tracked != null:
+		_bind_walk(tracked)
 	if output_hook.is_valid():
 		output_hook.call(tick, dropped, astar_event)
 
+func _track_destination(tracked: ActorState) -> Dictionary:
+	var goal_this_tick := PathWindow.NO_GOAL
+	var due := pending_goal_tick < 0 or pending_goal_tick == tick
+	if due and pending_goal_actor_id == tracked.id and pending_goal != PathWindow.NO_GOAL:
+		goal_this_tick = pending_goal
+	var offset := pending_origin_offset
+	if due:
+		pending_goal_actor_id = ActorRegistry.INVALID_ID
+		pending_goal = PathWindow.NO_GOAL
+		pending_goal_tick = -1
+	pending_origin_offset = Vector2i.ZERO
+	var from_cell := Vector2i(floori(tracked.cell.x), floori(tracked.cell.y))
+	var t0 := Time.get_ticks_usec()
+	var event := path_window.track(from_cell, goal_this_tick, offset)
+	if not event.is_empty():
+		_path_step = 0 if path_window.current_path().size() == 1 else 1
+		if bool(event.get("filled", false)):
+			print("path_window\tfill_us=%d\ttick=%d" % [Time.get_ticks_usec() - t0, tick])
+	return event
 
-## Must NOT touch hp -- leaving hp untouched by the tick is what makes
-## "state survived the unload" an unconfounded assertion in the
-## --actor-probe. Phase 4 collision movement: when `walk` is unset, nothing
-## moves -- this is the "no navmesh available" case, not a fallback to the
-## old placeholder kinematics, which no longer exists.
-##
-## Plan 04-02: when this IS the focus actor and path_window has an active
-## goal, `a.heading` is overridden for this tick alone from the next path
-## cell (never stored back into a.heading -- the next tick recomputes it the
-## same way) -- driven through the same Movement.sweep collision sweep every
-## other actor uses, so path-following gets identical collision behaviour to
-## keyboard/scripted movement rather than a second movement code path.
-##
-## `a.facing` IS written back, unlike `a.heading`, and it is written from the
-## RESOLVED delta -- i.e. after the path override above, not from the intent.
-## That is the whole reason it is a second field: the resolved delta is the only
-## quantity here that describes the direction the body actually travelled, so
-## click-to-move (which never touches heading), scripted intent and replay all
-## turn an actor the same way. Held across a zero delta, because a character
-## that stopped walking is still facing where it stopped, not at its mesh rest
-## orientation -- see world/actor_state.gd's `facing` header for the seed.
-func _step_actor(a: ActorState) -> void:
+
+## Direct command refresh and destination traversal share native Q16/Q10
+## arithmetic, but only held/local travel uses the near-target admission scan.
+func _step_actor(a: ActorState, dt: float) -> void:
 	a.ticks_simulated += 1
-	if walk == null:
+	if a.native_pursuit.moving():
+		_step_pursuit(a, dt)
 		return
-	var delta := a.heading * Movement.CELLS_PER_TICK
-	if path_window != null and a.id == focus_actor_id and path_window.has_goal():
-		delta = _path_delta(a)
-	if delta.length_squared() > 0.0:
-		a.facing = delta
-	a.cell = Movement.sweep(a.cell, delta, walk)
-	_push_displaced(a, delta)
+	var command: Dictionary = destination_command.call(a.id) if destination_command.is_valid() else {}
+	var terminal := str(command.get("terminal_pending", ""))
+	if terminal in ["move_completed", "move_failed"]:
+		# EiMove substate2 retires state336 only on this next secondary
+		# invocation, after this update's primary has observed state1.
+		_destination_finished(a, "completed" if terminal == "move_completed" else "failed")
+		command = {}
+	if walk == null:
+		var was_active := a.movement_phase == 1 or a.movement_phase == 2
+		a.movement_phase = 3 if was_active else 0
+		_step_motion(a, dt)
+		return
+	_bind_walk(a)
+	var movement := a.native_movement
+	# Native8197C8A can change actor504 for an available clip after rate885
+	# has been prepared. It does not grant another rate calculation here.
+	if a.native_motion != null and movement.configured:
+		movement.mode = a.native_motion.resolve_mode(movement.mode)
+	movement.focus_actor = a.id == focus_actor_id
+	var destination := path_window != null and a.id == focus_actor_id and path_window.has_goal()
+	var local_command := not destination and a.heading != Vector2.ZERO
+	var direct := local_command and a.local_command_direct
+	var active := movement.ready() and (destination or local_command)
+	var was_active := a.movement_phase == 1 or a.movement_phase == 2
+	var same_command := a.direct_movement == direct
+	# Adapter canonicalization is not physical travel. Support/contact consumers
+	# receive only the integer displacement actually accepted by Movement.
+	var before_world := movement.world_position if movement.positioned else Movement.cell_to_world(a.cell)
+	if destination and active:
+		movement.direct_active = false
+		movement.begin_step(a, dt, tick)
+		_follow_path(a, command)
+	elif local_command and active:
+		var target := movement.local_target
+		if not target.is_finite():
+			# Script headings supply intent, not a pointer-distance speed.
+			target = a.cell + a.heading.normalized() * float(movement.rate) * Movement.WORLD_TO_CELL
+		movement.step(a, target, direct, dt, walk, tick)
+		if not direct and movement.world_position == Movement.cell_to_world(target):
+			a.heading = Vector2.ZERO
+			movement.local_target = Vector2(INF, INF)
+	else:
+		movement.stop()
+		movement.last_update = tick
+	active = active and movement.command_accepted
+	a.movement_phase = (2 if was_active and same_command else 1) if active else (3 if was_active else 0)
+	if active:
+		a.direct_movement = direct
+	_step_motion(a, dt)
+	var resolved := Vector2(movement.world_position - before_world) * Movement.WORLD_TO_CELL if movement.positioned else Vector2.ZERO
+	if resolved.length_squared() > 0.0 and interior != null and a.id != focus_actor_id:
+		interior.refresh_actor_support(a)
+		_bind_walk(a)
+	_push_displaced(a, resolved)
+
+func _step_pursuit(a: ActorState, dt: float) -> void:
+	var pursuit := a.native_pursuit
+	var movement := a.native_movement
+	var was_active := a.movement_phase in [1, 2]
+	var before := movement.world_position
+	_bind_walk(a)
+	if pursuit.substate == 2:
+		# Primary ran first and could replace terminal movement with attack.
+		a.native_runtime["secondary"] = 2
+		a.native_runtime["state336"] = 2
+		pursuit.secondary = 2
+		pursuit.inverted = false
+		a.native_runtime["flags512"] = int(a.native_runtime.get("flags512", 0)) & ~0x800
+		movement.stop()
+		a.movement_phase = 3 if was_active else 0
+		_step_motion(a, dt)
+		return
+	if walk == null or not movement.ready() or pursuit.support != a.support_ref or pursuit.layer != a.support_layer:
+		if destination_result.is_valid(): destination_result.call(a.id, "ordinary pursuit needs its admitted same-support unmounted actor")
+		movement.stop()
+		return
+	if a.native_motion != null:
+		if int(a.native_runtime.get("class", 0)) == 1:
+			# The composition root's real Shift request owns this preference;
+			# primary NPC mode draws must not overwrite controllable hardware.
+			movement.mode = a.native_motion.mode
+		movement.mode = a.native_motion.resolve_mode(movement.mode)
+	movement.focus_actor = a.id == focus_actor_id
+	if movement.world_position == pursuit.endpoint or pursuit.substate == 1 and pursuit.stop_mode == 1 \
+			and pursuit.radius > 0 and a.support_layer == pursuit.layer \
+			and _raw_distance(movement.world_position,pursuit.endpoint) < pursuit.radius:
+		pursuit.terminal()
+		a.native_runtime["state338"] = 2
+		movement.stop()
+		return
+	var fresh := pursuit.substate == 0
+	if pursuit.needs_refresh(tick, counter_rate, a.native_reference, int(a.native_runtime.get("owner_ref", 0))):
+		var result := NativeRoute.request(a, pursuit.endpoint, walk, pursuit.force == 123, pursuit_admission)
+		if result.has("error"):
+			if destination_result.is_valid(): destination_result.call(a.id, str(result["error"]))
+			movement.stop()
+			return
+		if int(result["result"]) == 0 and fresh and pursuit.retry == 0:
+			if not pursuit_draw.is_valid():
+				if destination_result.is_valid(): destination_result.call(a.id, "native refused pursuit requires caller ambient retry292 draws")
+				movement.stop()
+				return
+			pursuit.retry = 1
+			pursuit.endpoint += Vector2i(int(pursuit_draw.call()) % 101 - 50, int(pursuit_draw.call()) % 101 - 50)
+			result = NativeRoute.request(a, pursuit.endpoint, walk, false, pursuit_admission)
+			if result.has("error"):
+				if destination_result.is_valid(): destination_result.call(a.id, str(result["error"]))
+				movement.stop()
+				return
+		pursuit.install(result, tick)
+		var rate_reason := movement.configure(movement.walk_speed, movement.run_speed, movement.percentage,
+			movement.actor_multiplier, movement.game_speed, movement.mode)
+		if rate_reason != "":
+			if destination_result.is_valid(): destination_result.call(a.id, rate_reason)
+			return
+		if int(result["result"]) == 0:
+			if fresh and int(a.native_runtime.get("class", 0)) == 14:
+				if destination_result.is_valid():
+					destination_result.call(a.id, "81C7BCE initial hostile pursuit refusal requires its native sector door-object/cItemBin population")
+				movement.stop()
+				return
+			if not fresh and int(a.native_runtime.get("class", 0)) == 1 and a.heading != Vector2.ZERO and a.local_command_direct:
+				# Only the source controllable continuation refusal enters the
+				# existing local helper. Ordinary admission is never bypassed.
+				movement.step(a, Movement.world_to_cell(pursuit.endpoint), true, dt, walk, tick)
+				a.movement_phase = 2 if was_active else 1
+				a.direct_movement = true
+				_step_motion(a, dt)
+				return
+			if fresh:
+				pursuit.secondary = 0
+				pursuit.substate = 0
+				pursuit.retry = 0
+				a.native_runtime["secondary"] = 0
+				a.native_runtime["state336"] = 0
+			else: pursuit.terminal()
+			movement.stop()
+			a.movement_phase = 3 if was_active else 0
+			_step_motion(a, dt)
+			return
+	var phase := 1 if fresh else 2
+	# Move-start clip admission precedes generic displacement, not just a
+	# movement_phase assertion. One native control owner, no second advance.
+	if a.native_motion != null:
+		a.native_motion.apply_locomotion(phase, false, movement.percentage, movement.actor_multiplier, movement.mode)
+		var selected := a.native_motion.select(movement.mode)
+		if selected == 0 or selected not in [a.native_motion.active, a.native_motion.queued]:
+			if destination_result.is_valid(): destination_result.call(a.id, "native move-start control admission refused")
+			pursuit.clear()
+			a.native_movement.state252 = 0
+			a.native_movement.substate254 = 0
+			a.native_runtime["secondary"] = 0
+			movement.stop()
+			return
+	pursuit.substate = 1
+	a.native_runtime["state338"] = 1
+	movement.direct_active = false
+	movement.begin_step(a, dt, tick)
+	while pursuit.cursor + 1 < pursuit.points.size():
+		var reached := movement.travel_segment(a, pursuit.points[pursuit.cursor + 1], walk)
+		if not reached: pursuit.points[pursuit.cursor] = movement.world_position
+		#382 is a source reference, not the actor allocator or transient601.
+		var live: ActorState = null
+		for id: int in last_registry.ids():
+			var candidate := last_registry.get_actor(id)
+			if candidate.native_reference == pursuit.live_reference:
+				live = candidate
+				break
+		if movement.state252 in [1,4,10,12] and movement.world_position != before \
+				and live != null and pursuit.live_stop(movement.world_position, live.native_movement.world_position):
+			pursuit.terminal()
+			break
+		if not movement.command_accepted and movement.remaining_units == 0 and not reached:
+			# Generic updater placement refusal clears route; primary sees
+			# the stopped secondary on the following actor invocation.
+			pursuit.points.clear()
+			pursuit.cursor = 0
+			if a.native_motion != null:
+				var idle := a.native_motion.select(0)
+				if idle != 0: a.native_motion._blend(idle, 0.2, 1.0)
+			break
+		if not reached: break
+		pursuit.cursor += 1
+		if movement.world_position == pursuit.endpoint:
+			pursuit.terminal()
+			break
+		# A grid-adjusted or capped route is not terminal success. Its last
+		# source cursor survives so EiMove's near-end refresh can re-admit.
+		if pursuit.cursor + 1 >= pursuit.points.size(): break
+	a.native_runtime["state338"] = pursuit.substate
+	a.movement_phase = phase if movement.command_accepted else (3 if was_active else 0)
+	a.direct_movement = false
+	var resolved := Vector2(movement.world_position - before) * Movement.WORLD_TO_CELL
+	if resolved.length_squared() > 0.0 and interior != null and a.id != focus_actor_id:
+		interior.refresh_actor_support(a)
+		_bind_walk(a)
+	_push_displaced(a, resolved)
+
+
+## Exactly one call per committed actor step, including stationary actors.
+## Rendering consumes this state; it never supplies its own clock or phase.
+func _step_motion(a: ActorState, dt: float) -> void:
+	if a.native_motion == null:
+		return
+	var movement := a.native_movement
+	if not a.native_melee.active() and int(a.native_runtime.get("defence_control", 0)) == 0 \
+			and not a.native_death_consumed and not a.native_runtime.has("stationary_attack"):
+		a.native_motion.apply_locomotion(a.movement_phase, a.direct_movement,
+			movement.percentage, movement.actor_multiplier, movement.mode)
+	if not a.native_motion.error.is_empty():
+		push_error("Sim: native actor motion: %s" % a.native_motion.error)
 
 
 ## F1 (row 1370): retail NPCs physically gate creatures — a walking actor
@@ -312,35 +588,66 @@ func _push_displaced(mover: ActorState, delta: Vector2) -> void:
 		else:
 			push.x = 0.0
 		if push.length_squared() > 0.0:
-			other.cell = Movement.sweep(other.cell, push, walk)
+			_bind_walk(other)
+			var before := other.cell
+			other.cell = Movement.sweep(before, push, walk)
+			if other.cell != before:
+				other.native_movement.rebind_position(other.cell)
+				other.cell = Movement.world_to_cell(other.native_movement.world_position)
+			if other.cell != before and interior != null and other.id != focus_actor_id:
+				interior.refresh_actor_support(other)
+			_bind_walk(mover)
 		break
 
+## One collision context per actor; restore focus at tick end for click queries.
+func _bind_walk(a: ActorState) -> void:
+	if walk == null:
+		return
+	walk.interior = interior
+	walk.support_ref = a.support_ref
+	walk.support_layer = a.support_layer
 
-## One tick's travel toward the next unreached point in path_window's
-## current path. Advances _path_step (and clears the goal on the final
-## point) when `a` is already within one tick's travel of the current
-## target -- "within one tick's travel" measured the same way Movement.sweep
-## measures a step, i.e. against Movement.CELLS_PER_TICK. Returns
-## Vector2.ZERO (no movement this tick) once the path is exhausted or empty
-## (an empty path means the goal was outside the window or closed, D-17).
-func _path_delta(a: ActorState) -> Vector2:
+
+## Consume every successive point with the same elapsed budget. The integer
+## endpoint is final; no sub-tick fraction is discarded and no goal overshoots.
+func _follow_path(a: ActorState, command: Dictionary = {}) -> void:
 	var path := path_window.current_path()
 	if path.is_empty():
-		return Vector2.ZERO
-	if _path_step >= path.size():
-		path_window.clear_goal()
-		return Vector2.ZERO
-	var target := Vector2(path[_path_step]) + Vector2(0.5, 0.5)
-	if a.cell.distance_to(target) <= Movement.CELLS_PER_TICK:
+		_destination_finished(a, "move_failed", command)
+		return
+	if not command.is_empty():
+		if destination_result.is_valid():
+			destination_result.call(a.id, "moving")
+		# EiMove checks the retained endpoint AND retained support ordinal
+		# before travel. This is not the generic updater's live-target test.
+		if a.support_layer == int(command["layer"]) and int(command["radius"]) > 0 \
+				and _raw_distance(a.native_movement.world_position, command["endpoint"]) < int(command["radius"]):
+			_destination_finished(a, "move_completed", command)
+			return
+	while _path_step < path.size():
+		var target := Movement.cell_center(path[_path_step])
+		if not command.is_empty() and _path_step == path.size() - 1:
+			target = command["endpoint"]
+		var reached := a.native_movement.travel_segment(a, target, walk)
+		# Ordinary non-inverted action10 updater stops at an accepted integer
+		# position using LIVE target distance; unlike EiMove, no layer test.
+		if not command.is_empty() and int(command["radius"]) > 0 \
+				and _raw_distance(a.native_movement.world_position, command["live_endpoint"]) < int(command["radius"]):
+			_destination_finished(a, "move_completed", command)
+			return
+		if not reached:
+			return
 		_path_step += 1
-		if _path_step >= path.size():
-			path_window.clear_goal()
-			return Vector2.ZERO
-		target = Vector2(path[_path_step]) + Vector2(0.5, 0.5)
-	var dir := target - a.cell
-	if dir.length() <= 0.0001:
-		return Vector2.ZERO
-	return dir.normalized() * Movement.CELLS_PER_TICK
+	_destination_finished(a, "move_completed", command)
+
+func _destination_finished(a: ActorState, state: String, command: Dictionary = {}) -> void:
+	if path_window != null:
+		path_window.clear_goal()
+	if destination_result.is_valid() and (not command.is_empty() or state in ["completed", "failed"]):
+		destination_result.call(a.id, state)
+
+static func _raw_distance(first: Vector2i, second: Vector2i) -> int:
+	return preload("res://world/talk_command.gd").raw_distance(first, second)
 
 
 ## Simulation order over the full registry, nearest-to-`centre` first (R10.3).

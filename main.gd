@@ -11,17 +11,48 @@ extends Node3D
 ## then Sim.advance() (via _advance_sim), never two independently-ordered node
 ## callbacks (R10.2).
 ##
-## Two modes:
-##   (default)          stream sectors around the camera
+## Ordinary boot offers New Game or real saved slots before source opening.
+## Mouse: hostile attack / NPC talk / ground pickup / movement; A: collect;
+## I: per-instance inventory; Escape: Save/Load/Continue/Exit. UI gates are
+## transient and never overwrite durable source GameActive/dialogue pause.
+## Explicit maintainer entry:
+##   --new-game         bypass boot selection for deterministic smoke
 ##   --region=cx,cy,r   load exactly that fixed block, print the counts, stop
 ##                      streaming. This is the regression check -- 50,50,1 must
 ##                      stay "28672 quads, 63 textures".
 
 const SECT: int = Sacred.SECT
 const ContentLoading := preload("res://view/content_loading.gd")
+const RetailLoading := preload("res://view/retail_loading_screen.gd")
+## Retail's one loading screen (cLoadingScreen); see retail_loading_screen.gd.
+var _loading: RetailLoading
+## Gameplay rig construction budget per frame (at least one rig always builds).
+const RIG_SLICE_USEC := 4000
+## Native types whose corpse consumer needs the mounted rendered body every
+## tick (_advance_native_corpse_consumers); their rigs are never deferred.
+const NATIVE_CORPSE_BODY_TYPES: Array[int] = [1, 313, 308]
+## Cells beyond the visible ground box within which NPC rigs keep posing;
+## covers tall rigs whose feet are off-screen while the body still shows.
+const ACTOR_VIEW_MARGIN := 16.0
 const MoviePlayer := preload("res://movie_player.gd")
 const DialogueRuntime := preload("res://world/dialogue.gd")
 const DialoguePanel := preload("res://view/dialogue_view.gd")
+const ScriptPresentation := preload("res://view/script_presentation.gd")
+const PersistencePanel := preload("res://view/persistence_panel.gd")
+const MainMenu := preload("res://view/main_menu.gd")
+const CampaignStart := preload("res://view/campaign_start.gd")
+const PlayerSettings := preload("res://view/player_settings.gd")
+const FrameSampler := preload("res://frame_sampler.gd")
+signal boot_choice_ready
+
+var _persistence_panel: PersistencePanel
+var _main_menu: MainMenu
+var _ui_paused := true
+var _startup_ready := false
+var _restored_on_boot := false
+var _last_item_revision := -1
+var _last_hero_dress_key := ""
+var _world_notice: Label
 ## The F3 developer overlay. Preloaded, not `class_name`d: a newly added
 ## global class is not in Godot's script-class cache for a `--path` run until
 ## the project is reimported (view/rig_placement.gd documents the same trap).
@@ -36,41 +67,15 @@ const DebugOverlayScript := preload("res://debug_overlay.gd")
 ## behaviour instead of to (0,0).
 @export var start_cell := Vector2(3232.0, 3232.0)  ## fallback: middle of sector 50,50
 
-## The class whose new-game spawn the default run uses. One name, here, rather
-## than a cell copied into the source: the nine base trees each declare a
-## different StartPosition and the port has no class-selection screen yet, so
-## this is the placeholder that a selection screen replaces.
-## ponytail: a constant until there is a UI to choose with.
+## CLI default; the ordinary main menu selects the actual class/template before boot.
 const START_CLASS := "type_npc_seraphim"
-## The template file START_CLASS creates from. Rides beside START_CLASS as
-## the same placeholder: a class-selection UI replaces both with the real
-## class -> template -> type join (types are NOT file order -- hero02.ptx
-## is the type-9 template).
+## Template ids are not class order; _apply_retail_start joins them through CharacterType.
 const START_TEMPLATE := "hero01.ptx"
 
-## bin/sets.bin record whose members the player is built from. 6 is "Uriel's
-## Legacy", the Seraphim suite -- nine members, seven garments and two blades.
-## A set rather than a list of mesh names because retail already decided what
-## goes together, and because it keeps this constant honest: change START_CLASS
-## and this is the one other line that has to move.
-## ponytail: a full starting kit is not what a new retail character has -- she
-## is bare with one blade (findings row 1101) -- so the garments are SKIPPED
-## by default and only --dress-garments wears them. START_SET still selects the
-## blade(s) equipped in the default run; a real inventory replaces this.
+## Explicit --dress-garments composition diagnostic: set6, Uriel's Legacy.
+## Ordinary equipment comes only from actual session instances and native
+## default initialization, never from this set or an inferred bare loadout.
 const START_SET := 6
-
-## The base body's `shoes` batch (270 tris, Sera_boots.tga) is EMITTED, not
-## hidden -- measured 2026-08-30 by four-way A/B across both engines: the
-## legs group's own texture paints the boots with SEMI-TRANSPARENT alpha in
-## the shin region, so hiding the batch (the pre-2026-08-30 state) leaves the
-## hero ghost-legged below the knee; the opaque batch is what retail draws
-## over that ghost. Two costs measured with the batch emitted: Bevy (alpha
-## ignored, opaque materials) never needed it; and the hero's squash-shadow
-## projects the batch as dark spikes under the feet -- a shadow-calibration
-## followup (SHADOW_K/SHADOW_ALPHA or a per-surface shadow exclusion), not a
-## reason to hide the boots. Worn garments hide their slots' base surfaces
-## dynamically (set_materials_hidden_by_token) on top of this.
-const BASE_HIDE := []
 
 ## Script tree -> native class body. Vampiress type 6 is VLADY_D.GRN;
 ## type 7 is her distinct night form VLADY_N.GRN, not a selectable class.
@@ -98,10 +103,10 @@ var _checkpoint_path := ""
 var _checkpoint_ref := ""
 var _checkpoint_made := false
 var _scenario_freeze_at := NAN  ## Input-free stills only; never moving routes.
-## P1: --save=PATH writes a session snapshot at the settle boundary and
-## quits; --load=PATH restores one before the first streamed frame. Both
-## are ordinary CLI flags, not scenario-only -- a save that only works
-## inside a harness flag is not a save.
+var _scenario_visual_frozen := false
+## Explicit maintainer persistence: --save=PATH captures and exits;
+## --load=PATH restores before any opening quest/tick/presentation.
+## Ordinary players use PersistencePanel and SaveStore's real slot list.
 var _save_path := ""
 var _load_path := ""
 ## S0: the ONE owner of authoritative state (world/game_session.gd).
@@ -109,20 +114,29 @@ var _load_path := ""
 ## _player_id become aliases of its members so pre-session call sites keep
 ## working while the cutover proceeds.
 var _session: GameSession = null
-## B1: the hostile's brain, created when the encounter spawns the hostile.
-## Stepped in _process after each sim advance.
-var _hostile_brain: HostileBrain = null
-## B1: the hero's auto-attack brain, roles reversed. Created alongside the
-## hostile's brain when the encounter spawns.
-var _hero_brain: HostileBrain = null
-## The live quest log and cast the new-game hook produced. Null until
-## _begin_encounter/_build_quest_cast run; the Checkpoint reads whatever the
-## scenario actually reached.
+## Transient hardware-button ownership, never reconstructed from a save.
+var _held_move_active := false
+## Combat and its timing are session-owned, never a view-stepped brain.
+## Live quest state is session-owned; checkpoints read its actual cast.
 var _quest_log: QuestLog = null
 var _quest_cast: QuestCast = null
-var _dialogue_view: PanelContainer
-var _dialogue_tree_was_paused := false
-var _dialogue_modal := false
+var _dialogue_view: Control
+var _script_presentation: Control
+var _retail_settings: SettingsCfg
+var _script_sound_pak: Sacred.Pak
+var _script_speech: AudioStreamPlayer
+const NativeCorpseFxOwner := preload("res://world/native_corpse_fx.gd")
+const NativeCorpseFxView := preload("res://view/native_corpse_fx_view.gd")
+const NativeCorpseEnvironment := preload("res://world/native_corpse_environment.gd")
+const NativeCorpseAudio := preload("res://view/native_corpse_audio.gd")
+const NativeObjectPopulation := preload("res://world/source_object_population.gd")
+const NativeCorpseMetadata := preload("res://world/corpse_source_metadata.gd")
+var _native_corpse_fx: RefCounted
+var _native_corpse_fx_view: RefCounted
+var _native_corpse_audio: Node
+var _native_corpse_bound_session: GameSession
+var _native_corpse_bindings: Dictionary = {}
+var _native_corpse_last_tick := -1
 const CLASS_MODEL := {
 	"type_npc_daemonin": "DAEMONIA.GRN",
 	"type_npc_darkelve": "DUNKELELVE.GRN",
@@ -133,6 +147,7 @@ const CLASS_MODEL := {
 	"type_npc_vampirelady": "VLADY_D.GRN",
 	"type_npc_zwerg": "DWARF.GRN",
 }
+
 
 ## The selected native class body. Startup resolves it before session
 ## creation; an unknown or unmapped class refuses rather than using this
@@ -155,32 +170,11 @@ var _player_shadow_last_facing := Vector2(NAN, NAN)
 var _retail_start := Vector2i(-1, -1)
 var _retail_start_layer := 0
 
-## The MVP encounter (world/encounter.gd): the hostile, the NPC beside it and
-## quest 74, all at START_CLASS's own start. Built once the player exists, and
-## null in the fixed-region and probe modes, which spawn no player.
-var _encounter: Encounter = null
-## THE HERO'S ANIMATION, which is the difference between a character and a
-## statue. Sacred.Rigs picks the clip by bone geometry -- the same instrument
-## --creatures uses -- and PlayerView.animate refuses rather than approximating
-## when the pick does not bind.
-##
-## THE SCORE IS PRINTED, not trusted. Rigs.clip_for is a MEASUREMENT (row 609
-## found clips that splay the rig they bind to), so the fact line carries the
-## agreement fraction and --noanim turns the whole thing off.
-## Held past _animate_hero so _process can SWITCH the hero's clip, which is
-## the whole difference between a body that animates and a body that acts.
-## Null whenever the hero is not animated at all (--noanim, no rig, the modes
-## that spawn no player), and _drive_hero_action tests exactly that.
+## Native controls belong to actor simulation state. The view samples their
+## authored entries, independent local clocks and queued blend without choosing
+## a bank or reseeking a fitted spawn phase.
 var _anim_models: Sacred.Models = null
-var _anim_rigs = null
-## Where the hero was last frame, for the only movement test there is: did she
-## actually cover ground. `heading` cannot answer it -- world/actor_state.gd's
-## own header says click-to-move never writes it -- and `facing` is HELD, so it
-## says which way she is turned and never whether she is going.
-var _last_player_cell := Vector2.INF
-## Below this a frame's movement is float noise, not a step. One thousandth of
-## a cell is ~3 orders under Movement.CELLS_PER_SECOND * a 60 Hz frame.
-const MOVING_EPSILON := 0.001
+var _last_camera_tick := -1
 
 
 func _animate_hero(models: Sacred.Models) -> void:
@@ -189,41 +183,22 @@ func _animate_hero(models: Sacred.Models) -> void:
 	if not _animate_player:
 		print("hero_anim\tskipped\treason=--noanim")
 		return
-	var want := PackedInt32Array([_player_view.model_index])
-	var rigs := Sacred.Rigs.new(models, want)
-	var ok := _player_view.animate(models, rigs)
-	if ok:
-		_anim_models = models
-		_anim_rigs = rigs
-	print("hero_anim\tmodel=%s\tclip=%d\tscore=%.3f\tplaying=%s" % [
-		_player_model, rigs.clip_for(_player_view.model_index),
-		_player_view.clip_score(rigs), ok])
+	var actor := _registry.get_actor(_player_id)
+	if actor == null or actor.native_motion == null:
+		push_error("hero animation requires authoritative native controls")
+		return
+	_anim_models = models
+	var ok := _player_view.apply_native_motion(models, actor.native_motion)
+	print("hero_anim\tmodel=%s\tmotion=%d\tclip=%d\tplaying=%s" % [
+		_player_model, actor.native_motion.active, actor.native_motion.active_entry(), ok])
 
 
-## Seconds of simulated time between two headless swings. Retail's own
-## no-weapon recovery time (`sub_81A8636` returns 20.0 when there is no item),
-## used here because the headless fight has no frame clock. It is a stand-in
-## for a swing timer the port does not have, not a recovered cadence.
-##
-## MEASURED CONSEQUENCE, recorded rather than tuned away: 20 s at the Seraphim's
-## own rate serves ~24 s of clock, and her starting art is a 15 s one -- so it
-## is ready again every swing and the cooldown never bites in this loop. That
-## may well be right for a level-1 art, but it means this log does not
-## DEMONSTRATE the gate. `checks/regen_check.gd` is what proves it, by refusing
-## an art at half its clock.
-const FIGHT_SWING_SECONDS := 20.0
 
-## --fight=N resolves the encounter headlessly, N swings at most, and then
-## QUITS -- it is a batch flag. Before 2026-08-20 it printed and left the app
-## running, so every run ended on an outer timeout's SIGTERM.
-##
-## --fight=N resolves the encounter headlessly, N swings at most, so the whole
-## loop is demonstrable in a run that exits. <= 0 leaves the hostile alone.
-var _fight_swings := 0
-const FIGHT_SEED := 20260816
 
 var _cam: IsoCamera
 var _view: SectorView
+## --sample-frames only; owned here and stepped from _process (R10.2).
+var _frame_sampler: FrameSampler = null
 var _world: Sacred.World
 
 ## Actor world layer (world/actor_registry.gd, world/sim.gd). Constructed
@@ -262,8 +237,7 @@ const RECORD_FRAME_BUDGET := 20000        ## generous upper bound; --autoplay=60
 var _path_window: PathWindow = null
 var _goal_cell := PathWindow.NO_GOAL      ## BFS-derived once per record/replay run; NO_GOAL if none could be derived
 var _supported_route := false             ## --walk-route=supported-in-out; test-only measured-cell route
-var _anim_phase := -1.0
-var _art_elements: Array = []         ## the hero's first art's EMPTY/LOAD/FULL element triple, applied once the HUD exists
+var _input_clock_start := NAN
 const GOAL_REQUEST_TICK := 250            ## the one scripted tick that requests a path (well after spawn, well before autoplay ends)
 ## Measured 06-02 OZELT1 footprint in sector 53,28: the direct-cell route is
 ## explicitly a deterministic harness fallback because 06-03 measured 0/20
@@ -314,12 +288,6 @@ const SUPPORTED_ROUTE_STEP := Vector2i(3425, 1830)## WHY THE OUTSIDE LEGS ARE ST
 ## inside out. So the in-tent leg below is a real walk and the two outside legs
 ## cannot be; making them walkable needs a navmesh that admits the tent, not a
 ## different cell list.
-## Door-crossing geometry (retail moveDoorPosition equivalent, generalized).
-## The port navmesh cannot walk door cells from either side (06-03: 0/20
-## walkable-into), so clicking a footprint DOOR/STEP cell teleports the actor
-## across the doorway instead of requesting an unreachable A* goal.
-const DOOR_EXTERIOR_STEP := 2   ## cells past the region edge for the exterior side
-const DOOR_TRIGGER_RADIUS := 1  ## Chebyshev radius around the doorway within which a click crosses (2026-08-13)
 
 ## Task 3's origin perturbation: a plain number, sourced here at the
 ## composition root, never inside godot-port/world/ -- large enough
@@ -358,6 +326,9 @@ var _creature_views: Array[PlayerView] = []
 var _scripted_objects_by_sector: Dictionary[int, Array] = {}
 var _scripted_models: Sacred.Models = null
 var _scripted_object_jobs: Array[Dictionary] = []
+## Clickable authored containers (category-4 opcode-8 objects) by trigger.
+## Entries die with their sector node; picking skips freed views.
+var _container_views: Dictionary[String, Dictionary] = {}
 var _creature_cells: Array[Vector2] = []
 ## Scripted-cast rigs keyed by their simulation actor id. Filled by
 ## _build_quest_cast; _process follows these actors every frame exactly like
@@ -377,8 +348,7 @@ var _spawn_loot_def := 0
 ## C3: the death fact line fires once per death (reset by respawn).
 var _hero_dead_reported := false
 var _hero_place_reported := false
-## E2: creature ids whose first-kill unique roll has been consumed.
-var _loot_seen_types := {}
+## Item generation and first-kill state are session-owned and persisted.
 ## P2: --hero=<path> imports a retail hero save instead of the template.
 var _hero_path := ""
 ## G1: --class=<dir> selects the playable class (default Seraphim).
@@ -386,17 +356,21 @@ var _start_class := START_CLASS
 ## G2: the class-data base ("bin" or "bin/addon" for the Underworld).
 var _campaign := ""
 var _start_template := START_TEMPLATE
+var _difficulty: int = 0
+var _autosave_elapsed: float = 0.0
+var _tracked_enemy: int = ActorRegistry.INVALID_ID
+var _collection_elapsed: float = 0.0
+var _area_map: Control
+var _pickup_motion: ActorMotion
 ## U0: the inventory panel (I toggles it).
 var _inventory_panel: Sacred.InventoryPanel
 ## M1: UI text scale (--ui-scale, 0.5..3.0).
 var _ui_scale := 1.0
 ## F1: --opening-walk=<dx,dy> scripts the hero's entry walk (0,0 = off).
 var _opening_walk := Vector2i.ZERO
-## S1: the Seraphim vectoren + funkcode for the sector scheduler, and the
-## visited-sector set that decides Init vs Enter.
+## Mounted selected-class procedures; script lifecycle is session-owned.
 var _sector_vec: Sacred.Vectoren
 var _sector_funkcode := PackedByteArray()
-var _sectors_visited: Dictionary[Vector2i, bool] = {}
 ## A0-followup: the fight-music state machine (cMSS::update sub_84E06E8's
 ## shape). Hostile count over living combat-capable actors; start after the
 ## >1 s cooldown; end plays a fight-over jingle then restores sector music.
@@ -488,7 +462,31 @@ var _crowd_n := 0
 var _crowd_arg := ""
 
 
+var _boot_baseline_ms := 0
+var _settle_stats: Dictionary = {"frames": 0}
+## RP1 measurement scaffolding. Off by default so a delivered build prints
+## nothing extra; pass --boot-phases to reproduce the baseline numbers.
+var _boot_phases := false
+## --trace-hero: print the hero's native cell when it changes. Screenshot-driven
+## navigation cannot tell "walked 40 cells" from "walked 0", so a drive script
+## that walks needs this anchor; it changes nothing but the log.
+var _trace_hero := false
+var _traced_cell := Vector2i(-2147483648, -2147483648)
+## --walk-to=cx,cy: re-issue one click-to-move goal until the hero stands on it.
+## A drive script cannot see the camera, so a fixed screen coordinate lands on a
+## different cell after every step; a cell goal cannot drift. Debug harness only:
+## it calls the same _session.move_command a click does.
+var _walk_to := PathWindow.NO_GOAL
+var _walk_to_frame := 0
+
+
+func _boot_phase(label: String, value: int) -> void:
+	if _boot_phases:
+		print("boot-phase\t%s\t%dms" % [label, value])
+
+
 func _ready() -> void:
+	_boot_baseline_ms = Time.get_ticks_msec()
 	var install := Sacred.find_install()
 	if install == "":
 		push_error("OpenHeilig: no retail install found. Pass --install=/path/to/install, "
@@ -496,13 +494,37 @@ func _ready() -> void:
 		return
 
 	var argv := OS.get_cmdline_user_args() + OS.get_cmdline_args()
+	_boot_phases = "--boot-phases" in argv
+	_trace_hero = "--trace-hero" in argv
+	for arg in argv:
+		if arg.begins_with("--walk-to="):
+			var to := arg.trim_prefix("--walk-to=").split(",")
+			if to.size() == 2 and to[0].is_valid_int() and to[1].is_valid_int():
+				_walk_to = Vector2i(to[0].to_int(), to[1].to_int())
 	# Resolve and validate the content profile before any archive or table opens.
 	var mod_roots: Array[String] = []
 	for arg in argv:
 		if arg.begins_with("--mod="):
 			mod_roots.append(arg.trim_prefix("--mod="))
+	# U1: the user's retail config (~/.lgp/sacred/settings.cfg), read first:
+	# it also names the GFXSTARTUP/GFXLOADING images (8099ADC/809A3C0).
+	# A first-run profile has no ~/.lgp user file; retail starts from the
+	# install template, so use it and report that origin (never as the user's).
+	_retail_settings = Sacred.SettingsCfg.load_startup(
+		OS.get_environment("HOME").path_join(".lgp/sacred/settings.cfg"), install)
+	_loading = RetailLoading.new(install)
+	add_child(_loading)
+	# 8097A42: GFXSTARTUP from the first frame, bar at 0 with no text.
+	_loading.open(RetailLoading.setting_image(_retail_settings, "GFXSTARTUP"))
+	await _loading.direct(0.0, "")
 	var loading := ContentLoading.new()
 	add_child(loading)
+	# Launch-to-first-UI. NOT the plan's input/loading feedback latency (<=100 ms):
+	# this counts from engine start, including init and archive probing.
+	# The plan bounds this at <=100 ms (release-plan:329); it is a different
+	# quantity from settled-ms, which is when the world is ready.
+	if _boot_phases:
+		print("to-first-ui-ms=%d" % Time.get_ticks_msec())
 	var profile = await loading.prepare(install, mod_roots)
 	loading.queue_free()
 	if not is_inside_tree():
@@ -522,12 +544,18 @@ func _ready() -> void:
 		return
 	for diagnostic in profile.diagnostics():
 		print("content profile: ", diagnostic)
+	# Retail's direct startup draw after its type tables: 50, no text.
+	await _loading.direct(50.0, "")
 
 	var tiles_path := install.path_join("pak/tiles.pak")
 	var tex_pak := Sacred.Pak.new(install.path_join("pak/texture.pak"))
 	_tex_pak_ref = tex_pak
 	_install_ref = install
+	# E2 baseline instrumentation: one line per boot phase, so a 46s cold boot
+	# can be attributed instead of guessed. Remove once RP1 baselines are bound.
+	var _boot_t0 := Time.get_ticks_msec()
 	_world = Sacred.World.new(install.path_join("world"))
+	_boot_phase("world", Time.get_ticks_msec() - _boot_t0)
 	var world := _world
 	if not (FileAccess.file_exists(Sacred.Pak.resolve(tiles_path)) and tex_pak.is_open() and world.is_open()):
 		printerr("startup: required tiles/texture/world data could not be opened")
@@ -538,12 +566,17 @@ func _ready() -> void:
 	# where there is no cursor to set and the scan would be pure waste.
 	if DisplayServer.get_name() != "headless":
 		RetailCursor.apply(tex_pak)
+	_boot_phase("checkpoint-cursor", Time.get_ticks_msec() - _boot_baseline_ms)
 
+	var _boot_t1 := Time.get_ticks_msec()
 	var tiles := Sacred.Tiles.new(tiles_path)
+	_boot_phase("tiles", Time.get_ticks_msec() - _boot_t1)
 	var statics: Sacred.Statics
 	var static_pak := Sacred.Pak.new(install.path_join("world/static.pak"))
 	if static_pak.is_open():
+		var _boot_t2 := Time.get_ticks_msec()
 		statics = Sacred.Statics.new(static_pak)
+		_boot_phase("statics", Time.get_ticks_msec() - _boot_t2)
 	var mixed: Sacred.Mixed
 	var mixed_pak := Sacred.Pak.new(install.path_join("pak/mixed.pak"))
 	if mixed_pak.is_open():
@@ -553,18 +586,25 @@ func _ready() -> void:
 	if items_pak.is_open():
 		items = Sacred.Items.new(items_pak)
 	_shadow_items = items
+	var _bt := Time.get_ticks_msec()
 	_shadow_creatures = Sacred.Creatures.new(install.path_join("pak"))
+	_boot_phase("creatures", Time.get_ticks_msec() - _bt)
 	_shadow_statics = statics
+	_bt = Time.get_ticks_msec()
 	_records = RecordStore.new(items, mixed)
+	_boot_phase("records", Time.get_ticks_msec() - _bt)
 	# The per-cell OVERLAY TILE layer (row 695). 188 MB, so it is read by
 	# handle and never bulk-loaded; a missing or unreadable file just means the
 	# terrain draws without its overlays, exactly as it did before.
 	var floor_pak := Sacred.Pak.new(install.path_join("world/floor.pak"))
+	_boot_phase("checkpoint-floor-pak", Time.get_ticks_msec() - _boot_baseline_ms)
 	if not floor_pak.is_open():
 		floor_pak = null
+	var _bt2 := Time.get_ticks_msec()
 	var footprints: Sacred.Footprints = null
 	if statics != null and items != null:
 		footprints = Sacred.Footprints.new(statics, items)
+	_boot_phase("footprints", Time.get_ticks_msec() - _bt2)
 	var stats := "--stats" in argv
 	var markers := "--markers" in argv
 	var objects := not ("--noobjects" in argv)
@@ -584,19 +624,29 @@ func _ready() -> void:
 			_spawn_loot_def = int(a.trim_prefix("--spawn-loot="))
 	_wear_garments = "--dress-garments" in argv
 	_show_hud = not ("--nohud" in argv)
-	# U1: the user's retail config (~/.lgp/sacred/settings.cfg) supplies
-	# FULLSCREEN and SOUND where the command line did not speak -- retail
-	# itself persists these keys there and the config wins.
-	var retail_cfg := Sacred.SettingsCfg.new(
-		OS.get_environment("HOME").path_join(".lgp/sacred/settings.cfg"))
+	# U1: FULLSCREEN and SOUND come from the retail config read at launch
+	# where the command line did not speak -- retail itself persists these
+	# keys there and the config wins.
+	var retail_cfg = _retail_settings
 	if retail_cfg.found:
 		if "WINDOWED" not in argv and "FULLSCREEN" not in argv \
 				and retail_cfg.wants_fullscreen():
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 		if "--nosound" not in argv and not retail_cfg.wants_sound():
 			AudioServer.set_bus_mute(AudioServer.get_bus_index("Master"), true)
-		print("settings\tretail config applied: fullscreen=%s sound=%s"
-			% [retail_cfg.wants_fullscreen(), retail_cfg.wants_sound()])
+		print("settings\tretail config applied (%s): fullscreen=%s sound=%s"
+			% [retail_cfg.provenance, retail_cfg.wants_fullscreen(), retail_cfg.wants_sound()])
+	else:
+		print("settings\tno user config and no install template: defaults")
+	PlayerSettings.initialize(retail_cfg)
+	if "WINDOWED" in argv:
+		PlayerSettings.active["fullscreen"] = false
+	elif "FULLSCREEN" in argv:
+		PlayerSettings.active["fullscreen"] = true
+	if "--nosound" in argv:
+		PlayerSettings.active["muted"] = true
+	PlayerSettings.apply(PlayerSettings.active)
+	PlayerSettings.apply_retail(retail_cfg)
 	_movies_enabled = "--no-movies" not in argv and retail_cfg.int_value("SHOWMOVIE", 1) != 0
 	if "--movies" in argv:
 		_movies_enabled = true
@@ -724,12 +774,11 @@ func _ready() -> void:
 	for a in argv:
 		if a.begins_with("--anim-falsify="):
 			anim_falsify = a.trim_prefix("--anim-falsify=")
-	# --anim-phase=F (0..1): the hero's IDLE phase as a fraction of the clip.
-	# The fit against retail's own idle frames lands as a constant; negative
-	# (the default) keeps the engine's phase-0 start.
+	# Explicit source-clock origin makes calendar-dependent native input
+	# qualification reproducible without changing a retail process or pose.
 	for a in argv:
-		if a.begins_with("--anim-phase="):
-			_anim_phase = clampf(float(a.trim_prefix("--anim-phase=")), 0.0, 1.0)
+		if a.begins_with("--input-clock="):
+			_input_clock_start = float(a.trim_prefix("--input-clock="))
 	# 05-12 Task 2: settles, in GDScript, which within-file mapping (directory
 	for a in argv:
 		if a.begins_with("--export-sera="):
@@ -818,6 +867,8 @@ func _ready() -> void:
 			# G1: select the playable class; the template resolves from the
 			# class's own templates by CharacterType (see _apply_retail_start).
 			_start_class = a.trim_prefix("--class=")
+		elif a.begins_with("--difficulty="):
+			_difficulty = a.trim_prefix("--difficulty=").to_int()
 		elif a.begins_with("--hero="):
 			# P2: import a retail hero save (.pax) instead of the start
 			# template -- level, XP, gold and skill points come with the file.
@@ -831,7 +882,7 @@ func _ready() -> void:
 	_sim = Sim.new(_tick_hz)
 	if statics != null:
 		_sim.interior = Interior.new(world, statics,
-			Sacred.Triggers.new(install.path_join("world/triggers.pak")))
+			Sacred.Triggers.new(install.path_join("world/triggers.pak")), _shadow_items, _shadow_creatures)
 
 	# Resolve explicit scenario identity before mode dispatch. An empty flag
 	# is not ordinary play, and a route without required captures is refused.
@@ -918,13 +969,51 @@ func _ready() -> void:
 	print("  sim\ttick %d Hz\tr_sim %.0f\tr_render %.0f\tr_load %.0f\tordered %s" % [
 		_tick_hz, Sim.R_SIM, Sim.R_RENDER, Sim.R_LOAD,
 		Sim.R_SIM < Sim.R_RENDER and Sim.R_RENDER < Sim.R_LOAD])
+	_boot_phase("content-block-cumulative", Time.get_ticks_msec() - _boot_baseline_ms)
+	if _boot_phases:
+		print("boot-phase\tarchive-read\t%.1fms\t%d bytes\tdecode+logic\t%.1fms" % [
+			Sacred.Pak.read_usec / 1000.0, Sacred.Pak.read_bytes,
+			(Time.get_ticks_msec() - _boot_baseline_ms) - Sacred.Pak.read_usec / 1000.0])
 
 	# Before every mode branch below, because the record/replay and crowd paths
 	# each return without reaching the streaming block and each read start_cell.
 	for a in argv:
 		if a.begins_with("--fight="):
-			_fight_swings = maxi(0, a.trim_prefix("--fight=").to_int())
-	if not _apply_retail_start(install):
+			push_error("--fight uses a retired quest74 contract; use ordinary hostile clicks")
+			get_tree().quit(1)
+			return
+	var boot_request: Dictionary = CampaignStart.pending
+	CampaignStart.pending = {}
+	if boot_request.has("load"):
+		_load_path = str(boot_request["load"])
+	if not _load_path.is_empty():
+		var load_selection := _select_saved_campaign(_load_path)
+		if not load_selection.is_empty():
+			push_error(load_selection)
+			get_tree().quit(1)
+			return
+	var maintainer_start := _scenario_requested or _save_path != "" or _load_path != "" \
+		or Drive.wanted(argv) or "--new-game" in argv or "--drawcalls" in argv \
+		or _region_arg() != Vector3i.ZERO or _probe_ticks > 0 or figure_name != "" \
+		or _has_crowd or _record_path != "" or _replay_path != ""
+	for argument: String in argv:
+		if argument.begins_with("--shot=") or argument.begins_with("--export-sera="):
+			maintainer_start = true
+	if boot_request.get("main_menu", false):
+		maintainer_start = false
+	# The application is started: the startup screen gives way to the menu,
+	# or to the maintainer mode that owns the frame from here.
+	_loading.close()
+	if not maintainer_start:
+		_build_persistence_panel()
+		_ui_paused = true
+		_open_main_menu()
+		await boot_choice_ready
+		_main_menu.queue_free()
+		_main_menu = null
+		# Stay paused until the world is settled (cleared at startup-ready): a
+		# clock advancing under the loading screen desyncs restored corpse FX.
+	if _session == null and not _apply_retail_start(install):
 		get_tree().quit(1)
 		return
 	_player_type = _resolve_player_type()
@@ -978,9 +1067,18 @@ func _ready() -> void:
 		await _run_record_or_replay(world, install, tex_pak, tiles, statics, mixed, items, footprints)
 		return
 
+	# cEngine (80AFCDE): GFXLOADING, "Initializing" at 0. The menu's New
+	# Game / Load handlers already opened it when the player chose.
+	if not _loading.visible:
+		_loading.open(RetailLoading.setting_image(_retail_settings, "GFXLOADING"))
+		await _loading.step(0, "Initializing")
+	await _loading.step(30, "Views")
 	_cam = IsoCamera.new()
 	_cam.cell_limit = Vector2(world.size) * SECT
+	_cam.world_input_blocked = _world_input_blocked
 	add_child(_cam)
+	if is_finite(_input_clock_start):
+		_cam.set_input_clock(_input_clock_start)
 
 	_view = SectorView.new()
 	_view.name = "SectorView"
@@ -1002,6 +1100,23 @@ func _ready() -> void:
 	# --overlay starts it shown, which is the only way a --shot=/--drive
 	# capture can carry it: those runs never see a keystroke.
 	overlay.visible = "--overlay" in argv
+	# --sample-frames writes per-frame percentiles to user://frame_samples.json.
+	# Off by default: a normal run must not pay for it or write the file.
+	var sample_window: int = -1
+	for argument: String in argv:
+		if argument == "--sample-frames":
+			sample_window = 0
+		elif argument.begins_with("--sample-frames="):
+			sample_window = maxi(1, argument.split("=")[1].to_int())
+	if sample_window >= 0:
+		_frame_sampler = FrameSampler.new()
+		# N shortens the window; a full E3 run leaves it at 1800 frames.
+		if sample_window > 0:
+			_frame_sampler.sample = sample_window
+		# --sample-from=ready measures the LOAD phase deliberately; the default
+		# opens at settle and measures driven gameplay. Report which was used.
+		if "--sample-from=ready" in argv:
+			_frame_sampler.start()
 	add_child(overlay)
 
 	# Experimental DLSS5 depth feed (see dlssnr_depth.gd). Off unless the flag
@@ -1032,7 +1147,27 @@ func _ready() -> void:
 	# exactly as it does today" (plan 04-03 Task 2) states this as the
 	# intended shape for those modes.
 	if region == Vector3i.ZERO and _probe_ticks <= 0:
+		_build_persistence_panel()
+		await _loading.step(60, "Initgame")
+		if _load_path != "":
+			# cEngine "Loading savegame" 95, then the save reader (80CCA20) with
+			# a3=1: the GFXLOADING screen and its label stay. Only the in-game
+			# load (80B803E, a3=0) swaps to PAK\LOADGAME.BMP and a textless bar.
+			await _loading.step(95, "Loading savegame")
+			var load_error := _load_session(_load_path)
+			if load_error != "":
+				push_error(load_error)
+				get_tree().quit(1)
+				return
+			await _loading.step(95, "Loading savegame")
+			_restored_on_boot = true
+		# Startup selection precedes class/template/world derivation.
 		var walk := Walkable.new(world)
+		walk.interior = _sim.interior
+		if walk.interior != null:
+			walk.support_layer = _retail_start_layer
+			walk.support_ref = walk.interior.initial_support_ref(
+				_retail_start, _player_type, _retail_start_layer)
 		var spawn := _resolve_spawn(walk)
 		if spawn.is_empty():
 			push_warning("player: no walkable spawn cell found -- drawing nothing")
@@ -1044,13 +1179,22 @@ func _ready() -> void:
 			# paths produce identical state by construction. _registry/
 			# _quest_log/_player_id remain as aliases for the many call sites
 			# that predate the session; they are the same objects.
-			_session = GameSession.new_game(install, player_cell, _hero_path,
-				_start_template)
+			var _bt_session := Time.get_ticks_msec()
+			if _session == null:
+				_session = GameSession.new_game(install, player_cell, _hero_path,
+					_start_template, _difficulty, _campaign)
+			else:
+				player_cell = _session.player_cell
+			_boot_phase("session", Time.get_ticks_msec() - _bt_session)
+			if _session.error != "":
+				push_error(_session.error)
+				get_tree().quit(1)
+				return
 			# F1: retail's Seraphim WALKS on entry (the tutorial's opening
 			# walk; the gate's 4 s retail frame is from a followed camera ~1
 			# cell south). --opening-walk=<dx,dy> scripts the same walk so
 			# both frames come from the same walked state. Default off.
-			if _opening_walk != Vector2i.ZERO:
+			if not _restored_on_boot and _opening_walk != Vector2i.ZERO:
 				_session.move_command(Vector2i(int(player_cell.x), int(player_cell.y)) + _opening_walk)
 			_registry = _session.registry
 			_quest_log = _session.quest_log
@@ -1066,21 +1210,36 @@ func _ready() -> void:
 			_player_id = _session.player_id
 			print("player\thp=%d\tderived=session new_game (%s)" % [
 				_session.player_hp, _session.start_template])
-			_sim.walk = walk
 			_sim.focus_actor_id = _player_id
-			_path_window = PathWindow.new(walk)
-			_sim.path_window = _path_window
+			if not _restored_on_boot:
+				_sim.walk = walk
+				_path_window = PathWindow.new(walk)
+				_sim.path_window = _path_window
+			else:
+				_path_window = _sim.path_window
 			_cam.move_click.connect(_on_move_click)
-			if _sim.interior != null:
+			_cam.move_steer.connect(_on_move_steer)
+			_cam.steer_released.connect(_on_steer_released)
+			_cam.primary_interaction = _on_primary_interaction
+			_cam.world_input_blocked = _world_input_blocked
+			if _sim.interior != null and not _restored_on_boot:
 				_sim.interior.place_focus(player_cell, _player_type, _retail_start_layer)
+				var player := _registry.get_actor(_player_id)
+				player.support_ref = _sim.interior.support_ref()
+				player.support_layer = _sim.interior.support_layer()
+				walk.support_ref = player.support_ref
+				walk.support_layer = player.support_layer
+			if not _restored_on_boot:
+				await _loading.step(70, "Initquest")
 			_initialize_dialogue_runtime(install)
-			# hostile is an actor whether or not anything is drawn.
-			#
-			# RETAIL'S NEW GAME RUNS QUEST 74's OnEnter: its console line
-			# ("The Soul of the Demon.") is visible in the retained start
-			# frame, and its hostile stands offscreen at monster107. The
-			# encounter IS new-game state; only --fight resolves it headlessly.
-			_begin_encounter(install, items)
+			if not _restored_on_boot:
+				await _loading.step(90, "Openquest")
+			if not _restored_on_boot:
+				var materialization_error := _session.materialize_source_actors(9)
+				if materialization_error != "":
+					push_error(materialization_error)
+					get_tree().quit(1)
+					return
 			# C2 debug: drop the requested item at the spawn so the loot-view
 			# path photographs without a fight.
 			if _spawn_loot_def > 0 and _session != null:
@@ -1106,7 +1265,7 @@ func _ready() -> void:
 					# pak is passed. Every other rig in the world already got it;
 					# the player was the one rig that did not.
 					_player_view = PlayerView.new(Sacred.Models.new(models_pak), _player_model,
-						tex_pak, PackedStringArray(BASE_HIDE), items.texture_of(_player_type) if items != null else -1)
+						tex_pak, items.texture_of(_player_type) if items != null else -1)
 					if _player_view.node != null:
 						add_child(_player_view.node)
 						_player_view.configure_actor(_player_type, items, _shadow_creatures)
@@ -1119,33 +1278,35 @@ func _ready() -> void:
 							_player_view.vertex_count, _player_view.triangle_count])
 						_dress_player(install, Sacred.Models.new(models_pak), items)
 						_animate_hero(Sacred.Models.new(models_pak))
+			var _bt_hud := Time.get_ticks_msec()
 			_build_hud(tex_pak)
-			if _hud != null and not _art_elements.is_empty():
-				_hud.set_art_slot(_hud.ui_elements(install, tex_pak),
-					_art_elements, 1.0)
 			_build_sector_env(install)
+			_boot_phase("hud+env", Time.get_ticks_msec() - _bt_hud)
 			# _run_quests is in this list because the quest cast is rigs like any
 			# other: without the light they build and render as black cut-outs,
 			# which reads as a placement bug rather than a lighting one.
 			if _show_player or _show_creatures or _show_npcs or _run_quests:
 				_ensure_rig_light()
-			if _show_creatures and models_pak.is_open():
-				_build_creatures(install, Sacred.Models.new(models_pak), player_cell)
-			if _show_npcs and models_pak.is_open():
-				_build_npcs(install, Sacred.Models.new(models_pak), player_cell)
-			if models_pak.is_open():
-				_build_quest_cast(install, Sacred.Models.new(models_pak), items, tex_pak)
-			# E1: everything the spawn-settled checkpoint reads now exists --
-			# player, quest log, cast. A scenario run may checkpoint from here.
-			_checkpoint_made = true
-			if _export_sera:
-				_export_pending = true
+			await _loading.step(98, "Scripts")
+			var _bt_cast := Time.get_ticks_msec()
+			if not _restored_on_boot:
+				if _show_creatures and models_pak.is_open():
+					_build_creatures(install, Sacred.Models.new(models_pak), player_cell)
+				if _show_npcs and models_pak.is_open():
+					_build_npcs(install, Sacred.Models.new(models_pak), player_cell)
+				if models_pak.is_open():
+					_build_quest_cast(install, Sacred.Models.new(models_pak), items, tex_pak)
+					_scripted_models = Sacred.Models.new(models_pak)
+					_spawn_sector_views(_registry.ids(), _scripted_models, items, tex_pak)
+			else:
+				_reconcile_restored_session()
+			_boot_phase("cast+views", Time.get_ticks_msec() - _bt_cast)
 
 	if region != Vector3i.ZERO:
 		await _view.load_region(region.x, region.y, region.z)
 	else:
 		_cam.set_zoom_index(1)   # middle of Sacred's three steps
-		_cam.look_at_cell(start_cell)
+		_cam.look_at_cell(_session.player_cell if _restored_on_boot else start_cell)
 	for arg in argv:
 		if arg.begins_with("--zoom="):
 			_cam.set_zoom_index(int(arg.trim_prefix("--zoom=")))
@@ -1162,6 +1323,48 @@ func _ready() -> void:
 		at.x, at.y, at.x / SECT, at.y / SECT, _cam.size,
 		"fixed region" if region != Vector3i.ZERO else "streaming",
 		"\tmarkers on" if markers else ""])
+	if _session != null:
+		# The source clock stays paused until the real camera/world has a
+		# presented floor target. Restored live FX must never acknowledge
+		# their canvas lifetime against a not-yet-published generation.
+		_boot_phase("pre-settle-cumulative", Time.get_ticks_msec() - _boot_baseline_ms)
+		await _loading.step(100, "Ready")
+		if not await _pump_until_settled():
+			return
+		_boot_phase("settled-cumulative", Time.get_ticks_msec() - _boot_baseline_ms)
+		var corpse_mount := _mount_native_corpse_consumers()
+		if corpse_mount != "":
+			push_error(corpse_mount)
+			get_tree().quit(1)
+			return
+		var corpse_sync: Dictionary = _native_corpse_fx_view.sync(_native_corpse_fx.effects()) \
+			if _native_corpse_fx_view != null else {"ok": true}
+		if corpse_sync.has("error"):
+			push_error(str(corpse_sync["error"]))
+			get_tree().quit(1)
+			return
+		if not await _pump_until_settled():
+			return
+		_startup_ready = true
+		# Wall clock to the settled world: the loading/prefetch budget F3 asks about.
+		if _boot_phases:
+			print("settled-ms=%d" % Time.get_ticks_msec())
+		# Started here, not in _ready: loading and sector building happen before
+		# this point, so a window opened earlier measures the load phase and can
+		# close before a driven timeline issues its first step.
+		if _frame_sampler != null:
+			_frame_sampler.start()
+		_ui_paused = false
+		if _restored_on_boot and _load_path.is_empty():
+			_open_persistence("pause")
+		_checkpoint_made = true
+		if _export_sera:
+			_export_pending = true
+	# The engine is ready and the world presented: the game frame replaces
+	# the loading screen (every harness mode falls through here as well).
+	_loading.close()
+	if _session == null:
+		_ui_paused = false
 	if _probe_ticks > 0:
 		await _actor_probe(_probe_ticks, _probe_route)
 	elif _scenario_name != "":
@@ -1205,10 +1408,9 @@ func _load_scenario_manifest(path: String) -> Dictionary:
 	return parsed
 
 
-## P1: the plain --save=/--load= route (no --scenario=). Save captures a
-## session snapshot at the settle boundary and quits; load restores one
-## over the fresh new-game world before the first capture, so a restart
-## continues the saved state. Both refuse loudly rather than pretending.
+## Explicit --save/--load capture routes bypass boot UI, not source contracts.
+## Load was staged before source opening; Save rejects empty snapshots and
+## exits after its optional capture. They are not evidence of player UI paths.
 func _run_save_or_load() -> void:
 	if _session == null or _player_id == ActorRegistry.INVALID_ID or _quest_log == null:
 		push_error("save/load: no authoritative game session")
@@ -1216,6 +1418,10 @@ func _run_save_or_load() -> void:
 		return
 	if _save_path != "":
 		var snap := _session.snapshot()
+		if snap.is_empty():
+			push_error("save: authoritative snapshot was refused")
+			get_tree().quit(1)
+			return
 		var err: String = SaveStore.save(_save_path, snap)
 		if err != "":
 			push_error("save: %s" % err)
@@ -1225,22 +1431,425 @@ func _run_save_or_load() -> void:
 			_save_path, snap["actors"].size(), snap["quest_states"].size(),
 			snap["tick"]])
 		await _maybe_screenshot()
-		return
-	# LOAD: restore over the fresh world, then report the restored hero.
-	var snap := SaveStore.load(_load_path, GameSession.SCHEMA)
-	if snap.is_empty():
-		push_error("load: %s has no usable save" % _load_path)
-		get_tree().quit(1)
-		return
-	var err: String = _session.restore(snap)
-	if err != "":
-		push_error("load: %s" % err)
-		get_tree().quit(1)
+		get_tree().quit()
 		return
 	var p := _registry.get_actor(_player_id)
 	print("load\trestored=%s\tcell=%.6f,%.6f\thp=%d\tquests=%d" % [
 		_load_path, p.cell.x, p.cell.y, p.hp, _quest_log.vars().size()])
 	await _maybe_screenshot()
+func _build_persistence_panel() -> void:
+	if _persistence_panel != null:
+		return
+	_persistence_panel = PersistencePanel.new()
+	_persistence_panel.layer = 200
+	add_child(_persistence_panel)
+	_persistence_panel.save_requested.connect(_on_save_requested)
+	_persistence_panel.load_requested.connect(_on_load_requested)
+	_persistence_panel.continue_requested.connect(_on_continue_requested)
+	_persistence_panel.new_game_requested.connect(_on_new_game_requested)
+	_persistence_panel.install_path = _install_ref
+	_persistence_panel.configure(_install_ref, _tex_pak_ref)
+	_persistence_panel.main_menu_requested.connect(_return_to_main_menu)
+	_persistence_panel.settings_applied.connect(_apply_player_settings)
+	var layer := CanvasLayer.new()
+	layer.layer = 110
+	add_child(layer)
+	_world_notice = Label.new()
+	_world_notice.position = Vector2(20, 20)
+	_world_notice.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(_world_notice)
+
+## Retail's boot menu (view/main_menu.gd); its sub-windows run the existing
+## campaign, load and settings flows on the persistence panel.
+func _open_main_menu() -> void:
+	_main_menu = MainMenu.new(_install_ref, _tex_pak_ref)
+	add_child(_main_menu)
+	for gap: String in _main_menu.missing:
+		push_warning("main menu: unresolved %s" % gap)
+	_main_menu.campaign_requested.connect(func(campaign: String) -> void:
+		_persistence_panel.open_from_menu("campaign", _save_slots(), campaign))
+	_main_menu.load_requested.connect(func() -> void: _persistence_panel.open_from_menu("load", _save_slots()))
+	_main_menu.options_requested.connect(func() -> void: _persistence_panel.open_from_menu("settings", _save_slots()))
+	_main_menu.movie_requested.connect(func(id: int) -> void:
+		var problem := _request_movie(_install_ref, "--movie-native=", str(id), &"main_menu")
+		if problem != "":
+			push_warning("main menu movie %d: %s" % [id, problem]))
+	_main_menu.quit_requested.connect(get_tree().quit)
+	_persistence_panel.menu_returned.connect(_main_menu.show_items)
+
+func _save_slots() -> Array[Dictionary]:
+	var rows: Array[Dictionary] = []
+	for path: String in SaveStore.list_slots():
+		rows.append({"path": path, "label": path.get_file().get_basename(),
+			"modified": FileAccess.get_modified_time(path)})
+	return rows
+
+func _inventory_open() -> bool:
+	return _inventory_panel != null and _inventory_panel.visible
+
+func _sync_ui_input_gate() -> void:
+	if _dialogue_view != null:
+		var enabled: bool = not _ui_paused and not _inventory_open() and not (_hero_panel != null and _hero_panel.visible) \
+			and not (_world_map != null and _world_map.visible)
+		if enabled:
+			_dialogue_view.reconcile_hardware_release()
+		_dialogue_view.set_process_input(enabled)
+	if _inventory_panel != null:
+		_inventory_panel.set_process_unhandled_key_input(
+			not _ui_paused and (_inventory_open() or not _world_input_blocked()))
+
+func _open_persistence(mode: String) -> void:
+	_ui_paused = true
+	if _inventory_panel != null:
+		_inventory_panel.visible = false
+	if _hero_panel != null: _hero_panel.visible = false
+	_persistence_panel.open(mode, _save_slots(), _session != null, _session != null)
+	_sync_ui_input_gate()
+
+func _on_new_game_requested() -> void:
+	if _startup_ready or _session != null:
+		_persistence_panel.show_error("New Game is only available at startup")
+		return
+	if not _persistence_panel.start_selection.is_empty():
+		var selection: Dictionary = _persistence_panel.start_selection
+		var reason := CampaignStart.validate(selection, _install_ref)
+		if not reason.is_empty():
+			_persistence_panel.show_error(reason)
+			return
+		_campaign = selection["campaign"]
+		_start_class = selection["class"]
+		_difficulty = selection["difficulty"]
+		_hero_path = selection["hero_path"]
+		# Choosing builds the engine: GFXLOADING appears at once (80AFCDE).
+		await _open_engine_loading()
+		if not _apply_retail_start(_install_ref):
+			_loading.close()
+			_persistence_panel.show_error("The selected hero's start could not be resolved.")
+			return
+		var candidate := GameSession.new_game(_install_ref, start_cell, _hero_path, _start_template, _difficulty, _campaign)
+		if not candidate.error.is_empty():
+			_loading.close()
+			_persistence_panel.show_error(candidate.error)
+			return
+		_session = candidate
+	_persistence_panel.close()
+	boot_choice_ready.emit()
+
+func _on_continue_requested() -> void:
+	if _session == null or not _startup_ready:
+		_persistence_panel.show_error("There is no ready session to continue")
+		return
+	_persistence_panel.close()
+	_ui_paused = false
+	_release_restored_hardware()
+	_sync_ui_input_gate()
+
+func _on_save_requested(path: String) -> void:
+	if _session == null or not _startup_ready:
+		_persistence_panel.show_error("There is no ready session to save")
+		return
+	var problem := await _write_save(path, _session.snapshot())
+	if problem != "":
+		_persistence_panel.show_error(problem)
+		return
+	_persistence_panel.open("pause", _save_slots(), true, true)
+	_persistence_panel.show_success("Saved: " + path)
+
+## cEngine::save (80C9FC6) shows PAK\SAVEGAME.BMP for every save, autosave
+## included, stepping its stage table; the port's stages are its two phases.
+## Harness hosts without a screen write directly.
+func _write_save(path: String, snapshot: Dictionary) -> String:
+	if snapshot.is_empty():
+		return "The authoritative snapshot was refused"
+	if _loading != null:
+		_loading.open("SAVEGAME.BMP")
+		await _loading.direct(RetailLoading.SAVE_STAGES["Init"], "Init")
+		await _loading.direct(RetailLoading.SAVE_STAGES["Hdd"], "Hdd")
+	var problem := SaveStore.save(path, snapshot)
+	if _loading != null:
+		_loading.close()
+	return problem
+
+## GFXLOADING at "Initializing" 0, presented before the blocking build.
+func _open_engine_loading() -> void:
+	_loading.open(RetailLoading.setting_image(_retail_settings, "GFXLOADING"))
+	await _loading.step(0, "Initializing")
+
+func _mount_dialogue_runtime(session: GameSession, ordinary_birth: bool) -> String:
+	if not _run_quests:
+		return ""
+	var base := "bin/addon" if session.campaign == "underworld" else "bin"
+	var dir := session.install.path_join(base).path_join(session.start_class)
+	var cast := session.quest_log
+	cast.bind_runtime(session)
+	var start := Sacred.Startcode.new(dir)
+	cast.quest_origin = start.start_cell
+	var resources := Sacred.Resources.new(session.install.path_join("scripts/us/global.res"))
+	var runtime := DialogueRuntime.new(dir, cast, resources)
+	if not runtime.bootstrap(start):
+		return "dialogue bootstrap: %s" % runtime.last_error
+	session.dialogue_runtime = runtime
+	if ordinary_birth and session.campaign.is_empty() and session.start_class == "type_npc_seraphim":
+		if session.sim.interior == null:
+			return "ordinary corpse producer census requires the actual static/world mount"
+		var admission: Dictionary = preload("res://world/source_object_population.gd").certify_ordinary(
+			session._source_bootstrap, runtime.vm, runtime.table, runtime.code,
+			session.sim.interior._statics, session._native_items, session.native_source_context)
+		if admission.has("error"):
+			return str(admission["error"])
+	return ""
+
+func _load_session(path: String, validate_only: bool = false) -> String:
+	var snapshot := SaveStore.load(path, GameSession.SCHEMA)
+	if snapshot.is_empty():
+		return "No usable composite-schema save at %s (missing, unreadable or invalid)" % path
+	# Candidate-only bootstrap installs owned definitions for validation. No
+	# opening quest, source tick, movie, sound or presentation is dispatched.
+	var saved_class: Variant = snapshot.get("start_class")
+	var saved_campaign: Variant = snapshot.get("campaign", "")
+	if not CampaignStart.CLASSES.has(saved_class) or saved_campaign not in ["", "underworld"]:
+		return "Save campaign or hero identity is invalid."
+	var template := _start_template if saved_class == _start_class else ""
+	if template.is_empty():
+		for file: String in _list_ptx(_install_ref.path_join("templates")):
+			var hero := Sacred.Hero.new(_install_ref.path_join("templates").path_join(file))
+			if hero.found and hero.class_dir() == saved_class:
+				template = file
+				break
+	if template.is_empty():
+		return "The saved hero's template is unavailable."
+	var candidate := GameSession.restore_candidate(_install_ref, template, saved_campaign,
+		int(snapshot.get("ambient_source", {}).get("difficulty", 0)))
+	if candidate.error != "":
+		return candidate.error
+	if _sim == null or _sim.interior == null:
+		return "Load requires the mounted world/support owner"
+	# Keep mutable triggers/focus isolated as well as registry/script/items.
+	# A late candidate refusal cannot change the currently presented session.
+	candidate.sim.interior = Interior.new(_world, _sim.interior._statics,
+		Sacred.Triggers.new(_install_ref.path_join("world/triggers.pak")),
+		_shadow_items, _shadow_creatures)
+	var walk := Walkable.new(_world)
+	walk.interior = candidate.sim.interior
+	candidate.sim.walk = walk
+	candidate.sim.path_window = PathWindow.new(walk)
+	candidate.sim.focus_actor_id = candidate.player_id
+	var problem := _mount_dialogue_runtime(candidate, false)
+	if problem == "":
+		problem = candidate.restore(snapshot)
+	if problem != "":
+		return problem
+	if validate_only:
+		return ""
+	_session = candidate
+	_registry = candidate.registry
+	_quest_log = candidate.quest_log
+	_quest_cast = candidate.quest_log
+	_sim = candidate.sim
+	_path_window = candidate.sim.path_window
+	_player_id = candidate.player_id
+	if _view != null:
+		var previous := _view._interior
+		var changed := Callable(_view, "_on_trigger_state_changed")
+		if previous != null and previous.state_changed.is_connected(changed):
+			previous.state_changed.disconnect(changed)
+		_view._interior = candidate.sim.interior
+		candidate.sim.interior.state_changed.connect(changed)
+		_view._admission_revision += 1
+		for run: Dictionary in _view._object_data.values():
+			_view._apply_run_admission(run)
+	return ""
+
+func _on_load_requested(path: String) -> void:
+	if not _startup_ready and _view == null:
+		await _open_engine_loading()
+		var validation := _load_session(path, true)
+		if not validation.is_empty():
+			_loading.close()
+			_persistence_panel.show_error(validation)
+			return
+		var reason := _select_saved_campaign(path)
+		if not reason.is_empty():
+			_loading.close()
+			_persistence_panel.show_error(reason)
+			return
+		_load_path = path
+		_persistence_panel.close()
+		boot_choice_ready.emit()
+		return
+	var metadata := SaveStore.load(path, GameSession.SCHEMA)
+	if _startup_ready and (metadata.get("start_class", "") != _start_class or metadata.get("campaign", "") != _campaign):
+		var reason := _load_session(path, true)
+		if not reason.is_empty():
+			_persistence_panel.show_error(reason)
+			return
+		CampaignStart.pending = {"load": path}
+		get_tree().reload_current_scene()
+		return
+	# The save reader (80CCA20) draws PAK\LOADGAME.BMP, progress without text.
+	_loading.open("LOADGAME.BMP")
+	await _loading.direct(0.0, "")
+	var problem := _load_session(path)
+	if problem != "":
+		_loading.close()
+		_persistence_panel.show_error(problem)
+		return
+	if not _startup_ready:
+		_restored_on_boot = true
+		_persistence_panel.close()
+		boot_choice_ready.emit()
+		return
+	_reconcile_restored_session()
+	await _loading.direct(100.0, "")
+	_loading.close()
+	_persistence_panel.open("pause", _save_slots(), true, true)
+	_persistence_panel.show_success("Loaded: %s. Continue resumes without acknowledging source dialogue." % path)
+
+
+func _select_saved_campaign(path: String) -> String:
+	var saved := SaveStore.load(path, GameSession.SCHEMA)
+	if saved.is_empty() or not CampaignStart.CLASSES.has(saved.get("start_class")) \
+			or saved.get("campaign", "") not in ["", "underworld"]:
+		return "The save does not contain a valid campaign and hero."
+	_start_class = saved["start_class"]
+	_campaign = saved.get("campaign", "")
+	_difficulty = int(saved.get("ambient_source", {}).get("difficulty", 0))
+	return ""
+
+
+func _return_to_main_menu() -> void:
+	CampaignStart.pending = {"main_menu": true}
+	get_tree().reload_current_scene()
+
+func _release_restored_hardware() -> void:
+	if _session == null or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		return
+	var actor := _registry.get_actor(_player_id)
+	# direct_movement retains the last physical phase, not a live button intent.
+	if actor != null and actor.local_command_direct and actor.heading != Vector2.ZERO:
+		_session.end_steering()
+	_held_move_active = false
+
+func _reconcile_restored_session() -> void:
+	_scenario_visual_frozen = false
+	_hero_dead_reported = false
+	_last_camera_tick = -1
+	_restore_actor_views()
+	if _script_presentation != null:
+		var presentation_parent := _script_presentation.get_parent()
+		presentation_parent.remove_child(_script_presentation)
+		_script_presentation.queue_free()
+		_script_presentation = ScriptPresentation.new()
+		presentation_parent.add_child(_script_presentation)
+		var ui := UiElements.new(_install_ref, _tex_pak_ref)
+		var admission: Dictionary = _script_presentation.configure_retail(
+			_install_ref, _retail_settings, ui)
+		if not admission["ok"]:
+			push_error("restored script presentation: %s" % admission["error"])
+			get_tree().quit(1)
+			return
+	if _dialogue_view != null:
+		_dialogue_view.bind_runtime(_session.dialogue_runtime)
+		_dialogue_view.restore_presentation()
+	_reconcile_item_views(true)
+	var actor := _registry.get_actor(_player_id)
+	if actor != null:
+		_sync_hud_health(actor)
+		if _cam != null:
+			_cam.look_at_cell(actor.cell)
+			_cam.follow_cell(actor.cell)
+	_sector_now = Vector2i(-1, -1)
+	_fight_music_active = false
+	_fight_cooldown = 0.0
+	_release_restored_hardware()
+	_sync_ui_input_gate()
+	if _startup_ready:
+		var corpse_mount := _mount_native_corpse_consumers()
+		if corpse_mount != "":
+			push_error(corpse_mount)
+			get_tree().quit(1)
+
+func _reconcile_item_views(force: bool = false) -> void:
+	if _session == null:
+		return
+	if not force and _last_item_revision == _session.items.revision:
+		return
+	_last_item_revision = _session.items.revision
+	# Retire all obsolete worn/socket meshes before exact-instance attachment.
+	# Only the hero's own equipment (or body type) changes her rig; any other
+	# item event (sector scripts arming spawned NPCs, ground loot) used to
+	# rebuild it too, a ~0.4 s stall while walking into new sectors.
+	var hero := _registry.get_actor(_player_id)
+	var dress_key := "%d:%d" % [_session.items.equipment_revision(_player_id),
+		hero.native_type if hero != null else 0]
+	if _show_player and _player_view != null and (force or dress_key != _last_hero_dress_key):
+		_last_hero_dress_key = dress_key
+		if is_instance_valid(_player_view.node):
+			_player_view.node.queue_free()
+		var actor := hero
+		_player_view = PlayerView.new(_session.native_models(), _player_model, _tex_pak_ref,
+			_shadow_items.texture_of(actor.native_type))
+		if _player_view.node != null:
+			add_child(_player_view.node)
+			_player_view.configure_actor(actor.native_type, _shadow_items, _shadow_creatures)
+			_player_shadow_heading = _player_view.initial_shadow_heading
+			_player_shadow_last_facing = actor.facing
+			_player_view.set_shown(not _hide_player_mesh)
+			_dress_player(_install_ref, _session.native_models(), _shadow_items)
+			_player_view.update(actor.cell)
+			_face_player(actor)
+			_drive_hero_action(actor)
+			_update_hud_portrait()
+	if force:
+		for view: PlayerView in _loot_views.values():
+			if is_instance_valid(view.node):
+				view.node.queue_free()
+		_loot_views.clear()
+	_sync_loot_views()
+	_refresh_inventory()
+	_sync_hud_health(_registry.get_actor(_player_id))
+
+func _refresh_inventory() -> void:
+	if _inventory_panel != null and _session != null:
+		var hero := _registry.get_actor(_player_id)
+		_inventory_panel.refresh(_session.inventory_rows(), _player_id,
+			hero.native_type if hero != null else 1, _session.native_models(),
+			_session.native_items(), _session.native_weapons())
+
+func _on_inventory_open_changed(_open: bool) -> void:
+	_refresh_inventory()
+	_sync_ui_input_gate()
+
+func _on_equip_requested(instance_id: int) -> void:
+	var problem := _session.equip_item(instance_id)
+	_inventory_panel.show_error(problem)
+	if problem.is_empty():
+		_reconcile_item_views()
+
+func _on_unequip_requested(instance_id: int) -> void:
+	var problem := _session.unequip_item(instance_id)
+	_inventory_panel.show_error(problem)
+	if problem.is_empty():
+		_reconcile_item_views()
+
+func _on_drop_requested(instance_id: int) -> void:
+	var actor := _registry.get_actor(_player_id)
+	if actor == null:
+		_inventory_panel.show_error("The player actor is unavailable")
+		return
+	var problem := _session.drop_item(instance_id, Vector2i(floori(actor.cell.x), floori(actor.cell.y)))
+	_inventory_panel.show_error(problem)
+	if problem.is_empty():
+		_reconcile_item_views()
+
+func _show_world_refusal(result: Dictionary) -> void:
+	if _world_notice != null:
+		_world_notice.text = "" if result.get("ok", false) else str(result.get("error", "Command refused"))
+	# The notice is a UI label that fades; a refusal that only ever appeared
+	# there cost a whole diagnosis (plan 7.3, silent tool failure).
+	if not result.get("ok", false):
+		print("world-refusal\t%s" % str(result.get("error", "Command refused")))
+
 
 
 ## The authoritative-state dictionary SaveState consumes: the session's own
@@ -1248,11 +1857,9 @@ func _run_save_or_load() -> void:
 ## (modes that predate the session -- probe, record/replay, fixed region).
 func _session_dict() -> Dictionary:
 	if _session != null:
-		return {"registry": _session.registry, "quest_log": _session.quest_log,
-			"player_id": _session.player_id, "tick": _session.tick,
-			"tick_hz": _tick_hz}
+		return _session._as_session_dict()
 	return {"registry": _registry, "quest_log": _quest_log,
-		"player_id": _player_id, "tick": _sim.tick, "tick_hz": _tick_hz}
+		"player_id": _player_id, "tick": _sim.tick, "tick_hz": _tick_hz, "sim": _sim}
 
 
 func _run_scenario() -> void:
@@ -1262,8 +1869,8 @@ func _run_scenario() -> void:
 		get_tree().quit(1)
 		return
 	if not _hero_path.is_empty() or not _save_path.is_empty() or not _load_path.is_empty() \
-			or _has_spawn_override or _opening_walk != Vector2i.ZERO:
-		push_error("scenario: undeclared hero/save/spawn/opening input changes route identity")
+			or _has_spawn_override or _opening_walk != Vector2i.ZERO or _hide_player_mesh:
+		push_error("scenario: undeclared hero/save/spawn/opening/hidden-hero input changes route identity")
 		get_tree().quit(1)
 		return
 	var hero := Sacred.Hero.new(_session.install.path_join("templates").path_join(_start_template))
@@ -1299,6 +1906,7 @@ func _run_scenario() -> void:
 			var model := _scripted_views[id].node as ModelView
 			if model != null:
 				model.freeze_anim(_scenario_freeze_at)
+		_scenario_visual_frozen = true
 	var script := ""
 	for step: Dictionary in _scenario_steps:
 		script += "%d %s %s; " % [int(step["ms"]), step["verb"],
@@ -1359,14 +1967,14 @@ func _initialize_dialogue_runtime(install: String) -> void:
 	var base := "bin/addon" if _campaign != "" else "bin"
 	var dir := install.path_join(base).path_join(_start_class)
 	var cast := _session.quest_log
-	cast.bind_runtime(_session)
-	cast.quest_origin = _retail_start
-	var resources := Sacred.Resources.new(install.path_join("scripts/us/global.res"))
-	var runtime := DialogueRuntime.new(dir, cast, resources)
-	if not runtime.bootstrap(Sacred.Startcode.new(dir)):
-		printerr("dialogue bootstrap: ", runtime.last_error)
-		return
-	_session.dialogue_runtime = runtime
+	var runtime = _session.dialogue_runtime
+	if runtime == null:
+		var mounted := _mount_dialogue_runtime(_session, not _restored_on_boot)
+		if mounted != "":
+			push_error(mounted)
+			get_tree().quit(1)
+			return
+		runtime = _session.dialogue_runtime
 	_quest_cast = cast
 	_quest_log = cast
 	var layer := CanvasLayer.new()
@@ -1377,40 +1985,209 @@ func _initialize_dialogue_runtime(install: String) -> void:
 	_dialogue_view.process_mode = Node.PROCESS_MODE_ALWAYS
 	layer.add_child(_dialogue_view)
 	_dialogue_view.bind_runtime(runtime)
+	_dialogue_view.resized.connect(_layout_scaled_presentations)
+	var ui := _hud.ui_elements(install, _tex_pak_ref) if _hud != null \
+		else UiElements.new(install, _tex_pak_ref)
+	var admission: Dictionary = _dialogue_view.configure_retail(install, _tex_pak_ref, ui)
+	if not admission["ok"]:
+		push_error("dialogue retail presentation: %s" % admission["error"])
+		get_tree().quit(1)
+		return
 	_dialogue_view.result_ready.connect(_on_dialogue_result)
-	_dialogue_view.closed.connect(_on_dialogue_closed)
+	var presentation_layer := CanvasLayer.new()
+	presentation_layer.layer = 100
+	presentation_layer.process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(presentation_layer)
+	_script_presentation = ScriptPresentation.new()
+	presentation_layer.add_child(_script_presentation)
+	var presentation_admission: Dictionary = _script_presentation.configure_retail(install, _retail_settings, ui)
+	if not presentation_admission["ok"]:
+		push_error("script retail presentation: %s" % presentation_admission["error"])
+		get_tree().quit(1)
+		return
+	_layout_scaled_presentations()
 
 
 func _on_dialogue_result(result: Dictionary) -> void:
 	if not result.get("ok", false):
-		printerr("dialogue: ", result.get("error", "unknown execution error"))
+		push_error("dialogue refused: %s" % result.get("error", "unknown execution error"))
+		get_tree().quit(1)
+		return
+	if _ui_paused or _inventory_open():
+		return
 	_drain_script_effects()
 	_sync_deleted_script_actors()
+	_drain_dialogue_requests.call_deferred()
+	_sync_ui_input_gate()
 
 
-func _on_dialogue_closed() -> void:
-	if _dialogue_modal:
-		get_tree().paused = _dialogue_tree_was_paused
-		_dialogue_modal = false
+func _world_input_blocked() -> bool:
+	return _ui_paused or (_inventory_panel != null and _inventory_panel.visible) \
+		or (_hero_panel != null and _hero_panel.visible) \
+		or (_world_map != null and _world_map.visible) \
+		or (_persistence_panel != null and _persistence_panel.visible) \
+		or (_dialogue_view != null and _dialogue_view.blocks_world_input()) \
+		or (_session != null and not _session.game_active) \
+		or (_movie_player != null and _movie_player._active)
 
 
-func _open_actor_dialogue(handle: String) -> void:
-	if _dialogue_view == null or _session == null or _session.dialogue_runtime == null:
+func _on_primary_interaction(pointer: Vector2) -> bool:
+	if _world_input_blocked() or _session == null or _view == null or _registry == null:
+		return false
+	if Input.is_key_pressed(KEY_CTRL):
+		var aim := Vector2(_cam.viewport_to_cell(pointer)) + Vector2(0.5, 0.5)
+		var result := _session.request_stationary_attack(maxi(0, _hovered_enemy()), aim)
+		_show_world_refusal(result)
+		return true
+	var selected := ActorRegistry.INVALID_ID
+	var best := INF
+	for box: Dictionary in _view.actor_pick_boxes():
+		var id := ActorRegistry.INVALID_ID
+		for actor_id: int in _scripted_views:
+			var model: PlayerView = _scripted_views[actor_id]
+			if model != null and is_instance_valid(model.node) \
+					and model.node.get_instance_id() == int(box["model_id"]):
+				id = actor_id
+				break
+		if id == ActorRegistry.INVALID_ID or id == _player_id:
+			continue
+		var actor := _registry.get_actor(id)
+		var handle := _session.quest_log.handle_for_actor(id)
+		var entry := _session.quest_log.entry(handle)
+		if actor == null or actor.hp <= 0 or (actor.flags & ActorState.FLAG_ALIVE) == 0 \
+				or (not _session.is_hostile(id) and (entry.is_empty() or int(entry.get("dialogue", 0)) <= 0)):
+			continue
+		var rect: Rect2i = box["rect"]
+		if pointer.x < rect.position.x or pointer.x > rect.end.x \
+				or pointer.y < rect.position.y or pointer.y > rect.end.y:
+			continue
+		var center := Vector2(rect.position + rect.size / 2)
+		var distance := pointer.distance_squared_to(center)
+		if distance < best:
+			best = distance
+			selected = id
+	if selected != ActorRegistry.INVALID_ID:
+		var requested: Dictionary = _session.request_attack(selected) if _session.is_hostile(selected) \
+			else _session.request_talk(selected)
+		print("primary-interaction\t%s\tactor=%d\tok=%s" % [
+			"attack" if _session.is_hostile(selected) else "talk", selected,
+			str(requested.get("ok", false))])
+		_show_world_refusal(requested)
+		if _session.is_hostile(selected) and requested.get("ok", false):
+			_tracked_enemy = selected
+		return true
+	var ground_id := _ground_instance_at(pointer)
+	if ground_id > 0:
+		var problem := _session.request_pickup(ground_id)
+		print("primary-interaction\tpickup\tinstance=%d\tok=%s" % [ground_id, str(problem.is_empty())])
+		_show_world_refusal({"ok": problem.is_empty(), "error": problem})
+		return true
+	var container := _container_at(pointer)
+	if not container.is_empty():
+		var opening := _session.request_open_container(container)
+		print("primary-interaction\tcontainer\ttrigger=%s\tok=%s" % [container["trigger"], str(opening.is_empty())])
+		_show_world_refusal({"ok": opening.is_empty(), "error": opening})
+		return true
+	var cell := _cam.viewport_to_cell(pointer)
+	for instance: ItemInstances.Instance in _session.items.all_instances():
+		if instance.location == ItemInstances.Location.GROUND and instance.cell == cell:
+			var problem := _session.request_pickup(instance.instance_id)
+			_show_world_refusal({"ok": problem.is_empty(), "error": problem})
+			return true
+	return false
+
+
+## The authored container whose rendered mesh bounds contain the pointer.
+func _container_at(pointer: Vector2) -> Dictionary:
+	var selected := {}
+	var best := INF
+	for trigger: String in _container_views.keys():
+		var entry: Dictionary = _container_views[trigger]
+		var view: PlayerView = entry["view"]
+		if view == null or not is_instance_valid(view.node) or not is_instance_valid(view._mesh):
+			_container_views.erase(trigger)
+			continue
+		if view._mesh.mesh == null or not view._mesh.is_visible_in_tree():
+			continue
+		var rect := _screen_bounds(view._mesh)
+		if not rect.has_point(pointer):
+			continue
+		var distance := pointer.distance_squared_to(rect.get_center())
+		if distance < best:
+			best = distance
+			selected = entry["record"]
+	return selected
+
+
+func _screen_bounds(mesh: MeshInstance3D) -> Rect2:
+	var bounds := mesh.mesh.get_aabb()
+	var rect := Rect2()
+	for corner in 8:
+		var local := bounds.position + bounds.size * Vector3(
+			1.0 if (corner & 1) != 0 else 0.0,
+			1.0 if (corner & 2) != 0 else 0.0,
+			1.0 if (corner & 4) != 0 else 0.0)
+		var screen := _cam.unproject_position(mesh.global_transform * local)
+		rect = Rect2(screen, Vector2.ZERO) if corner == 0 else rect.expand(screen)
+	return rect
+
+
+## Ordinary ground picking follows the exact instance's rendered mesh bounds.
+## No fitted screen coordinates, source definition aliases or pickup radius.
+func _ground_instance_at(pointer: Vector2) -> int:
+	var selected := 0
+	var best := INF
+	for id: int in _loot_views:
+		var instance := _session.items.instance(id)
+		var view: PlayerView = _loot_views[id]
+		if instance == null or instance.location != ItemInstances.Location.GROUND \
+				or view == null or not is_instance_valid(view._mesh) or view._mesh.mesh == null:
+			continue
+		var mesh: MeshInstance3D = view._mesh
+		var bounds := mesh.mesh.get_aabb()
+		var rect := Rect2()
+		for corner in 8:
+			var local := bounds.position + bounds.size * Vector3(
+				1.0 if (corner & 1) != 0 else 0.0,
+				1.0 if (corner & 2) != 0 else 0.0,
+				1.0 if (corner & 4) != 0 else 0.0)
+			var screen := _cam.unproject_position(mesh.global_transform * local)
+			rect = Rect2(screen, Vector2.ZERO) if corner == 0 else rect.expand(screen)
+		if not rect.has_point(pointer):
+			continue
+		var distance := pointer.distance_squared_to(rect.get_center())
+		if distance < best:
+			best = distance
+			selected = id
+	return selected
+
+func _drain_dialogue_requests() -> void:
+	if _ui_paused or _inventory_open() or _session == null or _dialogue_view == null \
+			or _dialogue_view.blocks_world_input() \
+			or (_movie_player != null and _movie_player._active):
 		return
-	_dialogue_tree_was_paused = get_tree().paused
-	_dialogue_modal = true
-	get_tree().paused = true
-	_dialogue_view.show_dialogue(handle)
+	var request: Dictionary = _session.take_dialogue_request()
+	if request.is_empty():
+		return
+	if not str(request["handle"]).is_empty():
+		_dialogue_view.show_dialogue(str(request["handle"]))
+	else:
+		_dialogue_view.show_definition(str(request["definition"]), int(request["owner_id"]))
+	print("dialogue-open\tdefinition=%s\towner=%d\thandle=%s" % [
+		request["definition"], request["owner_id"], request["handle"]])
 
 
 func _sync_deleted_script_actors() -> void:
 	for id: int in _scripted_views.keys():
-		if _registry.get_actor(id) != null:
+		if _registry.get_actor(id) != null and _session.ambient_actor_active(id):
 			continue
 		var view: PlayerView = _scripted_views[id]
 		_scripted_views.erase(id)
-		_creature_views.erase(view)
-		if view.node != null:
+		var index := _creature_views.find(view)
+		if index >= 0:
+			_creature_views.remove_at(index)
+			_creature_cells.remove_at(index)
+		if is_instance_valid(view.node):
 			view.node.queue_free()
 
 
@@ -1422,33 +2199,85 @@ func _drain_script_effects() -> void:
 	for effect: Dictionary in effects:
 		match effect.get("kind", ""):
 			"PlaySound":
-				_play_script_sound(str(effect["name"]))
+				var problem := _play_script_sound(str(effect["name"]))
+				if not problem.is_empty():
+					push_error("script sound refused: %s" % problem)
+					get_tree().quit(1)
+					return
+			"InfoPlayer":
+				if int(effect["mode"]) == 100:
+					var problem := _request_movie(_install_ref, "--movie-native=",
+						str(effect["movie_mode"]), &"script")
+					if problem != "":
+						push_error("script movie refused: %s" % problem)
+						get_tree().quit(1)
+						return
+				else:
+					var problem: String = _script_presentation.handle_effect(effect)
+					if problem != "":
+						push_error("script presentation refused: %s" % problem)
+						get_tree().quit(1)
+						return
+			"ActorTaskMode":
+				var problem: String = _script_presentation.handle_effect(effect)
+				if problem != "":
+					push_error("script actor presentation refused: %s" % problem)
+					get_tree().quit(1)
+					return
 			_:
-				printerr("script effect: unsupported presentation ", effect)
+				push_error("script effect: unsupported presentation %s" % effect)
+				get_tree().quit(1)
+				return
 
 
-func _play_script_sound(name: String) -> void:
-	var id := -1
+func _play_script_sound(name: String) -> String:
+	var id := 0
 	var names := Sacred.SoundNames.table(_install_ref)
-	var wanted := name.trim_prefix(Sacred.SoundNames.PREFIX)
+	var wanted := name.to_upper().trim_prefix(Sacred.SoundNames.PREFIX)
 	for candidate in names:
 		if str(names[candidate]).nocasecmp_to(wanted) == 0:
 			id = int(candidate)
 			break
-	var relative := Sacred.SoundNames.ogg_relpath(id, _install_ref)
-	if relative.is_empty():
-		printerr("script sound: unresolved ", name)
-		return
-	var stream := AudioStreamOggVorbis.load_from_file(_install_ref.path_join(relative))
+	if id == 0:
+		return "" # Native getSndType miss creates no sound request.
+	if _script_sound_pak == null:
+		_script_sound_pak = Sacred.Pak.new(_install_ref.path_join("pak/sound.pak"))
+	if id >= _script_sound_pak.kinds.size():
+		return "sound ID %d is outside the owned archive" % id
+	var bytes := _script_sound_pak.blob(id)
+	var stream: AudioStream
+	match int(_script_sound_pak.kinds[id]):
+		0x20:
+			if bytes.size() < 12 or bytes.slice(0, 4).get_string_from_ascii() != "RIFF" \
+					or bytes.slice(8, 12).get_string_from_ascii() != "WAVE":
+				return "sound ID %d has no declared RIFF/WAVE payload" % id
+			stream = AudioStreamWAV.load_from_buffer(bytes)
+		0x21:
+			if bytes.size() < 4 or bytes.slice(0, 4).get_string_from_ascii() != "OggS":
+				return "sound ID %d has no declared Ogg payload" % id
+			stream = AudioStreamOggVorbis.load_from_buffer(bytes)
+		_:
+			return "sound ID %d has unsupported codec flag" % id
 	if stream == null:
-		printerr("script sound: cannot decode ", relative)
-		return
+		return "sound ID %d cannot decode from its owned archive slot" % id
+	# Native084E746E replaces the previous non-_SFX speech channel; effects
+	# remain independent. Neither kind is resolved through mp3/ music paths.
+	var speech := not wanted.contains("_SFX")
+	if speech and is_instance_valid(_script_speech):
+		_script_speech.stop()
+		_script_speech.queue_free()
 	var player := AudioStreamPlayer.new()
 	player.process_mode = Node.PROCESS_MODE_ALWAYS
 	player.stream = stream
+	player.bus = PlayerSettings.VOICE_BUS if speech else PlayerSettings.SFX_BUS
 	add_child(player)
 	player.finished.connect(player.queue_free)
+	if speech:
+		_script_speech = player
 	player.play()
+	print("script-sound\tid=%d\tcodec=%s\tduration=%.3f\tplaying=%s" % [
+		id, stream.get_class(), stream.get_length(), player.playing])
+	return ""
 
 
 ## The controller returns to this exact owner after audio stops and conversion
@@ -1508,35 +2337,84 @@ func _read_json(path: String) -> Dictionary:
 ## RetailCursor.clear() for the measurement.
 func _exit_tree() -> void:
 	RetailCursor.clear()
+	if _native_corpse_fx_view != null:
+		_native_corpse_fx_view.dispose()
+	if is_instance_valid(_native_corpse_audio):
+		_native_corpse_audio.dispose()
 
 
 func _process(delta: float) -> void:
+	# Modifier/button lifetimes are sampled before advancing the one sim clock.
+	if _startup_ready and _session != null:
+		if Input.is_key_pressed(KEY_CTRL) and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not _world_input_blocked():
+			if _cam._drag_active:
+				_cam._release_pointer(true)
+			var pointer := get_viewport().get_mouse_position()
+			_session.request_stationary_attack(maxi(0,_hovered_enemy()),
+				Vector2(_cam.viewport_to_cell(pointer))+Vector2(0.5,0.5))
+		else:
+			_session.release_stationary_attack()
+		_update_world_names()
+	if _trace_hero and _session != null and _player_id != ActorRegistry.INVALID_ID:
+		var traced: ActorState = _registry.get_actor(_player_id) if _registry != null else null
+		if traced != null:
+			var knot: Vector2i = Movement.native_cell(traced.native_movement.world_position)
+			if knot != _traced_cell:
+				_traced_cell = knot
+				print("hero-cell\t%d,%d" % [knot.x, knot.y])
+	# --sample-frames: E3/H1 percentiles. Driven from here because R10.2 makes
+	# this the single per-frame entry point; the sampler has no callback of its own.
+	if _frame_sampler != null:
+		_frame_sampler._push(delta)
+	_sync_ui_input_gate()
+	if _startup_ready:
+		_release_restored_hardware()
 	if _export_pending:
 		_export_frame += 1
 		if _export_frame >= 3:
 			_export_pending = false
 			_export_hero_obj(_export_sera_path)
 			return
+	if _walk_to != PathWindow.NO_GOAL and _session != null and _player_id != ActorRegistry.INVALID_ID:
+		_walk_to_frame += 1
+		var walker: ActorState = _registry.get_actor(_player_id)
+		if walker != null:
+			var at := Movement.native_cell(walker.native_movement.world_position)
+			if at == _walk_to:
+				print("walk-to\treached=%d,%d\tframes=%d" % [at.x, at.y, _walk_to_frame])
+				_walk_to = PathWindow.NO_GOAL
+			elif _walk_to_frame % 30 == 0:
+				_session.move_command(_walk_to)
+				print("walk-to\tissue=%d,%d\tat=%d,%d" % [_walk_to.x, _walk_to.y, at.x, at.y])
 	if _view != null:
 		_view.stream(delta)
-	if not _probe_active and not _replay_active:
+	_update_working_hud(delta)
+	_update_quest_markers(delta)
+	if not _ui_paused and not _inventory_open() and not _probe_active and not _replay_active \
+			and (_session == null or _session.game_active):
 		_advance_sim(delta, _focus_cell())
 	# Arrival pickups consume after the tick that moved the hero, so the
 	# same frame's view sees the item already in inventory.
-	if _session != null:
+	if _session != null and not _ui_paused and not _inventory_open():
 		var had_pending := _session.pending_pickup_id != GameSession.NO_PICKUP
 		_session.after_tick()
+		_update_player_preferences(delta)
+		var corpse_problem := _advance_native_corpse_consumers(_sim.last_elapsed)
+		if corpse_problem != "":
+			push_error(corpse_problem)
+			get_tree().quit(1)
+			return
 		if had_pending:
 			_loot_dirty = true
-	# B1: both brains step after the sim advance so approach, movement and
-	# cooldown advance in lockstep with the hero's own tick.
-	if _sim != null and _registry != null:
-		if _hostile_brain != null:
-			_hostile_brain.step(_sim, _registry, delta)
-		if _hero_brain != null:
-			_hero_brain.step(_sim, _registry, delta)
+		_drain_script_effects()
+		_drain_dialogue_requests()
+	if _script_presentation != null:
+		var simulation_delta := delta if not _ui_paused and not _inventory_open() \
+			and (_session == null or _session.game_active) else 0.0
+		_script_presentation.advance(delta, simulation_delta, not _ui_paused and not _inventory_open() \
+			and (_dialogue_view == null or not _dialogue_view.visible))
 	# C3: after combat resolves, check whether the hero died.
-	if _session != null:
+	if _session != null and not _ui_paused and not _inventory_open():
 		_session.check_hero_death()
 		if _session.hero_dead and not _hero_dead_reported:
 			_hero_dead_reported = true
@@ -1544,15 +2422,15 @@ func _process(delta: float) -> void:
 			print("hero-death\tcell=%s\thp=%d\tlevel=%d"
 				% [hp.cell if hp != null else Vector2.ZERO,
 					hp.hp if hp != null else 0, _session.hero_level])
+		elif not _session.hero_dead:
+			_hero_dead_reported = false
 	# A0-followup: the fight-music state machine.
-	if _session != null and _registry != null:
+	if _session != null and _registry != null and not _ui_paused and not _inventory_open():
 		_update_fight_music(delta)
-	# C2: rebuild loot views after a kill drop or a pickup consumption.
-	if _loot_dirty:
+	if _session != null and _last_item_revision != _session.items.revision:
+		_reconcile_item_views()
+	elif _loot_dirty:
 		_sync_loot_views()
-	# U0: keep the inventory panel current after any loot change.
-	if _inventory_panel != null and _inventory_panel.visible and _session != null:
-		_inventory_panel.refresh(_session.items.all_instances(), _shadow_items)
 	# Plan 04-03 Task 2: --noplayer means no player at all, not just an
 	# invisible one -- the camera must keep behaving exactly as it does today
 	# (Task 2's own reference-capture regression: --sector=50,50 with the
@@ -1569,22 +2447,48 @@ func _process(delta: float) -> void:
 				_player_view.update(p.cell)
 				_face_player(p)
 				_drive_hero_action(p)
-			if _cam != null:
+			if _cam != null and p.ticks_simulated != _last_camera_tick:
+				_last_camera_tick = p.ticks_simulated
 				_cam.follow_cell(p.cell)
 			# Retail's sector-change path keys off the PLAYER's sector, not the
 			# camera's -- panning the view does not change the music.
-			_update_sector_env(p.cell)
+			if not _ui_paused and not _inventory_open():
+				_update_sector_env(p.cell)
+	# Sector exit, cache invalidation and actor retirement all precede this
+	# draw boundary, including successful entries with no executable hooks.
+	_sync_deleted_script_actors()
+	if _session != null and _scripted_models != null:
+		_spawn_sector_views(_registry.ids(), _scripted_models, _shadow_items, _tex_pak_ref)
 	# Scripted-cast actors are simulation state. Their rigs follow the same
 	# actor records the hero does, so an NPC_Goto walks rather than teleporting.
+	# Pose sampling is a pure function of the sim-owned control state, so an
+	# actor outside the view (plus a margin for tall rigs) is sampled again on
+	# the frame it comes back. Off-screen captures are already disabled.
+	var on_screen := _cam.visible_cells(ACTOR_VIEW_MARGIN) if _cam != null else Rect2()
 	for id: int in _scripted_views:
 		var view: PlayerView = _scripted_views[id]
 		var actor: ActorState = _registry.get_actor(id)
 		if view == null or actor == null:
 			continue
 		view.update(actor.cell)
+		if _cam != null and not on_screen.has_point(actor.cell) \
+				and not actor.native_type in NATIVE_CORPSE_BODY_TYPES:
+			continue
+		# Scripted actors are born with their authored/drawn facing, and the sim
+		# turns them as they move. `elapsed` stays 0 while walking, so gating on
+		# it drew every NPC at the item default heading (moonwalking, all alike).
+		var heading := actor.facing
+		if actor.native_motion != null and not _scenario_visual_frozen:
+			if not view.apply_native_motion(_session.native_models(), actor.native_motion):
+				push_error("NPC refused its authored native control state")
 		if _sim.interior != null:
-			_update_native_actor(view, actor.cell, view.initial_shadow_heading,
-				_sim.interior.support_ref_at(Vector2i(actor.cell), 0))
+			_update_native_actor(view, actor.cell, heading,
+				actor.support_ref, actor.support_layer)
+	if _startup_ready and _native_corpse_fx != null and _native_corpse_bound_session == _session:
+		var corpse_sync: Dictionary = _native_corpse_fx_view.sync(_native_corpse_fx.effects())
+		if corpse_sync.has("error"):
+			push_error(str(corpse_sync["error"]))
+			get_tree().quit(1)
 
 
 ## The composition boundary between simulation state and HUD pixels. ActorState
@@ -1596,9 +2500,13 @@ func _sync_hud_health(actor: ActorState) -> void:
 		return
 	var fraction := 1.0 if actor.hp_max <= 0 else float(actor.hp) / float(actor.hp_max)
 	_hud.set_health(fraction)
-	if _encounter != null and not _encounter.hero_arts.is_empty():
-		var a: Dictionary = _encounter.hero_arts[0]
-		_hud.set_art_fraction(Regen.fraction(a["remaining"], a["total"]))
+
+
+## Native HUD portrait selector follows the current hero type, including
+## class transformations; cUI_Mercenary uses catalog art, not a 3D viewport.
+func _update_hud_portrait() -> void:
+	if _hud != null:
+		_hud.set_portrait_type(_player_type, _install_ref)
 
 
 ## The ONLY Sim per-frame advance call site outside godot-port/world/ -- a
@@ -1616,62 +2524,98 @@ func _sync_hud_health(actor: ActorState) -> void:
 func _advance_sim(dt: float, focus: Vector2) -> int:
 	if _sim == null:
 		return 0
+	if _session != null:
+		var problem := _session.refresh_hero_movement()
+		if problem != "":
+			push_error(problem)
+			get_tree().quit(1)
+			return 0
+		if _cam != null:
+			problem = _session.set_hero_rate_mode(1 if Input.is_key_pressed(KEY_SHIFT) else 2)
+			if problem != "":
+				push_error(problem)
+				get_tree().quit(1)
+				return 0
 	var pre_tick := _sim.tick
-	var pre_dropped := _sim.dropped
-	var intent := Vector2.ZERO
 	var recording := _recorder != null and _recorder.is_open()
+	var intent := Vector2.ZERO
 	var route_cell := PathWindow.NO_GOAL
-	if recording and _player_id != ActorRegistry.INVALID_ID:
+	var player := _registry.get_actor(_player_id)
+	if recording and player != null:
 		intent = Vector2.ZERO if _supported_route else _scripted_intent(pre_tick)
-		var p := _registry.get_actor(_player_id)
-		if p != null:
-			p.heading = intent
-			if _supported_route:
-				route_cell = _supported_route_cell(pre_tick + 1)
-				p.cell = Vector2(route_cell) + Vector2(0.5, 0.5)
-	# Plan 04-02: the one scripted goal request, threaded into the LIVE sim
-	# exactly like a real caller would. The request names the TICK it is for and
-	# Sim fires it when its own counter reaches that number.
-	#
-	# It used to be gated on `pre_tick + 1 == GOAL_REQUEST_TICK` -- "is the tick
-	# about to run the goal tick?" -- with a comment claiming a catch-up burst
-	# would merely delay it by one tick. That comment was wrong, and the gate
-	# was a latent divergence (04-REVIEW CR-01): advance() runs up to
-	# MAX_CATCHUP_TICKS ticks per call, so if GOAL_REQUEST_TICK landed second or
-	# later in a burst the test failed, the goal was applied ZERO times (`tick`
-	# only moves forward, so the edge could never fire again), and yet the
-	# recorder's write loop below -- which range-tests every tick actually run --
-	# still wrote the goal line. Replay then applied a goal the live run never
-	# did. Setting the tick number instead makes the two agree by construction:
-	# both now key off the same counter rather than off frame timing.
+		player.heading = intent
+		player.local_command_direct = intent != Vector2.ZERO
+		if _supported_route:
+			route_cell = _supported_route_cell(pre_tick + 1)
+			player.native_movement.rebind_position(Vector2(route_cell) + Vector2(0.5, 0.5))
+			player.cell = Movement.world_to_cell(player.native_movement.world_position)
 	if recording and _goal_cell != PathWindow.NO_GOAL and _sim.pending_goal_tick < 0 \
 			and pre_tick < GOAL_REQUEST_TICK:
 		_sim.pending_goal_actor_id = _player_id
 		_sim.pending_goal = _goal_cell
 		_sim.pending_goal_tick = GOAL_REQUEST_TICK
+	var goal := _goal_cell if recording and pre_tick + 1 == GOAL_REQUEST_TICK else PathWindow.NO_GOAL
+	var local_target := player.native_movement.local_target if player != null else Vector2(INF, INF)
+	var mode := player.native_movement.mode if player != null else 2
+	var clock := _cam.input_clock_snapshot() if _cam != null else {}
 	var ran := _sim.advance(dt, _registry, focus)
-	if recording:
-		# The route cell the live run ACTUALLY applied for this whole advance --
-		# chosen once from pre_tick + 1 above and held for every tick the burst
-		# runs, because the actor cell is set before advance(), not per tick.
-		# Recording _supported_route_cell(t) per tick instead would describe an
-		# idealised schedule the live run never followed, and replay would then
-		# diverge whenever a leg boundary landed mid-burst: measured, at tick 33
-		# the recorder said INTERIOR while the live run was still on the DOOR.
-		# The two-value schedule this route used before never straddled a burst,
-		# which is the only reason the divergence had not surfaced.
-		var applied_route_cell := _supported_route_cell(pre_tick + 1) if _supported_route else PathWindow.NO_GOAL
-		for t in range(pre_tick + 1, pre_tick + ran + 1):
-			var goal := _goal_cell if t == GOAL_REQUEST_TICK else PathWindow.NO_GOAL
-			_recorder.write_input(t, intent, goal, applied_route_cell)
-		if _sim.dropped > pre_dropped:
-			_recorder.write_gap(_sim.tick, _sim.dropped - pre_dropped)
+	if recording and ran > 0:
+		var reason := _recorder.write_input(_sim.tick, intent, dt, goal,
+			route_cell, intent != Vector2.ZERO, mode, local_target, clock)
+		if reason != OK:
+			push_error("native elapsed input could not be recorded")
+			get_tree().quit(1)
 	return ran
 
 
+## Help and modifier releases must survive a focused inventory/list consuming
+## unhandled keys. Observe these before GUI dispatch; world commands remain
+## on the ordinary unhandled-input path.
+func _input(event: InputEvent) -> void:
+	# 80C76E8: middle mouse up hides UI_WND_OVERVIEWMAP (message 18), as TAB up does.
+	var b := event as InputEventMouseButton
+	if b != null and b.button_index == MOUSE_BUTTON_MIDDLE and not b.pressed:
+		if _area_map != null: _area_map.visible = false
+		return
+	var k := event as InputEventKey
+	if k == null or k.echo: return
+	if k.keycode == KEY_TAB and not k.pressed:
+		if _area_map != null: _area_map.visible = false
+		get_viewport().set_input_as_handled()
+	elif k.keycode == KEY_H and k.pressed and _hud != null and _startup_ready:
+		_hud.toggle_help(_inventory_panel != null and _inventory_panel.visible)
+		get_viewport().set_input_as_handled()
+
 func _unhandled_key_input(event: InputEvent) -> void:
 	var k := event as InputEventKey
-	if k == null or not k.pressed or k.echo:
+	if k == null or not k.pressed or k.echo: return
+	if k.keycode == KEY_ESCAPE and _session != null and _startup_ready:
+		_open_persistence("pause")
+		get_viewport().set_input_as_handled()
+		return
+	# Retail's help screen (global.res 7001..7019) names the whole keyboard:
+	# [I] inventory, [ESC] options, [A] collect all, [M] world map, [L] log book,
+	# [TAB] local overview map, [SHIFT] walk, [-]/[+] and the wheel zoom.
+	# Combat arts fire with the right mouse button only; there is no art,
+	# potion or character hotkey.
+	if k.keycode in [KEY_L, KEY_M] and not _world_input_blocked():
+		_on_hud_action({KEY_L: "journal", KEY_M: "map"}[k.keycode])
+		get_viewport().set_input_as_handled()
+		return
+	if _world_input_blocked():
+		return
+	if k.keycode == KEY_TAB and _area_map != null:
+		_show_area_map()
+		get_viewport().set_input_as_handled()
+		return
+	if k.keycode in [KEY_MINUS, KEY_KP_SUBTRACT, KEY_EQUAL, KEY_PLUS, KEY_KP_ADD] and _cam != null:
+		_cam.set_zoom_index(_cam.zoom_index + (1 if k.keycode in [KEY_MINUS, KEY_KP_SUBTRACT] else -1))
+		get_viewport().set_input_as_handled()
+		return
+	if k.keycode == KEY_A and _session != null:
+		var result: Dictionary = _session.request_collect_nearest()
+		_show_world_refusal(result)
+		get_viewport().set_input_as_handled()
 		return
 	if k.keycode == KEY_F11:
 		var mode := DisplayServer.window_get_mode()
@@ -1681,23 +2625,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 
 func _on_move_click(goal: Vector2i) -> void:
-	if _player_id == ActorRegistry.INVALID_ID or _sim == null or _sim.path_window == null:
+	if _world_input_blocked() or _player_id == ActorRegistry.INVALID_ID or _sim == null or _sim.path_window == null:
 		return
 	if goal.x < 0 or goal.y < 0 or goal.x >= int(_cam.cell_limit.x) or goal.y >= int(_cam.cell_limit.y):
 		return
-	if _door_transition(goal):
-		return
-	# U0: a click on a living hostile retargets the hero's brain and walks
-	# into attack range -- the delegate from _begin_encounter closes over
-	# the old foe, so retarget drops it (the plain kernel path takes over).
-	if _hero_brain != null and _registry != null:
-		for aid in _registry.ids():
-			var other: ActorState = _registry.get_actor(int(aid))
-			if other == null or other.id == _player_id 					or (other.flags & ActorState.FLAG_ALIVE) == 0:
-				continue
-			if Vector2i(int(other.cell.x), int(other.cell.y)) == goal 					or other.cell.distance_to(Vector2(goal) + Vector2(0.5, 0.5)) <= 1.0:
-				_hero_brain.retarget(other.id)
-				break
 	# S0: commands enter through the session. When no session exists (probe/
 	# record-replay/fixed-region modes), the direct sim write remains -- those
 	# modes are self-contained harnesses, not the production path.
@@ -1713,147 +2644,17 @@ func _on_move_click(goal: Vector2i) -> void:
 		_scenario_click_goal_count += 1
 
 
-## Door-object transition (retail moveDoorPosition equivalent, generalized).
-## Returns true if `goal` is a DOOR/STEP cell inside a footprint region and
-## the actor was moved across the doorway; false leaves the normal A* goal in
-## place. The interior destination is the nearest FLOOR cell inside the
-## region; the exterior destination is `DOOR_EXTERIOR_STEP` cells past the
-## region edge on the door's outward side. The swap state follows from the
-## existing Interior derive on the actor's new cell.
-func _door_transition(goal: Vector2i) -> bool:
-	if _sim.interior == null:
-		return false
+func _on_move_steer(heading: Vector2) -> void:
+	if _world_input_blocked() or _session == null or _player_id == ActorRegistry.INVALID_ID:
+		return
+	_held_move_active = true
 	var actor := _registry.get_actor(_player_id)
-	if actor == null:
-		return false
-	var hit := _footprint_containing(goal)
-	if hit.is_empty():
-		return false
-	var footprint: Dictionary = hit["footprint"]
-	var region_key: int = hit["key"]
-	var door := _nearest_door_cell(footprint, goal)
-	if door == Vector2i(-1, -1):
-		return false
-	# Gate: only clicks ON or immediately beside the doorway may cross. A click
-	# anywhere else in the footprint rect is the player walking around inside
-	# the building -- before this gate, every interior click teleported the
-	# actor across the door (in/out/in/out flip-flop, observed 2026-08-13).
-	if maxi(absi(goal.x - door.x), absi(goal.y - door.y)) > DOOR_TRIGGER_RADIUS:
-		return false
-	var inside := _interior_current(region_key)
-	var destination := _interior_destination(footprint, door) if not inside \
-		else _exterior_destination(footprint, door, region_key)
-	if destination == Vector2i(-1, -1):
-		return false
-	if not inside and not _sim.interior.enter_at(door):
-		return false
-	actor.cell = Vector2(destination) + Vector2(0.5, 0.5)
-	if inside:
-		# The teleport skips the authored STEP cell a walking exit would
-		# tick; restore the left building to EXTERIOR explicitly, or its
-		# roof stays off while the hero stands outside (measured,
-		# drive-swapfix: derive never sees the STEP edge through the jump).
-		_sim.interior.restore_remembered()
-	print("door_transition\tcell=%d,%d\tfrom=%s\tto=%d,%d" % [
-		goal.x, goal.y, Interior.state_name(Interior.State.INTERIOR if inside else Interior.State.EXTERIOR),
-		destination.x, destination.y])
-	return true
+	_session.steer_command(heading, _cam.native_local_target(actor.cell))
 
-
-## Authored child region belonging to this cell's parent building.
-## Its rectangle is used only for door destination selection, never art admission.
-func _footprint_containing(cell: Vector2i) -> Dictionary:
-	if _world == null or _sim.interior == null:
-		return {}
-	var parent := _sim.interior.parent_for_cell(cell)
-	if parent.is_empty():
-		return {}
-	var child_id := _sim.interior.substate(parent["id"], 1)
-	var region := _sim.interior.support_region(child_id)
-	if region.is_empty() or not Rect2i(region["cell"], region["size"]).has_point(cell):
-		return {}
-	var child := _shadow_statics.get_object(child_id)
-	var coordinates := _world.coordinates_for_id(child["sector"])
-	return {
-		"footprint": {"anchor": region["cell"], "size": region["size"], "region": region},
-		"key": coordinates.x * 1000000 + coordinates.y * 1000 + region["index"],
-	}
-
-
-## Nearest DOOR/STEP cell in the footprint region to `cell`, or (-1,-1).
-func _nearest_door_cell(fp: Dictionary, cell: Vector2i) -> Vector2i:
-	var source: Dictionary = fp["region"]
-	var anchor: Vector2i = fp["anchor"]
-	var size: Vector2i = fp["size"]
-	var best := Vector2i(-1, -1)
-	var best_dist := 1 << 30
-	for y in size.y:
-		for x in size.x:
-			var cls := Sacred.Regions.cell_class(source, x, y)
-			if cls != Sacred.Regions.DOOR and cls != Sacred.Regions.STEP:
-				continue
-			var d := Vector2i(x + anchor.x, y + anchor.y).distance_squared_to(cell)
-			if d < best_dist:
-				best_dist = d
-				best = Vector2i(x + anchor.x, y + anchor.y)
-	return best
-
-
-## True if the interior sim currently holds this packed region key INTERIOR.
-func _interior_current(region_key: int) -> bool:
-	if _sim.interior == null:
-		return false
-	return _sim.interior.current().get(region_key, Interior.State.EXTERIOR) == Interior.State.INTERIOR
-
-
-## Nearest FLOOR cell inside the footprint region to `door`, or (-1,-1).
-func _interior_destination(fp: Dictionary, door: Vector2i) -> Vector2i:
-	var source: Dictionary = fp["region"]
-	var anchor: Vector2i = fp["anchor"]
-	var size: Vector2i = fp["size"]
-	var best := Vector2i(-1, -1)
-	var best_dist := 1 << 30
-	for y in size.y:
-		for x in size.x:
-			var cls := Sacred.Regions.cell_class(source, x, y)
-			if cls != Sacred.Regions.FLOOR:
-				continue
-			var c := Vector2i(x + anchor.x, y + anchor.y)
-			var d := c.distance_squared_to(door)
-			if d < best_dist:
-				best_dist = d
-				best = c
-	return best
-
-
-## Find the first cell outside the footprint and past the measured trigger
-## approach corridor along the door's outward ray.
-func _exterior_destination(fp: Dictionary, door: Vector2i, region_key: int) -> Vector2i:
-	var anchor: Vector2i = fp["anchor"]
-	var size: Vector2i = fp["size"]
-	var centre := Vector2(anchor) + Vector2(size) * 0.5
-	var outward := (Vector2(door) + Vector2(0.5, 0.5) - centre)
-	if outward == Vector2.ZERO:
-		return Vector2i(-1, -1)
-	outward = outward.normalized()
-	var max_distance := maxi(size.x, size.y) + DOOR_EXTERIOR_STEP + Interior.APPROACH_CELLS
-	var best := Vector2i(-1, -1)
-	var best_distance := 1 << 30
-	for dy in range(-max_distance, max_distance + 1):
-		for dx in range(-max_distance, max_distance + 1):
-			var candidate := door + Vector2i(dx, dy)
-			if Rect2i(anchor, size).has_point(candidate):
-				continue
-			var delta := Vector2(candidate - door)
-			if delta.dot(outward) <= 0.0:
-				continue
-			if _sim.interior._triggered(candidate, region_key, fp):
-				continue
-			var distance := dx * dx + dy * dy
-			if distance < best_distance:
-				best_distance = distance
-				best = candidate
-	return best
+func _on_steer_released() -> void:
+	_held_move_active = false
+	if _session != null:
+		_session.end_steering()
 
 
 func _focus_cell() -> Vector2:
@@ -1894,25 +2695,10 @@ func _region_arg() -> Vector3i:
 	return Vector3i.ZERO
 
 
-## Dresses the hero in the MEASURED new-game appearance (retail, user
-## confirmed 2026-08-30): the base body's own painted outfit and its own
-## shoes batch, one blade, nothing else equipped. The class template's item
-## list (hero01.ptx) is the starting INVENTORY -- potions, a torch, the
-## SeraHair01 headgear and one blade record that does not resolve in
-## items.pak -- and of those only the headwear surfaces on the body; the
-## drawn blade is the set's own weapon member, which matches retail's pixels
-## (the template's blade record sits in the ~15% of save-item ids
-## pax-saves.md could not map). --dress-garments wears the set's garments
-## through the resolver as composition test coverage.
-##
-## The resolver is the slot model (items.gd): category byte -> slot -> worn
-## vs bone-attached. Wings (25) land in no slot and skip with no special
-## case -- the picker-screen-only rule the census measured. Garments worn
-## through the resolver hide the base-body surfaces their slot displaces
-## (ModelView.set_materials_hidden_by_token), so a worn boot no longer
-## stacks on the body's own shoes -- and with nothing worn, nothing hides,
-## which is exactly the state whose broken static version left the hero
-## without feet.
+## Dress from actual equipped instances, retaining native definition and
+## realized payload identity through body eligibility and the armour switch.
+## --dress-garments is an explicit set-composition diagnostic, not a starting
+## loadout. Native wear binds bones; it does not suppress base material tokens.
 func _dress_player(install: String, models: Sacred.Models, items: Sacred.Items) -> void:
 	if _player_view == null or items == null:
 		return
@@ -1921,59 +2707,56 @@ func _dress_player(install: String, models: Sacred.Models, items: Sacred.Items) 
 	if not _dress_player_enabled:
 		print("dress\tset=none\tmembers=0\tworn=0\tarmed=0\tworn_refused=0\tarm_refused=0\tunresolved=0\tskipped=0")
 		return
-	var sets := Sacred.Sets.new(install)
-	if not sets.found:
-		push_warning("dress: bin/sets.bin did not decode -- drawing the bare rig")
-		return
-	var members := sets.members_of(START_SET)
+	var members := PackedInt32Array()
+	var socket_for_member := PackedInt32Array()
+	var payload_for_member: Array[PackedByteArray] = []
+	if _wear_garments:
+		# Explicit composition diagnostic, not the ordinary starting loadout.
+		var sets := Sacred.Sets.new(install)
+		if sets.found:
+			members = sets.members_of(START_SET)
+			var weapons := Sacred.Weapons.new(install.path_join("pak/weapon.pak"))
+			for definition: int in members:
+				payload_for_member.append(weapons.native_payload(items.weapon_row_of(definition)))
+	elif _session != null:
+		for instance: ItemInstances.Instance in _session.items.all_instances():
+			if instance.location == ItemInstances.Location.EQUIPPED \
+					and instance.owner_id == _player_id:
+				members.append(instance.definition_id)
+				socket_for_member.append(1 if instance.slot == 13 else 2 if instance.slot == 12 else 0)
+				payload_for_member.append(instance.native_inline)
+	var wearer: ActorState = _registry.get_actor(_player_id) if _registry != null else null
+	var wearer_definition := wearer.native_type if wearer != null else 0
+	var armour := Sacred.Armour.new(install, items)
 	var unresolved := 0
 	var skipped := 0
-	var worn := 0
-	var hand := 1
-	for rec in members:
-		var nm: String = items.name_of(rec)
-		var e := models.index_of(nm)
-		if nm == "" or e < 0:
-			unresolved += 1
-			continue
+	var diagnostic_hand := 1
+	for member_index in members.size():
+		var rec := members[member_index]
 		if items.is_worn(rec):
-			# WORN garments stay off at the start scene (row 1101); the
-			# resolver classifies them without a name table.
+			_player_view.wear(models, items, armour, rec,
+				payload_for_member[member_index], wearer_definition)
+		elif items.is_bone_attached(rec):
+			var nm := items.name_of(rec)
+			if nm.is_empty() or models.index_of(nm) < 0:
+				unresolved += 1
+				continue
+			var hand := diagnostic_hand if _wear_garments else socket_for_member[member_index]
 			if _wear_garments:
-				if _player_view.wear(models, nm, items.texture_of(rec)):
-					worn += 1
-					_hide_worn_slot(items, rec)
+				diagnostic_hand += 1
+			if hand == 1 or hand == 2:
+				_player_view.equip(models, nm, hand, items.texture_of(rec))
 			else:
 				skipped += 1
-		elif items.is_bone_attached(rec):
-			# Rigid piece (blade): dock on the next free hand socket. The
-			# second Wind blade is refused (no off-hand socket on SERAPHIM),
-			# leaving exactly one blade docked.
-			_player_view.equip(models, nm, hand, items.texture_of(rec))
-			hand += 1
 		else:
 			# No slot: wings and every non-equipment category. The census
 			# measured 25 (wings) as picker-screen display only.
 			skipped += 1
-	# Headwear from the class template: the one inventory item that
-	# surfaces on the body at the start scene.
-	var hero := Sacred.Hero.new(install.path_join("templates/" + _start_template))
-	if hero.found:
-		for rec in hero.items():
-			if items.is_worn(rec) and items.slot_of(rec) == Sacred.Items.Slot.HELMET \
-					and _player_view.wear(models, items.name_of(rec), items.texture_of(rec)):
-				worn += 1
-				_hide_worn_slot(items, rec)
-	print("dress\tset=%d\tmembers=%d\tworn=%d\tarmed=%d\tworn_refused=%d\tarm_refused=%d\tunresolved=%d\tskipped=%d" % [
-		START_SET, members.size(), _player_view.worn(), _player_view.equipped(),
-		_player_view.worn_refused(), _player_view.equipped_refused(), unresolved, skipped])
+	print("dress\tsource=%s\tmembers=%d\tworn=%d\tarmed=%d\tworn_refused=%d\tarm_refused=%d\tunresolved=%d\tskipped=%d" % [
+		"set-diagnostic" if _wear_garments else "native-instances", members.size(),
+		_player_view.worn(), _player_view.equipped(), _player_view.worn_refused(),
+		_player_view.equipped_refused(), unresolved, skipped])
 
-
-## Hide the base-body surfaces a successfully-worn record's slot displaces.
-func _hide_worn_slot(items: Sacred.Items, rec: int) -> void:
-	var tokens: Array = Sacred.Items.SLOT_HIDE_TOKENS.get(items.slot_of(rec), [])
-	if not tokens.is_empty():
-		_player_view.hide_base_surfaces(PackedStringArray(tokens))
 
 
 ## C2: one view per GROUND item instance. `place_object` places in world
@@ -1990,7 +2773,15 @@ func _sync_loot_views() -> void:
 			continue
 		seen[inst.instance_id] = true
 		if _loot_views.has(inst.instance_id):
-			continue
+			var existing: PlayerView = _loot_views[inst.instance_id]
+			if is_instance_valid(existing.node) \
+					and int(existing.node.get_meta("definition_id", 0)) == inst.definition_id:
+				existing.place_object(Vector2(inst.cell) + Vector2(0.5, 0.5), Vector2.RIGHT, 0.0,
+					_shadow_items.category_of(inst.definition_id))
+				continue
+			if is_instance_valid(existing.node):
+				existing.node.queue_free()
+			_loot_views.erase(inst.instance_id)
 		if _shadow_items == null or _tex_pak_ref == null:
 			continue
 		if _scripted_models == null:
@@ -2003,7 +2794,7 @@ func _sync_loot_views() -> void:
 			push_warning("loot view: unresolved model for type %d" % inst.definition_id)
 			continue
 		var object := PlayerView.new(_scripted_models, name, _tex_pak_ref,
-			PackedStringArray(), _shadow_items.texture_of(inst.definition_id))
+			_shadow_items.texture_of(inst.definition_id))
 		if object.node == null or not object.place_object(
 				Vector2(inst.cell) + Vector2(0.5, 0.5), Vector2.RIGHT, 0.0,
 				_shadow_items.category_of(inst.definition_id)):
@@ -2011,6 +2802,7 @@ func _sync_loot_views() -> void:
 				object.node.free()
 			continue
 		object.node.name = "Loot_%d" % inst.instance_id
+		object.node.set_meta("definition_id", inst.definition_id)
 		add_child(object.node)
 		_loot_views[inst.instance_id] = object
 	for id in _loot_views.keys():
@@ -2022,165 +2814,6 @@ func _sync_loot_views() -> void:
 	_loot_dirty = false
 
 
-func _begin_encounter(install: String, items) -> void:
-	if _registry == null:
-		return
-	var creatures := Sacred.Creatures.new(install.path_join("pak"))
-	var factions := Sacred.Factions.new(install)
-	var script_base := "bin/addon" if _campaign != "" else "bin"
-	var hero_source := _hero_path if not _hero_path.is_empty() else \
-		install.path_join("templates").path_join(_start_template)
-	_encounter = Encounter.new(install, _registry, items, creatures, factions,
-		script_base.path_join(_start_class), hero_source)
-	if not _encounter.found:
-		push_warning("encounter: '%s' is not in this tree -- no hostile spawned" % Encounter.FOE_PLACE)
-		_encounter = null
-		return
-	if _session != null:
-		_encounter.log = _session.quest_log
-	_encounter.begin()
-	print(_encounter.status_line())
-	# E1: the encounter's quest log IS the scenario's quest state. Held once,
-	# here, so ScenarioCheckpoint.capture reads the same object the VM wrote
-	# rather than a copy.
-	_quest_log = _encounter.log
-	# B1: the hostile is a LIVE actor with a brain. Wire approach + attack
-	# through HostileBrain using the creature's own derived AT/PA/damage —
-	# no longer just a static body. The brain is stepped in _process
-	# after _advance_sim. The hostile's AT is derived from its creature
-	# base attributes the same way the encounter derives the hero's —
-	# NOT the hero's own AT.
-	if _encounter.foe_id != 0:
-		var foe := _registry.get_actor(_encounter.foe_id)
-		if foe != null:
-			var foe_at: float = Combat.rating(
-				Combat.base_attack(_encounter.foe_base[0], _encounter.foe_base[2]),
-				Encounter.FOE_MULT, _encounter.proz_aw)
-			var hero_pa: float = Combat.rating(
-				Combat.base_defence(_encounter.hero_attrs[0], _encounter.hero_attrs[2]),
-				1.0, 1.0)
-			foe.set_meta("at", foe_at)
-			foe.set_meta("pa", hero_pa)
-			foe.set_meta("raw_damage", 7.0)
-			_hostile_brain = HostileBrain.new()
-			_hostile_brain.setup(_encounter.foe_id, _player_id, 1.8, 2.0)
-			# The hero's own auto-attack: same brain pattern, roles reversed.
-			# The hero's AT comes from the derived hero_at the encounter
-			# already computes from the template's skill levels.
-			var hero_actor := _registry.get_actor(_player_id)
-			var hero_brain := HostileBrain.new()
-			hero_brain.setup(_player_id, _encounter.foe_id, 1.8, 2.0)
-			if hero_actor != null:
-				hero_actor.set_meta("at", _encounter.hero_at)
-				hero_actor.set_meta("pa", _encounter.foe_pa)
-				hero_actor.set_meta("raw_damage", 7.0)
-			# C3/B2 kill follow-up, in the delegate's scope: XP through the
-			# real Progression formulas, loot at the kill location, quest
-			# OnExit via strike() itself. (kill_reward_check proves the same
-			# wiring in isolation; encounter_check proves strike's finish.)
-			var exp_value: int = _encounter.foe_exp
-			var session_ref := _session
-			var balance_ref := Sacred.Balance.new(install)
-			_hero_brain = hero_brain
-			# B2: the hero's delegated swing goes through Encounter.strike,
-			# which owns to-hit, damage, the kill, the quest's OnExit and
-			# the art bookkeeping — the one retail-shaped combat path. The
-			# brain keeps approach/cooldown pacing.
-			var rng := RandomNumberGenerator.new()
-			var encounter_ref := _encounter
-			hero_brain.attack_delegate = func() -> void:
-				if encounter_ref == null:
-					return
-				var art := 0
-				for a in encounter_ref.hero_arts:
-					if encounter_ref.art_ready(int(a["id"])):
-						art = int(a["id"])
-						break
-				var r: Dictionary = encounter_ref.strike(rng, art)
-				if bool(r.get("killed", false)):
-					if session_ref != null:
-						session_ref.award_xp(exp_value)
-					var foe_actor2 := _registry.get_actor(encounter_ref.foe_id)
-					var kc := Vector2i(3236, 2511)
-					if foe_actor2 != null:
-						kc = Vector2i(int(foe_actor2.cell.x), int(foe_actor2.cell.y))
-					if session_ref != null:
-						# C2/E2: the rolled drop at the kill location -- the
-						# retail generic roll (no per-creature tables), with
-						# the first kill of the type drawing from the unique
-						# table. Definition 7442 remains only as the
-						# --spawn-loot debug default.
-						var wpn: Sacred.Weapons = Sacred.Weapons.new(
-							_install_ref.path_join("pak/weapon.pak"))
-						var def := Sacred.LootRoll.roll(items, balance_ref,
-							_encounter.foe_class, _encounter.foe_level, rng,
-							not _loot_seen_types.has(_encounter.foe_id), wpn)
-						_loot_seen_types[_encounter.foe_id] = true
-						if def > 0:
-							session_ref.spawn_item_ground(def, kc)
-							print("loot\trolled=%d\tclass=%d\tlevel=%d"
-								% [def, _encounter.foe_class, _encounter.foe_level])
-					_loot_dirty = true
-					print("kill\tid=%d\tkiller=%d\txp=%d\tcell=%d,%d\tart=%d"
-						% [encounter_ref.foe_id, _player_id, exp_value, kc.x, kc.y, art])
-	# The hero's first assigned art draws its slot from the art's own element
-	# triple (row 1043 / sub_85E676A) -- NOT from the loose icon texture. The
-	# element names route it to the skill or spell column; an art with no
-	# triple (art 18) draws no slot at all. The HUD is built AFTER the
-	# encounter begins (line order in _ready), so the triple is held and
-	# applied by _build_hud.
-	if not _encounter.hero_arts.is_empty():
-		var arts := CombatArts.new(install)
-		_art_elements = arts.elements(int(_encounter.hero_arts[0]["id"]))
-		print("articon\tart=%d\telements=%s" % [
-			int(_encounter.hero_arts[0]["id"]), _art_elements])
-	# --fight=N runs the loop to its end so a headless run can show the whole
-	# thing. Seeded, so two runs of the same command produce the same fight.
-	# Starting a NEW game must show retail's new-game state. The quest-74
-	# demonstration is opt-in (its own --fight= flag already drives it); without
-	# that flag nothing spawns a hostile and the HUD carries no encounter art.
-	if _fight_swings > 0:
-		var rng := RandomNumberGenerator.new()
-		rng.seed = FIGHT_SEED
-		var n := 0
-		while n < _fight_swings and not _encounter.is_complete():
-			# USE AN ART WHEN ONE IS READY, otherwise swing plain. The headless
-			# fight has no clock of its own, so the seconds between swings are
-			# retail's own default recovery time -- `sub_81A8636` returns 20.0
-			# for a creature with no weapon, which is exactly this hero. A
-			# transcribed number rather than an invented cadence, but it is
-			# still a stand-in for a real swing timer: see FIGHT_SWING_SECONDS.
-			var pick := 0
-			for id in _encounter.art_ids():
-				if _encounter.art_ready(id):
-					pick = id
-					break
-			var r: Dictionary = _encounter.strike(rng, pick)
-			# BOTH SIDES OF THE CLOCK. `spent` is read before any time passes,
-			# so a used art shows 0.0 there -- printing only the post-recovery
-			# figure hid the mechanic entirely, because at this rate a level-1
-			# art refills inside one swing.
-			var spent := _encounter.art_fractions()
-			_encounter.regenerate(FIGHT_SWING_SECONDS)
-			n += 1
-			print("swing\t%d\thit=%s\troll=%.3f\tchance=%.4f\thp=%d\tart=%d\tspent=%s\tafter=%s" % [
-				n, r["hit"], r["roll"], r["chance"], _encounter.foe_hp(),
-				int(r["art"]), spent, _encounter.art_fractions()])
-		print(_encounter.status_line())
-		for l in _encounter.log.lines:
-			print("questbook\tquest=%d\tkind=%d\tkey=%s" % [
-				int(l["quest"]), int(l["kind"]), str(l["key"])])
-		# AND EXIT. Without this the fight resolves, prints, and the app then
-		# carries on being the game forever -- every headless `--fight` run had
-		# to be killed by an outer timeout, which reports SIGTERM and hides
-		# whether the run actually finished. `--fight` is a batch flag; batch
-		# flags terminate.
-		#
-		# quit() is DEFERRED to the end of the frame, so the rest of this
-		# start-up path still runs. That is deliberate: it keeps the exit on
-		# the same code path as a normal launch instead of tearing down a
-		# half-built tree.
-		get_tree().quit(0)
 
 
 ## --- E1 scenario accessors. Read-only views over authoritative state; no
@@ -2198,18 +2831,24 @@ func _cast_snapshot() -> Array[Dictionary]:
 	return out
 
 
-## The hero's current animation identity and live clip time, or not-animated.
-## NAN time means "no clip playing" and is its own deterministic channel.
+## The hero's sampled animation identity/time, including an explicitly frozen
+## still. Playback being stopped does not mean that its posed clip is absent.
 func _anim_clip_state() -> Dictionary:
 	var mv: ModelView = null
 	if _player_view != null:
 		mv = _player_view.node as ModelView
-	if mv == null or not mv.is_playing():
+	if mv == null:
 		return {"name": "", "time": NAN}
-	return {"name": _player_view.action, "time": mv.anim_time()}
+	var time := mv.anim_time()
+	if not is_finite(time):
+		return {"name": "", "time": NAN}
+	return {"name": _player_view.action, "time": time}
 
 
 func _apply_retail_start(install: String) -> bool:
+	if not _campaign.is_empty() and _campaign != "underworld":
+		printerr("start: unknown campaign %s" % _campaign)
+		return false
 	if not Sacred.Hero.TYPE_DIR.values().has(_start_class):
 		printerr("start: unknown class %s" % _start_class)
 		return false
@@ -2345,7 +2984,7 @@ func _build_scripted_object(record: Dictionary, sector: Node3D, view: SectorView
 	var heading := PlayerView.NativeActorShadow.heading_from_degrees(
 		view._items.initial_heading_degrees(type_id))
 	var object := PlayerView.new(_scripted_models, name, view._tex_pak,
-		PackedStringArray(), view._items.texture_of(type_id))
+		view._items.texture_of(type_id))
 	if object.node == null:
 		return {}
 	if not object.place_object(cell, heading, height, view._items.category_of(type_id)):
@@ -2354,6 +2993,8 @@ func _build_scripted_object(record: Dictionary, sector: Node3D, view: SectorView
 		return {}
 	object.node.name = "ScriptedObject_%s" % record["trigger"]
 	sector.add_child(object.node)
+	if view._items.category_of(type_id) == 4 and not str(record["trigger"]).is_empty():
+		_container_views[str(record["trigger"])] = {"view": object, "record": record}
 	return {"model": object.node, "type": type_id, "cell": cell,
 		"support": support_ref, "layer": record["layer"]}
 
@@ -2554,7 +3195,7 @@ func _interior_probe(world: Sacred.World, statics: Sacred.Statics, items: Sacred
 		get_tree().quit(1)
 		return
 	sim.output_hook = func(tick: int, dropped: int, astar_event: Dictionary) -> void:
-		dumper.write_tick(tick, dropped, reg)
+		dumper.write_tick(tick, reg)
 		dumper.write_astar(tick, astar_event)
 		dumper.write_swap(tick, interior.last_changes())
 		for change: Dictionary in interior.last_changes():
@@ -2774,6 +3415,11 @@ func _run_record_or_replay(world: Sacred.World, install: String, tex_pak: Sacred
 	var argv := OS.get_cmdline_user_args() + OS.get_cmdline_args()
 	var live_view := "--liveview" in argv
 	var walk := Walkable.new(world)
+	walk.interior = _sim.interior
+	if walk.interior != null:
+		walk.support_layer = _retail_start_layer
+		walk.support_ref = walk.interior.initial_support_ref(
+			_retail_start, _player_type, _retail_start_layer)
 	var spawn := _resolve_spawn(walk)
 	if spawn.is_empty():
 		printerr("record/replay\tno walkable spawn cell found")
@@ -2783,21 +3429,34 @@ func _run_record_or_replay(world: Sacred.World, install: String, tex_pak: Sacred
 	print("spawn\tcell=%.6f,%.6f\tclass=%d\tcomponent=%d\tsectors=%d" % [
 		cell.x, cell.y, spawn["class"], spawn["component"], spawn["sectors"]])
 
-	var rec_id := _first_real_record_id()
-	_player_id = _registry.spawn(rec_id, cell, 100, 100)
+	var carried_interior := _sim.interior
+	_session = GameSession.new_game(install, cell, _hero_path, _start_template)
+	if _session.error != "":
+		push_error(_session.error)
+		get_tree().quit(1)
+		return
+	_registry = _session.registry
+	_player_id = _session.player_id
+	_sim = _session.sim
+	_sim.tick_hz = _tick_hz
+	_sim.interior = carried_interior
 	_sim.walk = walk
 	_sim.focus_actor_id = _player_id
 	var interior := _sim.interior
 	if interior != null:
 		interior.place_focus(cell, _player_type, _retail_start_layer)
-	# The record/replay route replays the recorded state, including any
-	# --fight run that spawned the encounter; it keeps the direct call.
-	_begin_encounter(install, items)
+		var player := _registry.get_actor(_player_id)
+		player.support_ref = interior.support_ref()
+		player.support_layer = interior.support_layer()
+		walk.support_ref = player.support_ref
+		walk.support_layer = player.support_layer
 
 	if live_view and _record_path != "":
 		_cam = IsoCamera.new()
 		_cam.cell_limit = Vector2(world.size) * SECT
 		add_child(_cam)
+		if is_finite(_input_clock_start):
+			_cam.set_input_clock(_input_clock_start)
 		_view = SectorView.new()
 		_view.name = "SectorView"
 		_view.setup(_cam, tex_pak, tiles, world, statics, mixed, items,
@@ -2809,7 +3468,7 @@ func _run_record_or_replay(world: Sacred.World, install: String, tex_pak: Sacred
 		var models_pak := Sacred.Pak.new(install.path_join("pak/models.pak"))
 		if models_pak.is_open():
 			_player_view = PlayerView.new(Sacred.Models.new(models_pak), _player_model,
-				tex_pak, PackedStringArray(BASE_HIDE), items.texture_of(_player_type) if items != null else -1)
+				tex_pak, items.texture_of(_player_type) if items != null else -1)
 			if _player_view.node != null:
 				add_child(_player_view.node)
 				_player_view.configure_actor(_player_type, items, _shadow_creatures)
@@ -2858,7 +3517,7 @@ func _run_record_or_replay(world: Sacred.World, install: String, tex_pak: Sacred
 			# `interior` is another non-Sim RefCounted capture, like path_window:
 			# it holds no reference back to Sim, so no self-cycle is introduced.
 			_sim.output_hook = func(tick: int, dropped: int, astar_event: Dictionary) -> void:
-				dumper.write_tick(tick, dropped, reg)
+				dumper.write_tick(tick, reg)
 				dumper.write_astar(tick, astar_event)
 				dumper.write_swap(tick, interior.last_changes())
 
@@ -2911,13 +3570,29 @@ func _run_replay() -> void:
 ## is invalid once construction deliberately spans many inexpensive frames.
 ## Timeout is an error, never permission to measure a partially built scene.
 func _pump_until_settled() -> bool:
+	var _settle_started := Time.get_ticks_msec()
+	var _settle_frames := 0
+	_settle_stats = {"start_ms": _settle_started, "frames": 0}
 	var deadline := Time.get_ticks_msec() + VIEW_SETTLE_TIMEOUT_MS
+	# Nothing is presented until this returns, so the play-time 3 ms streaming
+	# budget buys nothing here; see SectorView.SETTLE_SLICE_USEC.
+	if _view != null:
+		_view.set_settle_mode(true)
 	while Time.get_ticks_msec() < deadline:
 		await get_tree().process_frame
 		if not is_instance_valid(self):
 			return false
+		_settle_stats["frames"] += 1
 		if _view.is_settled():
+			if _boot_phases:
+				print("boot-phase\tsettle-frames\t%d frames in %dms\t%.1fms/frame" % [
+					_settle_stats["frames"], Time.get_ticks_msec() - _settle_started,
+					float(Time.get_ticks_msec() - _settle_started) / max(1, _settle_stats["frames"])])
+			if _view != null:
+				_view.set_settle_mode(false)
 			return true
+	if _view != null:
+		_view.set_settle_mode(false)
 	push_error("View did not settle before the readiness deadline")
 	get_tree().quit(1)
 	return false
@@ -3044,7 +3719,7 @@ func _run_crowd(install: String, world: Sacred.World, tex_pak: Sacred.Pak,
 		var cell := start_cell + Vector2(float(gx) - half, float(gy) - half) * CROWD_SPACING
 		var t0 := Time.get_ticks_usec()
 		var pv := PlayerView.new(models, _player_model, tex_pak,
-			PackedStringArray(), items.texture_of(_player_type) if items != null else -1)
+			items.texture_of(_player_type) if items != null else -1)
 		if pv.node == null:
 			build_times_ms.append((Time.get_ticks_usec() - t0) / 1000.0)
 			continue
@@ -3053,7 +3728,8 @@ func _run_crowd(install: String, world: Sacred.World, tex_pak: Sacred.Pak,
 		pv.configure_actor(_player_type, items, _shadow_creatures)
 		if _view != null and _view._interior != null:
 			var support_ref := _view._interior.initial_support_ref(Vector2i(cell), _player_type, 0)
-			_update_native_actor(pv, cell, pv.initial_shadow_heading, support_ref)
+			_update_native_actor(pv, cell, pv.initial_shadow_heading, support_ref,
+				1 if support_ref != 0 else 0)
 		# 05-14: playback through the SAME ModelView.play_clip() main.gd's
 		# --anim= route calls (05-12's landed reader-level path) -- no
 		# benchmark-only animation path, and no new rig builder: the rig is
@@ -3995,8 +4671,7 @@ func _build_creatures(install: String, models: Sacred.Models, player_cell: Vecto
 	var animated := 0
 	var kinds := {}
 	for pick in picks:
-		var pv := PlayerView.new(models, pick["name"], tex_pak,
-			PackedStringArray(), items.texture_of(int(pick["id"])))
+		var pv := PlayerView.new(models, pick["name"], tex_pak, items.texture_of(int(pick["id"])))
 		if pv.node == null:
 			continue
 		add_child(pv.node)
@@ -4011,8 +4686,8 @@ func _build_creatures(install: String, models: Sacred.Models, player_cell: Vecto
 			pv.configure_actor(int(pick["id"]), items, _shadow_creatures)
 			var heading := PlayerView.NativeActorShadow.heading_from_degrees(yaw_forced) \
 				if forced_yaw else pv.initial_shadow_heading
-			_update_native_actor(pv, cell, heading,
-				_sim.interior.initial_support_ref(Vector2i(cell), pv.actor_type, 0))
+			var support_ref := _sim.interior.initial_support_ref(Vector2i(cell), pv.actor_type, 0)
+			_update_native_actor(pv, cell, heading, support_ref, 1 if support_ref != 0 else 0)
 		_creature_views.append(pv)
 		_creature_cells.append(cell)
 		built += 1
@@ -4161,15 +4836,16 @@ func _build_npcs(install: String, models: Sacred.Models, player_cell: Vector2) -
 	var no_socket_hands := 0
 	var kinds := {}
 	for pick in picks:
-		var pv := PlayerView.new(models, pick["name"], tex_pak,
-			PackedStringArray(), items.texture_of(int(pick["type"])))
+		var pv := PlayerView.new(models, pick["name"], tex_pak, items.texture_of(int(pick["type"])))
 		if pv.node == null:
 			continue
 		add_child(pv.node)
 		pv.update(pick["cell"])
 		pv.configure_actor(int(pick["type"]), items, _shadow_creatures)
+		var layer: int = pick["layer"]
+		var support_ref := _sim.interior.initial_support_ref(Vector2i(pick["cell"]), pv.actor_type, layer)
 		_update_native_actor(pv, pick["cell"], pv.initial_shadow_heading,
-			_sim.interior.initial_support_ref(Vector2i(pick["cell"]), pv.actor_type, int(pick["layer"])))
+			support_ref, layer if layer != 0 else (1 if support_ref != 0 else 0))
 		_creature_views.append(pv)
 		_creature_cells.append(pick["cell"])
 		built += 1
@@ -4242,9 +4918,6 @@ func _build_npcs(install: String, models: Sacred.Models, player_cell: Vector2) -
 ## start with, and says so on its fact line -- a stand-in that is honest about
 ## being one rather than a general quest system that is secretly one case.
 const START_QUEST := 1
-## Where an NPC_Goto leaves its subject, in cells, relative to the target cell's
-## corner. See the measurement at the placement site below.
-const GOTO_CELL_CENTRE := Vector2(0.5, 0.5)
 func _build_quest_cast(install: String, models: Sacred.Models, items: Sacred.Items,
 		tex_pak: Sacred.Pak) -> void:
 	# The guard lives HERE and not at the call site, so a second caller cannot
@@ -4262,8 +4935,13 @@ func _build_quest_cast(install: String, models: Sacred.Models, items: Sacred.Ite
 	var cast := _session.quest_log
 	_quest_cast = cast
 	_quest_log = cast
-	if not runtime.start_quest(START_QUEST):
+	if _campaign.is_empty() and not runtime.start_quest(START_QUEST):
 		printerr("quest\tid=%d\t%s" % [START_QUEST, runtime.last_error])
+		return
+	var materialization_error := _session.materialize_source_actors(9)
+	if materialization_error != "":
+		push_error(materialization_error)
+		get_tree().quit(1)
 		return
 	_drain_script_effects()
 	# Keep registry identity keyed by native handle, never by shared creature type.
@@ -4273,7 +4951,6 @@ func _build_quest_cast(install: String, models: Sacred.Models, items: Sacred.Ite
 	# it, and that one pass is its whole cost. Constructing a Rigs per NPC
 	# inside the loop measured 8.9 s for a cast of one.
 	var picks: Array[Dictionary] = []
-	var wanted := PackedInt32Array()
 	var unresolved := 0
 	var placed := cast.placed()
 	# A SCRIPTED NPC IS WORLD STATE, not a posed doll. Each placed cast entry
@@ -4290,40 +4967,17 @@ func _build_quest_cast(install: String, models: Sacred.Models, items: Sacred.Ite
 		if mi < 0:
 			unresolved += 1
 			continue
-		if registry != null and _sim != null:
-			var id := int(e.get("actor_id", 0))
-			if id == 0:
-				var attrs := _shadow_creatures.base_all(int(e["creature"]))
-				var hp := ActorStats.max_hp(attrs[0], attrs[3], attrs[0], attrs[3], 1)
-				id = registry.spawn(int(e["creature"]), Vector2(e["cell"]) + GOTO_CELL_CENTRE, hp, hp)
-				cast.bind_actor(str(e["handle"]), id)
-			if id != ActorRegistry.INVALID_ID:
-				scripted[str(e["handle"])] = registry.get_actor(id)
-		# A GOTO DESTINATION IS A CELL CENTRE, not a cell corner. `cell_to_world`
-		# maps an integer cell to its corner vertex, which is right for the hero --
-		# she is SPAWNED at a cell and her feet land on retail's to the pixel
-		# (y=385 both engines, x within 1). It is wrong for an NPC that WALKED
-		# here: retail's `NPC_Goto` converges on the middle of the target cell, and
-		# at the corner the port drew her 27 px high.
-		#
-		# MEASURED, not assumed. Her feet: corner 456, centre 480, retail 483 --
-		# so +0.5 closes 24 of the 27 px and the remaining 3 are inside the slack
-		# between an exact port mask and a brightness-segmented retail one. The
-		# offset is exactly half a cell on both axes, which moves a figure +24 px
-		# down the screen and 0 px across, and `x` was already correct -- a fit
-		# would have needed both axes to move.
-		#
-		# Her resting place is reproducible: three retail runs put her extent at
-		# EXACTLY y 362-483, x 402-425. A fourth caught her at y 340-419 -- still
-		# walking at the 4 s mark, which is the same reason this is a destination
-		# and not a spawn point. The port does not simulate the walk, so it draws
-		# where she ends up.
+		var id := int(e.get("actor_id", 0))
+		if id == ActorRegistry.INVALID_ID or registry.get_actor(id) == null:
+			push_error("session did not materialize source cast %s" % e["handle"])
+			get_tree().quit(1)
+			return
+		scripted[str(e["handle"])] = registry.get_actor(id)
+		# Goto owns a native integer endpoint; the rig starts at the separate
+		# creation point and follows the actor's accepted travel, not the target.
 		picks.append({"type": int(e["creature"]), "name": nm, "mesh": mi,
 			"handle": str(e["handle"]), "main": int(e.get("main", 0)), "off": int(e.get("off", 0)),
-			"layer": int(e.get("layer", 0)), "cell": Vector2(e["cell"]) + GOTO_CELL_CENTRE})
-		if not wanted.has(mi):
-			wanted.append(mi)
-	var rigs: Sacred.Rigs = Sacred.Rigs.new(models, wanted) if not wanted.is_empty() else null
+			"layer": int(e.get("layer", 0)), "cell": Movement.world_to_cell(e["spawn_world"])})
 
 	var built := 0
 	var animated := 0
@@ -4334,8 +4988,7 @@ func _build_quest_cast(install: String, models: Sacred.Models, items: Sacred.Ite
 	for pick: Dictionary in picks:
 		var nm: String = pick["name"]
 		var mi: int = pick["mesh"]
-		var pv := PlayerView.new(models, nm, tex_pak,
-			PackedStringArray(), items.texture_of(int(pick["type"])))
+		var pv := PlayerView.new(models, nm, tex_pak, items.texture_of(int(pick["type"])))
 		if pv.node == null:
 			unresolved += 1
 			continue
@@ -4343,11 +4996,14 @@ func _build_quest_cast(install: String, models: Sacred.Models, items: Sacred.Ite
 		var actor: ActorState = scripted.get(str(pick["handle"]))
 		var cell: Vector2 = actor.cell if actor != null else pick["cell"]
 		pv.update(cell)
-		# The scripted Goto supplies the initial world-space travel direction;
-		# native actor placement converts it once for both body and shadow.
+		# Native item heading is the initial pose; accepted simulation facing
+		# takes over once actual movement begins.
 		pv.configure_actor(int(pick["type"]), items, _shadow_creatures)
-		_update_native_actor(pv, cell, cell - Vector2(start_cell),
-			_sim.interior.initial_support_ref(Vector2i(cell), pv.actor_type, 0))
+		var support_ref := actor.support_ref if actor != null else \
+			_sim.interior.initial_support_ref(Vector2i(cell), pv.actor_type, int(pick["layer"]))
+		var layer := actor.support_layer if actor != null else \
+			(int(pick["layer"]) if int(pick["layer"]) != 0 else (1 if support_ref != 0 else 0))
+		_update_native_actor(pv, cell, pv.initial_shadow_heading, support_ref, layer)
 		# Shared with the rolled and scripted casts so the tree frees these rigs
 		# by exactly the same route -- _build_npcs' own stated reason.
 		_creature_views.append(pv)
@@ -4355,36 +5011,21 @@ func _build_quest_cast(install: String, models: Sacred.Models, items: Sacred.Ite
 		if actor != null:
 			scripted_views[actor.id] = pv
 		built += 1
-		# rest_clip(), NOT clip_for(). clip_for is the best GEOMETRIC score and
-		# for a standing character that is routinely wrong: it gives NOVIZIN02 a
-		# WALK, THIEF2_MAL another character's WALK, and the Seraphim herself
-		# SERA_SPECIAL_MULTI_2WAFFEN -- a two-weapon special attack. rest_clip
-		# prefers IDLE, then FIDLE, then WALK, and falls back to clip_for, which
-		# is why view/player_view.gd has used it for the hero all along. These
-		# builders did not, and that was the whole of the "wrong pose" defect.
-		var ci: int = rigs.rest_clip(mi) if rigs != null else -1
-		var mv := pv.node as ModelView
-		if mv != null and ci >= 0 and mv.play_clip(models, ci):
+		if actor != null and actor.native_motion != null \
+				and pv.apply_native_motion(_session.native_models(), actor.native_motion):
 			animated += 1
-			# Desynchronise by CELL and not by rng, for the reason _build_npcs
-			# gives: these are fixed placements, so the same NPC must look the
-			# same in every capture or a screenshot pair stops being comparable.
-			mv.seek_anim(fmod(absf(cell.x * 7.0 + cell.y * 13.0),
-				maxf(0.001, mv.anim_length)))
 	print("quest\tid=%d\ttitle=%s\trecords=%d\tcast=%d\tplaced=%d\tbuilt=%d\tanimated=%d\tunresolved=%d\tcompass=%d\tbook=%d\t%d ms" % [
 		START_QUEST, vec.title_of(START_QUEST), vm.executed, cast.cast.size(),
 		placed.size(), built, animated, unresolved,
 		placed.reduce(func(n: int, e: Dictionary) -> int: return n + (1 if e["compass"] else 0), 0),
 		cast.lines.size(), Time.get_ticks_msec() - start])
 	_scripted_views = scripted_views
-	# THE CLIP IS NAMED, not just counted. A capture that says `animated=1` and
-	# nothing more cannot tell an idle from a walk, and a walk is exactly what
-	# clip_for() was handing this NPC while she stood still.
 	for pick: Dictionary in picks:
-		var rc: int = rigs.rest_clip(pick["mesh"]) if rigs != null else -1
+		var actor: ActorState = scripted.get(str(pick["handle"]))
+		var entry := actor.native_motion.active_entry() if actor != null and actor.native_motion != null else -1
 		print("quest\tmodel=%s\tcell=%d,%d\tclip=%s" % [
 			pick["name"], int(pick["cell"].x), int(pick["cell"].y),
-			models.entry_name(rc) if rc >= 0 else "<none>"])
+			models.entry_name(entry) if entry >= 0 else "<none>"])
 	for e: Dictionary in placed:
 		print("quest\tnpc=%s\tcreature=%d\tcompass=%s" % [
 			e["name"], int(e["creature"]), e["compass"]])
@@ -4891,20 +5532,33 @@ func _build_hud(tex_pak) -> void:
 		return
 	_hud = Hud.new(tex_pak)
 	add_child(_hud)
-	if _encounter != null and _encounter.log != null:
-		# The console shows the quest's own opening line, in English, from
-		# global.res -- which is only readable at all since row 954.
-		var res := Sacred.Resources.new(
-			Sacred.find_install().path_join("scripts/us/global.res"))
-		_encounter.log.resolve_with(res)
-		for l in _encounter.log.lines:
-			if String(l["text"]) != "":
-				_hud.show_line(String(l["text"]))
-				break
+	_hud.mount_text(_install_ref)
+	_apply_player_settings(PlayerSettings.active)
 	print("hud\tpieces=%d\tmissing=%s" % [_hud.drawn, _hud.missing])
 	_inventory_panel = Sacred.InventoryPanel.new()
-	_inventory_panel.scale_text(_ui_scale)
 	add_child(_inventory_panel)
+	_inventory_panel.configure(_install_ref, tex_pak)
+	_inventory_panel.layer = 110
+	_inventory_panel.equip_requested.connect(_on_equip_requested)
+	_inventory_panel.drop_requested.connect(_on_drop_requested)
+	_inventory_panel.unequip_requested.connect(_on_unequip_requested)
+	_inventory_panel.open_changed.connect(_on_inventory_open_changed)
+	_hud.action_requested.connect(_on_hud_action)
+	_hud.potion_requested.connect(_on_hud_potion)
+	_hud.art_requested.connect(_cast_hud_art)
+	_hero_panel = preload("res://view/hero_panel.gd").new()
+	add_child(_hero_panel)
+	_hero_panel.configure(_install_ref, tex_pak)
+	_hero_panel.closed.connect(_on_hero_panel_closed)
+	_hero_panel.art_selected.connect(_on_hud_art_selected)
+	_world_map = preload("res://view/world_map.gd").new()
+	add_child(_world_map)
+	_world_map.closed.connect(_on_hero_panel_closed)
+	_enemy_health = preload("res://view/enemy_health.gd").new()
+	_hud.add_child(_enemy_health)
+	_quest_markers = preload("res://view/quest_markers.gd").new()
+	_quest_markers.configure(tex_pak)
+	_hud.add_child(_quest_markers)
 	# M1: F11 toggles windowed fullscreen; the view is orthographic at a
 	# fixed zoom, so a mode switch needs no re-layout.
 
@@ -4973,7 +5627,7 @@ func _play_music(id: int) -> void:
 			_music_noaudio = true
 			return
 		_music_player = AudioStreamPlayer.new()
-		_music_player.bus = "Master"
+		_music_player.bus = PlayerSettings.MUSIC_BUS
 		add_child(_music_player)
 	var path := _install_ref.path_join(rel)
 	if not FileAccess.file_exists(path):
@@ -5008,24 +5662,30 @@ func _run_sector_scripts(s: Vector2i) -> void:
 		if _sector_vec.found:
 			_sector_funkcode = FileAccess.get_file_as_bytes(
 				Sacred.Pak.resolve(dir.path_join("funkcode.bin")))
-	var first: bool = not _sectors_visited.has(s)
-	_sectors_visited[s] = true
-	var vm := ScriptVM.new()
-	var cast := QuestCast.new()
-	var r: Dictionary = Sacred.SectorScheduler.enter_sector(_sector_vec,
-		_sector_funkcode, s.x, s.y, first, cast, vm)
-	if not bool(r.get("ran", false)):
+	var r := _session.enter_sector(s, _sector_vec, _sector_funkcode)
+	if not r["ok"]:
+		push_error(str(r["error"]))
+		get_tree().quit(1)
 		return
-	var phase := "Init" if first else "Enter"
+	if not r["entered"] or not r["ran"]:
+		return
+	var materialization_error := _session.materialize_source_actors(9)
+	if materialization_error != "":
+		push_error(materialization_error)
+		get_tree().quit(1)
+		return
+	var phase := "Init+Enter" if r["first"] else "Enter"
 	var n := 0
-	var placed := cast.placed()
+	var placed: Array = r["placed"]
 	var ids: Array[int] = []
 	for p in placed:
-		var id := _registry.spawn(int(p["creature"]),
-			Vector2(p["cell"]) + Vector2(0.5, 0.5), 40, 40)
-		ids.append(id if id > 0 else 0)
-		if id > 0:
-			n += 1
+		var id := int(p.get("actor_id", 0))
+		if id <= 0 or _registry.get_actor(id) == null:
+			push_error("sector declaration lacks its session-materialized actor")
+			get_tree().quit(1)
+			return
+		ids.append(id)
+		n += 1
 	print("sector-script\tsector=%s\tphase=%s\tspawned=%d" % [s, phase, n])
 	if n > 0:
 		if _scripted_models == null and _install_ref != "":
@@ -5033,58 +5693,110 @@ func _run_sector_scripts(s: Vector2i) -> void:
 			if mpak.is_open():
 				_scripted_models = Sacred.Models.new(mpak)
 		if _scripted_models != null:
-			_spawn_sector_views(placed, ids, _scripted_models, _shadow_items, _tex_pak_ref)
+			_spawn_sector_views(ids, _scripted_models, _shadow_items, _tex_pak_ref)
 
 
-## S1/W2: rig views for the sector scheduler's runtime spawns -- the same
-## pipeline _build_quest_cast uses (mesh resolve, one shared Rigs decode,
-## rest_clip idle, cell-desynchronised seek), driven by actor ids instead of
-## cast handles. Appended to _creature_views so the tree frees them by the
-## established route.
-func _spawn_sector_views(placed: Array, ids: Array[int], models: Sacred.Models,
+## Sector actor views consume the same authoritative authored controls as the
+## opening cast; neither geometric matching nor a cell-fitted seek selects pose.
+func _spawn_sector_views(ids: Array[int], models: Sacred.Models,
 		items: Sacred.Items, tex_pak: Sacred.Pak) -> void:
 	if _scripted_models == null:
 		return
-	var wanted := PackedInt32Array()
 	var resolved: Array[Dictionary] = []
-	for j in placed.size():
-		var e: Dictionary = placed[j]
-		if j >= ids.size() or ids[j] == 0:
+	for id: int in ids:
+		var actor: ActorState = _registry.get_actor(id)
+		if actor == null or id == _player_id or _scripted_views.has(id) \
+				or not _session.ambient_actor_active(id):
 			continue
-		var nm: String = items.name_of(int(e["creature"]))
-		var mi: int = models.index_of(nm) if nm != "" else -1
+		var type := actor.native_type if actor.native_type > 0 else actor.record_id
+		var nm := items.name_of(type)
+		var mi := models.index_of(nm) if not nm.is_empty() else -1
 		if mi < 0:
 			continue
-		resolved.append({"type": int(e["creature"]), "name": nm, "mesh": mi,
-			"cell": Vector2(e["cell"]) + Vector2(0.5, 0.5), "actor": ids[j]})
-		if not wanted.has(mi):
-			wanted.append(mi)
+		resolved.append({"type": type, "name": nm, "mesh": mi, "actor": id,
+			"corpse_bound": actor.native_type in NATIVE_CORPSE_BODY_TYPES})
 	if resolved.is_empty():
 		return
-	var rigs: Sacred.Rigs = Sacred.Rigs.new(models, wanted)
+	# Gameplay spawns (sector entry, wandering into range) are spread over
+	# frames: entering a sector used to build every creature rig in one frame
+	# (10 rabbits ~750 ms, 4 novices ~1 s). Unbuilt actors are still simulated;
+	# the per-frame call in _process picks the rest up. Boot builds all, and so
+	# does every type whose corpse consumer binds its rendered body each tick.
+	var started := Time.get_ticks_usec()
+	var built := 0
+	var deferred := 0
 	for pick: Dictionary in resolved:
-		var pv := PlayerView.new(models, pick["name"], tex_pak,
-			PackedStringArray(), items.texture_of(int(pick["type"])))
+		if _startup_ready and built > 0 and not pick["corpse_bound"] \
+				and Time.get_ticks_usec() - started > RIG_SLICE_USEC:
+			deferred += 1
+			continue
+		built += 1
+		var pv := PlayerView.new(models, pick["name"], tex_pak, items.texture_of(int(pick["type"])))
 		if pv.node == null:
 			continue
 		add_child(pv.node)
-		var cell: Vector2 = pick["cell"]
+		var actor: ActorState = _registry.get_actor(int(pick["actor"]))
+		if actor == null:
+			pv.node.queue_free()
+			continue
+		var cell := actor.cell
 		pv.update(cell)
 		pv.configure_actor(int(pick["type"]), items, _shadow_creatures)
-		_update_native_actor(pv, cell, Vector2.ZERO,
-			_sim.interior.initial_support_ref(Vector2i(cell), pv.actor_type, 0))
+		_attach_actor_hands(pv, actor, models, items)
+		_update_native_actor(pv, cell, pv.initial_shadow_heading,
+			actor.support_ref, actor.support_layer)
+		_scripted_views[actor.id] = pv
 		_creature_views.append(pv)
 		_creature_cells.append(cell)
-		var ci: int = rigs.rest_clip(pick["mesh"])
-		var mv := pv.node as ModelView
-		if mv != null and ci >= 0 and mv.play_clip(models, ci):
-			mv.seek_anim(fmod(absf(cell.x * 7.0 + cell.y * 13.0),
-				maxf(0.001, mv.anim_length)))
-	print("sector-views\tbuilt=%d" % resolved.size())
+		pv.apply_native_motion(_session.native_models(), actor.native_motion)
+	print("sector-views\tbuilt=%d\tdeferred=%d" % [built, deferred])
+
+func _attach_actor_hands(view: PlayerView, actor: ActorState,
+		models: Sacred.Models, items: Sacred.Items) -> void:
+	var main := 0
+	var off := 0
+	for instance: ItemInstances.Instance in _session.items.all_instances():
+		if instance.owner_id != actor.id or instance.location != ItemInstances.Location.EQUIPPED:
+			continue
+		if instance.slot == 13:
+			main = instance.definition_id
+		elif instance.slot == 12:
+			off = instance.definition_id
+	var entry := _session.quest_log.entry(_session.quest_log.handle_for_actor(actor.id))
+	if main == 0:
+		main = int(entry.get("main", 0))
+	if off == 0:
+		off = int(entry.get("off", 0))
+	if main != 0:
+		view.equip(models, items.name_of(main), 1, items.texture_of(main))
+	if off != 0:
+		view.equip(models, items.name_of(off), 2, items.texture_of(off))
 
 
-## A0-followup: cMSS::update's fight-music shape. Hostile = a living actor
-## that is not the hero and carries combat metas (the encounter sets at/pa).
+## Registry identity already survived restore. Recreate its views without
+## replaying sector/quest creation; transient startup rigs may represent a
+## different saved actor under the same ID and must not be reused blindly.
+func _restore_actor_views() -> void:
+	for view: PlayerView in _scripted_views.values():
+		var index := _creature_views.find(view)
+		if index >= 0:
+			_creature_views.remove_at(index)
+			_creature_cells.remove_at(index)
+		if is_instance_valid(view.node):
+			view.node.queue_free()
+	_scripted_views.clear()
+	if _scripted_models == null:
+		var pak := Sacred.Pak.new(_install_ref.path_join("pak/models.pak"))
+		if not pak.is_open():
+			push_error("restored actor views require mounted models")
+			get_tree().quit(1)
+			return
+		_scripted_models = Sacred.Models.new(pak)
+	_spawn_sector_views(_registry.ids(), _scripted_models, _shadow_items, _tex_pak_ref)
+
+
+## Fight music queries session-admitted native hostility, not synthetic combat
+## metadata from the retired quest74 brain.
 ## Start: count > 0 after the >1 s cooldown, a random fight track. End:
 ## count 0 while the flag is up -- a random fight-over jingle, then the
 ## sector music restores when the jingle finishes.
@@ -5095,7 +5807,7 @@ func _update_fight_music(delta: float) -> void:
 		var a: ActorState = _registry.get_actor(int(aid))
 		if a == null or a.id == _player_id 				or (a.flags & ActorState.FLAG_ALIVE) == 0:
 			continue
-		if a.has_meta("at"):
+		if _session.is_hostile(a.id):
 			hostiles += 1
 	if _fight_music_active:
 		if hostiles == 0:
@@ -5149,15 +5861,10 @@ func _list_ptx(dir: String) -> PackedStringArray:
 
 ## Turns the hero to face where it is going.
 ##
-## READS `facing`, NOT `heading`, and an earlier version of this function read
-## `heading` and was therefore dead code in every ordinary session. `heading` is
-## a per-tick movement INTENT: it is written only by the recording path
-## (_advance_sim), the actor probe, the creature demo and replay, so in a normal
-## new game it is identically Vector2.ZERO -- click-to-move moves the hero
-## through Sim._path_delta, which by explicit design never stores its direction
-## back (world/sim.gd). Gating on it meant face() was never called AT ALL, even
-## while the hero walked, and the rig stayed in its mesh rest orientation --
-## side-on for the Seraphim.
+## Reads resolved, held `facing`, not movement `heading`. Destination travel
+## does not write heading; direct-held steering does. Neither intent proves
+## that collision/contact actually moved the actor, so intent cannot drive
+## body/shadow orientation.
 ##
 ## `ActorState.facing` is the sim's own held answer to "which way is this body
 ## turned", written from the delta it actually moved, seeded towards the viewer.
@@ -5173,7 +5880,8 @@ func _face_player(p: ActorState) -> void:
 		_player_shadow_heading = p.facing
 		_player_shadow_last_facing = p.facing
 	if _sim.interior != null:
-		_update_native_actor(_player_view, p.cell, _player_shadow_heading, _sim.interior.support_ref())
+		_update_native_actor(_player_view, p.cell, _player_shadow_heading,
+			p.support_ref, p.support_layer)
 		if not _hero_place_reported:
 			_hero_place_reported = true
 			var data := _sim.interior.cell_data(Vector2i(floori(p.cell.x), floori(p.cell.y)), _sim.interior.support_ref())
@@ -5206,9 +5914,9 @@ func _resolve_player_type() -> int:
 ## Attachments/remote-player suppression must supply their actual predicates
 ## when those actor states exist; this call does not pretend they exist now.
 func _update_native_actor(pv: PlayerView, cell: Vector2, heading: Vector2,
-		support_ref: int) -> void:
+		support_ref: int, support_layer: int) -> void:
 	if pv.node != null and _view != null:
-		_view.place_actor(pv.node, pv.actor_type, cell, support_ref)
+		_view.place_actor(pv.node, pv.actor_type, cell, support_ref, support_layer)
 	if _sim.interior == null:
 		return
 	var base_height := 0.0
@@ -5225,41 +5933,19 @@ func _update_native_actor(pv: PlayerView, cell: Vector2, heading: Vector2,
 		ACTOR_SHADOW_DETAIL, false, false)
 
 
-## THE HERO'S ACTION, chosen once per frame from what the sim actually did.
-##
-## Retail's own clip pick is a state machine with far more in it than this --
-## attacking, casting, being hit, dying -- and none of those states exist in
-## the port yet: the encounter resolves swings as arithmetic with no clock, so
-## there is nothing to time an ATTACK clip against. What DOES exist is
-## movement, so this drives the one distinction the sim can currently justify
-## and refuses to invent the rest.
-##
-## WALK, NEVER RUN. Both clips exist on every class body, but the port has a
-## single walk speed (Movement.CELLS_PER_SECOND, measured in row 1013), so
-## there is no measured threshold to switch on and picking one would be a
-## tuning decision dressed as a port. Row 1053.
+## Render the committed controls; movement and bank selection never depend
+## on a render-frame position comparison.
 func _drive_hero_action(p: ActorState) -> void:
-	if _anim_rigs == null:
-		return
-	var moving := _last_player_cell.is_finite() \
-		and _last_player_cell.distance_squared_to(p.cell) > MOVING_EPSILON * MOVING_EPSILON
-	_last_player_cell = p.cell
-	var want := "WALK" if moving else "IDLE"
-	if want == _player_view.action:
-		return
-	var was: String = _player_view.action
-	# PRINTED ON THE TRANSITION ONLY, never per frame. A refused switch is
-	# printed too and says so, because a body that cannot walk holding its idle
-	# is a fact about the model map (SERAPHIM.GRN resolves no WALK, row 1053)
-	# and looks identical on screen to this code not running at all.
-	var ok := _player_view.play_action(_anim_models, _anim_rigs, want)
-	if ok and want == "IDLE" and _anim_phase >= 0.0:
-		# The fitted spawn phase (row 1191): retail's hero does not idle from
-		# phase 0; the sweep against her own frames pins this constant.
-		var mv := _player_view.node as ModelView
-		if mv != null:
-			mv.seek_anim(_anim_phase * maxf(0.001, mv.anim_length))
-	print("hero_action\t%s->%s\t%s" % [was, want, "playing" if ok else "refused"])
+	if _cam != null:
+		_cam.movement_active = p.movement_phase == 1 or p.movement_phase == 2
+	if _anim_models != null and _animate_player and p.native_motion != null and not _scenario_visual_frozen:
+		if not _player_view.apply_native_motion(_anim_models, _pickup_motion if _pickup_motion != null else p.native_motion):
+			push_error("hero refused its authored native control state")
+	if _session != null and not _player_view.update_native_recovery_glow(
+			int(p.native_runtime["action96"]), float(p.native_runtime["action104"]),
+			_session.ambient.clock_ms):
+		push_error("hero recovery glow lacks its actual mounted model texture")
+		get_tree().quit(1)
 
 
 ## Exports the hero's full scene tree to glTF (.glb) for Bevy.
@@ -5446,3 +6132,622 @@ func _export_mesh_children(node: Node, f: FileAccess, m: FileAccess, out_path: S
 				_ex_n += norms.size()
 				_ex_surf += 1
 		_export_mesh_children(child, f, m, out_path)
+
+
+## Native corpse FX use retained raw cWorldPosition integers and the actual
+## composed source pose, not the camera pick plane or a neighboring open cell.
+func _native_corpse_floor(actor: ActorState, delta: Vector3, mode: String) -> Dictionary:
+	if actor == null or _world == null or _sim == null or _sim.interior == null \
+			or not actor.native_movement.positioned or not delta.is_finite():
+		return {"error": "native corpse floor requires its actual registered actor/world/support"}
+	var raw := actor.native_movement.world_position
+	var height := _native_corpse_height(raw, actor.support_ref)
+	if not is_finite(height):
+		return {"error": "native corpse actor height132 is unavailable"}
+	var native_xy := PlayerView.NativeActorShadow.lattice_to_native(Vector2(raw))
+	var position := Vector3(native_xy.x, native_xy.y, height)
+	var layer := actor.support_layer
+	var support := actor.support_ref
+	if mode == "world_floor0":
+		position += delta
+		var converted := PlayerView.NativeActorShadow.native_to_lattice(position)
+		if not converted.is_finite():
+			return {"error": "native80D79D6 conversion is nonfinite"}
+		raw = Vector2i(int(converted.x), int(converted.y))
+		layer = 0
+		support = 0
+		var cell := Movement.native_cell(raw)
+		var sector_id := _world.native_id_at(cell.x / Sacred.SECT, cell.y / Sacred.SECT)
+		if sector_id == 0:
+			return {"ok": true, "admitted": false, "raw_position": raw,
+				"position": position, "height": height, "layer": layer, "support_ref": support}
+		height = _native_corpse_height(raw, 0)
+		if not is_finite(height):
+			return {"error": "native80EDE18 admitted base floor data is unavailable"}
+	elif mode == "pose_world":
+		position += delta
+	elif mode != "actor_origin":
+		return {"error": "native corpse floor mode is not an admitted source operation"}
+	var out := {"ok": true, "admitted": true, "raw_position": raw,
+		"position": position, "height": height, "layer": layer, "support_ref": support}
+	if mode != "actor_origin":
+		var tint: Dictionary = _view.native_corpse_diffuse(raw) if _view != null \
+			else {"error": "native corpse source environment is not mounted"}
+		if tint.has("error"):
+			return tint
+		out["diffuse"] = int(tint["diffuse"])
+	return out
+
+
+func _native_corpse_height(raw: Vector2i, support_ref: int) -> float:
+	if _sim == null or _sim.interior == null:
+		return NAN
+	var base := 0.0
+	if support_ref != 0:
+		var support := _shadow_statics.blob(support_ref) if _shadow_statics != null else PackedByteArray()
+		if support.size() <= 51:
+			return NAN
+		base = float(support[51]) * 28.0
+	var cell := Movement.native_cell(raw)
+	var data: PackedByteArray = _sim.interior.cell_data(cell, support_ref)
+	return PlayerView.NativeActorShadow.support_height_native(raw, data, 0, base)
+
+
+func _native_corpse_to_port(point: Vector3) -> Vector3:
+	return PlayerView.NativeActorShadow.model_to_port() * point
+
+
+func _native_corpse_source_screen(raw: Vector2i) -> Vector2:
+	return Vector2(PlayerView.NativeActorShadow.LATTICE_X.x * raw.x \
+			+ PlayerView.NativeActorShadow.LATTICE_Y.x * raw.y,
+		PlayerView.NativeActorShadow.LATTICE_X.y * raw.x \
+			+ PlayerView.NativeActorShadow.LATTICE_Y.y * raw.y)
+
+
+func _mount_native_corpse_consumers() -> String:
+	if _session == null or _view == null or _cam == null or _sectors == null \
+			or _session.start_class != "type_npc_seraphim" or not _campaign.is_empty():
+		return ""
+	if _native_corpse_bound_session == _session:
+		return ""
+	if _native_corpse_fx_view != null:
+		_native_corpse_fx_view.dispose()
+	if is_instance_valid(_native_corpse_audio):
+		_native_corpse_audio.dispose()
+		_native_corpse_audio.queue_free()
+	_native_corpse_bindings.clear()
+	var context := _session.native_source_context
+	if not context.has(NativeCorpseEnvironment.CONTEXT_KEY):
+		if _restored_on_boot:
+			return "saved ordinary corpse continuation lacks its source environment owner"
+		var environment: Dictionary = NativeCorpseEnvironment.new_game(_install_ref)
+		if environment.has("error"):
+			return str(environment["error"])
+		context[NativeCorpseEnvironment.CONTEXT_KEY] = environment["state"]
+	var problem := _bind_native_corpse_environment()
+	if problem != "":
+		return problem
+	var clock := float(_session.ambient.clock_ms) * 0.001
+	_native_corpse_audio = NativeCorpseAudio.new()
+	add_child(_native_corpse_audio)
+	var audio: Dictionary = _native_corpse_audio.configure(
+		Sacred.Pak.new(_install_ref.path_join("pak/sound.pak")), _retail_settings,
+		_native_corpse_listener, _native_corpse_emitter, clock)
+	if audio.has("error"):
+		return str(audio["error"])
+	_native_corpse_fx_view = NativeCorpseFxView.new()
+	var view_ready: Dictionary = _native_corpse_fx_view.configure(_tex_pak_ref,
+		Callable(_native_corpse_audio, "play"))
+	if view_ready.has("error"):
+		return str(view_ready["error"])
+	view_ready = _native_corpse_fx_view.bind(
+		Callable(_view, "register_native_corpse_fx"), Callable(_view, "remove_native_corpse_fx"),
+		_native_corpse_to_port, PlayerView.NativeActorShadow.CAMERA.inverse(),
+		Callable(_view, "native_corpse_fx_target"))
+	if view_ready.has("error"):
+		return str(view_ready["error"])
+	_native_corpse_fx = NativeCorpseFxOwner.new()
+	var owner := "native-corpse:" + _session.start_class + ":" \
+		+ str(_session.content_identity().get("sha256", ""))
+	var configured: Dictionary = _native_corpse_fx.configure(owner, clock,
+		Callable(_session.ambient, "draw"), _native_corpse_floor, _native_corpse_metadata,
+		Callable(_native_corpse_fx_view, "accept"), _native_corpse_create,
+		_native_corpse_preflight, Callable(_view, "native_corpse_diffuse"))
+	if configured.has("error"):
+		return str(configured["error"])
+	problem = _session.bind_native_corpse_fx(_native_corpse_fx, _consume_native_corpse_effect)
+	if problem != "":
+		return problem
+	_native_corpse_bound_session = _session
+	_native_corpse_last_tick = _sim.tick
+	for id: int in _registry.ids():
+		var actor := _registry.get_actor(id)
+		if actor.native_type in [1, 313, 308]:
+			var bound := _bind_native_corpse_body(actor)
+			if bound.has("error"):
+				return str(bound["error"])
+	return ""
+
+
+func _bind_native_corpse_environment() -> String:
+	if _session == null or _cam == null or _sectors == null or _view == null:
+		return "native corpse environment requires actual session/camera/sector owners"
+	var source_sector := Sacred.Sectors.sector_of(_focus_cell())
+	var origin := Vector2i(int(_cam.position.x), int(-_cam.position.y))
+	var profile: Dictionary = NativeCorpseEnvironment.profile(
+		_session.native_source_context[NativeCorpseEnvironment.CONTEXT_KEY],
+		_sectors, source_sector, origin)
+	if profile.has("error"):
+		return str(profile["error"])
+	if not ActorState._source_data_only(profile["profile"]):
+		return "native FX environment profile is not data-only"
+	var configured: Dictionary = _view.configure_native_corpse_environment(
+		profile["profile"], _native_corpse_source_screen)
+	return str(configured["error"]) if configured.has("error") else ""
+
+
+func _bind_native_corpse_body(actor: ActorState) -> Dictionary:
+	var view: PlayerView = _player_view if actor.id == _player_id else _scripted_views.get(actor.id)
+	if view == null or not is_instance_valid(view.node) or not view.node is ModelView:
+		return {"error": "native corpse effect requires its actual mounted rendered body%d" % actor.id}
+	var model: ModelView = view.node
+	var identity := Vector2i(actor.native_reference, actor.native_corpse.generation)
+	if _native_corpse_bindings.get(actor.id) == identity \
+			and _native_corpse_bindings.get(-actor.id) == model.get_instance_id():
+		return {"ok": true}
+	var bound: Dictionary = _native_corpse_fx.bind(actor.id, actor.native_reference, actor.native_type,
+		Callable(model, "native_corpse_pose"), Callable(model, "native_corpse_surface"),
+		Callable(model, "native_corpse_part"), actor)
+	if bound.has("error"):
+		return bound
+	_native_corpse_bindings[actor.id] = identity
+	_native_corpse_bindings[-actor.id] = model.get_instance_id()
+	return {"ok": true}
+
+
+func _native_corpse_metadata(actor: ActorState) -> Dictionary:
+	return NativeCorpseMetadata.context(_session, actor)
+
+
+func _native_corpse_preflight(effect: Dictionary) -> Dictionary:
+	var ready: Dictionary = _native_corpse_audio.preflight(effect)
+	if ready.has("error"):
+		return ready
+	return _native_corpse_fx_view.preflight(effect)
+
+
+func _native_corpse_create(actor: ActorState, type: int, raw: Vector2i,
+		layer: int, support: int) -> Dictionary:
+	var admitted: Dictionary = NativeObjectPopulation.admit_producer(
+		_session.native_source_context, "corpse_fx", type, _session._native_items)
+	if admitted.has("error"):
+		return admitted
+	var cell := Movement.native_cell(raw)
+	var sector_id := _world.native_id_at(cell.x / Sacred.SECT, cell.y / Sacred.SECT)
+	if sector_id == 0:
+		return {"error": "native corpse effect factory has no admitted actual sector"}
+	var reference := _session.native_next_reference
+	var placement: Dictionary = NativeObjectPopulation.corpse_fx_row(
+		type, raw, layer, support, reference, sector_id, _session._native_items)
+	if placement.has("error"):
+		return placement
+	var row: Dictionary = placement["row"]
+	_session._allocate_native_reference()
+	var birth: Dictionary = NativeObjectPopulation.record_birth(_session.native_source_context,
+		row, "corpse_fx", {"scope": "native-corpse:%d:%d" % [actor.native_reference, actor.native_corpse.generation],
+			"offset": type, "executed": true}, _session._native_items)
+	if birth.has("error"):
+		return birth
+	return {"ok": true, "reference": reference}
+
+
+func _consume_native_corpse_effect(actor: ActorState, operation: String, operand: Variant) -> Dictionary:
+	var problem := _bind_native_corpse_environment()
+	if problem != "":
+		return {"error": problem}
+	var bound := _bind_native_corpse_body(actor)
+	if bound.has("error"):
+		return bound
+	var view: PlayerView = _player_view if actor.id == _player_id else _scripted_views[actor.id]
+	if not view.apply_native_motion(_session.native_models(), actor.native_motion):
+		return {"error": "native corpse effect cannot sample its actual actor control"}
+	_update_native_actor(view, actor.cell, actor.facing, actor.support_ref, actor.support_layer)
+	var advanced: Dictionary = _native_corpse_fx.update(float(_session.ambient.clock_ms) * 0.001)
+	if advanced.has("error"):
+		return advanced
+	return _native_corpse_fx.consume(actor, operation, operand)
+
+
+func _native_corpse_emitter(reference: int) -> Dictionary:
+	var context := _session.native_source_context
+	for row: Dictionary in context.get(NativeObjectPopulation.ROWS_KEY, []):
+		if int(row["source_reference"]) == reference:
+			return {"ok": true, "present": true, "reference": reference, "raw_position": row["position"]}
+	return {"ok": true, "present": false, "reference": reference}
+
+
+func _native_corpse_listener() -> Dictionary:
+	if _cam == null:
+		return {"error": "native fountain audio requires the actual current camera"}
+	var cell := IsoCamera.world_to_cell(Vector2(_cam.position.x, _cam.position.y) - IsoCamera.VIEW_ORIGIN)
+	return {"ok": true, "camera_raw": Movement.cell_to_world(cell),
+		"source_zoom": _cam.zoom_scale(), "camera": _cam}
+
+
+## One native calendar transition per actual source update. FX/audio advance at
+## the session's retained clock, never a render-only wall-clock callback.
+func _advance_native_corpse_consumers(elapsed: float) -> String:
+	if _native_corpse_bound_session != _session or _native_corpse_fx == null:
+		return ""
+	if _native_corpse_last_tick == _sim.tick:
+		return ""
+	_native_corpse_last_tick = _sim.tick
+	var context := _session.native_source_context
+	var environment: Dictionary = NativeCorpseEnvironment.advance(
+		context[NativeCorpseEnvironment.CONTEXT_KEY], elapsed)
+	if environment.has("error"):
+		return str(environment["error"])
+	context[NativeCorpseEnvironment.CONTEXT_KEY] = environment["state"]
+	var problem := _bind_native_corpse_environment()
+	if problem != "":
+		return problem
+	for id: int in _registry.ids():
+		var actor := _registry.get_actor(id)
+		if actor.native_type in NATIVE_CORPSE_BODY_TYPES:
+			var bound := _bind_native_corpse_body(actor)
+			if bound.has("error"):
+				return str(bound["error"])
+	var clock := float(_session.ambient.clock_ms) * 0.001
+	var advanced: Dictionary = _native_corpse_fx.update(clock)
+	if advanced.has("error"):
+		return str(advanced["error"])
+	problem = _reconcile_native_corpse_presence()
+	if problem != "":
+		return problem
+	var audio: Dictionary = _native_corpse_audio.update(clock)
+	return str(audio["error"]) if audio.has("error") else ""
+
+
+func _reconcile_native_corpse_presence() -> String:
+	var active := {}
+	for effect: Dictionary in _native_corpse_fx.effects():
+		var reference := int(effect["effect_reference"])
+		active[reference] = effect
+	for delivery: Dictionary in _native_corpse_fx.pending_deliveries().values():
+		var effect: Dictionary = delivery["effect"]
+		active[int(effect["effect_reference"])] = effect
+	var context := _session.native_source_context
+	if not context.has(NativeObjectPopulation.ROWS_KEY):
+		return ""
+	var references: Array[int] = []
+	for row: Dictionary in context[NativeObjectPopulation.ROWS_KEY]:
+		if row["producer"] != "corpse_fx":
+			continue
+		var reference := int(row["source_reference"])
+		if not active.has(reference):
+			references.append(reference)
+		elif int(active[reference]["type"]) == 908:
+			# Source linked908 copies the actual owner's registered position.
+			row["position"] = active[reference]["raw_position"]
+			row["layer"] = int(active[reference]["layer"])
+			var cell := Movement.native_cell(row["position"])
+			var sector_id := _world.native_id_at(cell.x / Sacred.SECT, cell.y / Sacred.SECT)
+			if sector_id == 0:
+				return "native attached fountain lost its actual registered sector"
+			row["sector_id"] = sector_id
+	for reference: int in references:
+		var retired: Dictionary = NativeObjectPopulation.retire(context, reference)
+		if retired.has("error"):
+			return str(retired["error"])
+	return ""
+
+func _apply_player_settings(_values: Dictionary) -> void:
+	if PlayerSettings.active.is_empty():
+		return
+	if _retail_settings != null:
+		PlayerSettings.apply_retail(_retail_settings)
+	get_viewport().msaa_3d = Viewport.MSAA_4X if PlayerSettings.active["antialiasing"] else Viewport.MSAA_DISABLED
+	if not get_viewport().size_changed.is_connected(_layout_scaled_presentations):
+		get_viewport().size_changed.connect(_layout_scaled_presentations)
+	_layout_scaled_presentations()
+	if _session != null:
+		_session.ambient.detail_level = int(PlayerSettings.active["detail"])
+		_session.native_source_context["blood_enabled"] = bool(PlayerSettings.active["blood"])
+		if not _session.item_picked_up.is_connected(_on_item_picked_up):
+			_session.item_picked_up.connect(_on_item_picked_up)
+	if _native_corpse_audio != null and _retail_settings != null:
+		var audio: Dictionary = _native_corpse_audio.update_preferences(_retail_settings)
+		if audio.has("error"):
+			_show_world_refusal({"ok": false, "error": audio["error"]})
+	if _hud != null and _session != null:
+		if _area_map == null:
+			_area_map = preload("res://view/exploration_map.gd").new()
+			_area_map.position = Vector2(preload("res://view/exploration_map.gd").RECT.position)
+			# SDL keydown TAB opens; keyup closes (80551F8). No toggle.
+			_area_map.visible = false
+			_hud.get_node("Taskbar").add_child(_area_map)
+		_area_map.configure(_world, _session)
+		_area_map.preferences(bool(PlayerSettings.active["explore"]), float(PlayerSettings.active["map_opacity"]))
+
+
+func _on_item_picked_up() -> void:
+	if not PlayerSettings.active.get("pickup_animation", true) or _player_view == null or _anim_models == null:
+		return
+	var actor := _registry.get_actor(_player_id)
+	if actor == null or actor.native_motion == null or actor.movement_phase != 0:
+		return
+	if actor.native_motion.descriptor(172).is_empty():
+		return # Some owned bodies, including the supplied Dwarf, have no pickup descriptor.
+	_pickup_motion = ActorMotion.new()
+	if not _pickup_motion.configure(_anim_models, actor.native_motion.model_entry,
+			actor.native_motion.weapon_mode, actor.native_motion.mode,
+			actor.native_motion.game_speed, 1.0).is_empty():
+		_pickup_motion = null
+		return
+	_pickup_motion._replace(172, 1.0, 1)
+	_pickup_motion._sample_initial()
+
+
+func _update_player_preferences(delta: float) -> void:
+	if not _startup_ready or _world_input_blocked() or _session == null or not _session.game_active or _session.hero_dead:
+		return
+	if _area_map != null:
+		_area_map.update_hero()
+	var actor := _registry.get_actor(_player_id)
+	if _pickup_motion != null:
+		_pickup_motion.advance(delta)
+		if actor == null or actor.movement_phase != 0 or _pickup_motion.elapsed >= float(_pickup_motion.control_window()["end"]):
+			_pickup_motion = null
+	_collection_elapsed += delta
+	if _collection_elapsed >= 0.25 and actor != null and actor.movement_phase == 0:
+		_collection_elapsed = 0.0
+		if int(actor.native_runtime.get("state336", 0)) == 0:
+			var result := _session.collect_nearby(int(PlayerSettings.active.get("pickup", 0)))
+			if not result.get("ok", false):
+				_show_world_refusal(result)
+	if PlayerSettings.active.get("track_enemy", false) and _tracked_enemy != ActorRegistry.INVALID_ID \
+			and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		var target := _registry.get_actor(_tracked_enemy)
+		var target_view: PlayerView = _scripted_views.get(_tracked_enemy)
+		if target != null and target.hp > 0 and target_view != null and is_instance_valid(target_view.node):
+			for box: Dictionary in _view.actor_pick_boxes():
+				if int(box["model_id"]) == target_view.node.get_instance_id():
+					var rect: Rect2i = box["rect"]
+					get_viewport().warp_mouse(Vector2(rect.position + rect.size / 2))
+					break
+	if not PlayerSettings.active.get("autosave", false):
+		return
+	_autosave_elapsed += delta
+	if _autosave_elapsed < float(PlayerSettings.active.get("autosave_interval", 180)):
+		return
+	_autosave_elapsed = 0.0
+	var path := "user://saves/autosave-%s-%s.json" % [_start_class, "underworld" if _campaign == "underworld" else "ancaria"]
+	var problem: String = await _write_save(path, _session.snapshot())
+	if not problem.is_empty():
+		_show_world_refusal({"ok": false, "error": "Autosave: " + problem})
+
+var _hero_panel
+var _enemy_health
+var _hud_elapsed := 0.0
+var _hud_art_id := 0
+var _world_map
+
+func _on_hud_action(action: String) -> void:
+	if not _startup_ready or _session == null or _persistence_panel.visible: return
+	if _dialogue_view != null and _dialogue_view.blocks_world_input(): return
+	if action == "pause":
+		_open_persistence("pause")
+	elif action == "inventory":
+		_ui_paused = false
+		if _hero_panel != null: _hero_panel.visible = false
+		_inventory_panel.toggle()
+	elif action == "collect":
+		if not _world_input_blocked(): _show_world_refusal(_session.request_collect_nearest())
+	elif action == "map":
+		_inventory_panel.visible = false
+		_hero_panel.visible = false
+		_ui_paused = true
+		_world_map.configure(_session, _tex_pak_ref, _hud.ui_elements(_install_ref, _tex_pak_ref), _install_ref, _hud.get_node("Taskbar"))
+		_world_map.open()
+	else:
+		_inventory_panel.visible = false
+		_ui_paused = true
+		_hero_panel.open({"character": 0, "journal": 1, "arts": 2}[action], _session.hud_state())
+	_sync_ui_input_gate()
+
+func _on_hud_potion(index: int) -> void:
+	if _world_input_blocked() or _session == null: return
+	var reason := _session.use_potion(index)
+	_show_world_refusal({"ok": reason.is_empty(), "error": reason})
+	_refresh_inventory()
+	_hud_elapsed = 1.0
+
+func _on_hud_art_selected(id: int) -> void:
+	var reason := _session.select_art(id)
+	if not reason.is_empty():
+		_show_world_refusal({"ok": false, "error": reason})
+		return
+	_hero_panel.close()
+	_hud_elapsed = 1.0
+
+func _hovered_enemy() -> int:
+	if _view == null or _session == null: return ActorRegistry.INVALID_ID
+	var models := {}
+	for id: int in _scripted_views:
+		var model: PlayerView = _scripted_views[id]
+		if model != null and is_instance_valid(model.node): models[model.node.get_instance_id()] = id
+	var pointer := get_viewport().get_mouse_position()
+	for box: Dictionary in _view.actor_pick_boxes():
+		var id := int(models.get(int(box["model_id"]), ActorRegistry.INVALID_ID))
+		if _session.is_hostile(id) and (box["rect"] as Rect2).has_point(pointer): return id
+	return ActorRegistry.INVALID_ID
+
+var _world_names: Control
+var _name_resources: Sacred.Resources
+
+func _definition_label(type: int) -> String:
+	if _name_resources == null:
+		_name_resources = Sacred.Resources.new(_install_ref.path_join("scripts/us/global.res"))
+	var ref := _session.native_items().base_name_reference(type)
+	if ref < 0 or ref == 0: return ""
+	if ref >= 0x80000000: ref -= 0x100000000
+	return Sacred.Resources.presentation_text(_name_resources.by_id(ref))
+
+func _update_world_names() -> void:
+	if _hud == null: return
+	if not Input.is_key_pressed(KEY_ALT) and _world_names == null: return
+	if _world_names == null:
+		_world_names = preload("res://view/world_names.gd").new(_install_ref)
+		_hud.add_child(_world_names)
+	var rows: Array[Dictionary] = []
+	if Input.is_key_pressed(KEY_ALT) and not _world_input_blocked() and _view != null:
+		var models := {}
+		for id: int in _scripted_views:
+			var model: PlayerView = _scripted_views[id]
+			if model != null and is_instance_valid(model.node):
+				models[model.node.get_instance_id()] = id
+		for box: Dictionary in _view.actor_pick_boxes():
+			var actor := _registry.get_actor(int(models.get(int(box["model_id"]),0)))
+			if actor == null: continue
+			var name := _definition_label(actor.native_type)
+			if not name.is_empty():
+				var rect: Rect2 = box["rect"]
+				rows.append({"name":name,"at":Vector2(rect.get_center().x,rect.position.y)})
+		for id: int in _loot_views:
+			var item := _session.items.instance(id)
+			var model: PlayerView = _loot_views[id]
+			if item == null or item.location != ItemInstances.Location.GROUND or not is_instance_valid(model.node) or not model.node.is_visible_in_tree(): continue
+			var rect := _screen_bounds(model._mesh)
+			var name := _definition_label(item.definition_id)
+			if not name.is_empty(): rows.append({"name":name,"at":Vector2(rect.get_center().x,rect.position.y)})
+	_world_names.update_rows(rows)
+
+func _cast_hud_art() -> void:
+	if _world_input_blocked() or _session == null: return
+	var target := _hovered_enemy()
+	if target == ActorRegistry.INVALID_ID: target = _tracked_enemy
+	var result: Dictionary = _session.cast_selected_art(target)
+	_show_world_refusal(result)
+	_hud_elapsed = 1.0
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
+		if not _world_input_blocked() and _startup_ready:
+			_cast_hud_art()
+			get_viewport().set_input_as_handled()
+	# 80C76E8: middle mouse down shows UI_WND_OVERVIEWMAP (message 17) while held.
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_MIDDLE and event.pressed:
+		if _area_map != null and not _world_input_blocked() and _startup_ready:
+			_show_area_map()
+			get_viewport().set_input_as_handled()
+
+
+func _show_area_map() -> void:
+	_area_map.visible = true
+	_area_map.update_hero()
+
+
+var _confusion_effects: Dictionary = {}
+var _quest_markers: Control
+func _update_working_hud(delta: float) -> void:
+	_hud_elapsed += delta
+	if _hud_elapsed < 0.1 or _hud == null or _session == null or not _startup_ready: return
+	_hud_elapsed = 0.0
+	var state := _session.hud_state()
+	_hud.set_live_state(state)
+	_hud.set_day_minutes(int(_session.day_seconds / 60.0))
+	_hud.set_compass(_session.compass_slots())
+	_hud.set_weapon(_session.native_models(), _tex_pak_ref, _session.native_items(),
+		_session.native_weapons(), _session.hero_weapon_definition())
+	# Unspent level-up points (the port tracks skill points; attributes are
+	# allocations, not a pool).
+	_hud.set_levelup(_session.hero_skill_points > 0)
+	_hud.set_tooltip_state(int(state["hp"]), int(state["hp_max"]), _session.hero_effect_lines())
+	var lvl := int(state["level"])
+	var xp_lo := Progression.xp_threshold(lvl - 1)
+	var xp_hi := int(state["next_xp"])
+	_hud.set_xp_fraction(0.0 if xp_hi <= xp_lo else clampf(float(int(state["xp"]) - xp_lo) / float(xp_hi - xp_lo), 0.0, 1.0))
+	_update_confusion_effects()
+	if _hero_panel.visible: _hero_panel.refresh(state)
+	var chosen: Dictionary = state["art"]
+	if not chosen.is_empty() and _hud_art_id != int(chosen["id"]):
+		_hud_art_id = int(chosen["id"])
+		_hud.set_art_slot(_hud.ui_elements(_install_ref, _tex_pak_ref), chosen["elements"],
+			Regen.fraction(chosen["remaining"], chosen["total"]))
+	_enemy_health.visible = false
+	if _world_input_blocked(): return
+	var target := _hovered_enemy()
+	if target == ActorRegistry.INVALID_ID: target = _tracked_enemy
+	var actor := _registry.get_actor(target)
+	if actor == null or actor.hp <= 0: return
+	var model: PlayerView = _scripted_views.get(target)
+	if model == null or not is_instance_valid(model.node): return
+	for box: Dictionary in _view.actor_pick_boxes():
+		if int(box["model_id"]) == model.node.get_instance_id():
+			var rect: Rect2 = box["rect"]
+			_enemy_health.update_target(_session._native_items.name_of(actor.native_type),
+				actor.hp, actor.hp_max, Vector2(rect.get_center().x, rect.end.y - 8))
+			return
+
+func _on_hero_panel_closed() -> void:
+	_ui_paused = _persistence_panel != null and _persistence_panel.visible
+	_sync_ui_input_gate()
+
+func _update_confusion_effects() -> void:
+	for effect: Control in _confusion_effects.values(): effect.visible = false
+	for id: int in _confusion_effects.keys():
+		var actor := _registry.get_actor(id)
+		if actor == null or not actor.native_runtime.has("confusion"):
+			_confusion_effects[id].queue_free()
+			_confusion_effects.erase(id)
+	var boxes := _view.actor_pick_boxes()
+	for id: int in _scripted_views:
+		var actor := _registry.get_actor(id)
+		if actor == null or actor.hp <= 0 or not actor.native_runtime.has("confusion"): continue
+		var model: PlayerView = _scripted_views[id]
+		if not is_instance_valid(model.node): continue
+		for box: Dictionary in boxes:
+			if model.node.get_instance_id() != int(box["model_id"]): continue
+			if not _confusion_effects.has(id):
+				var effect := preload("res://view/confusion_effect.gd").new()
+				_enemy_health.get_parent().add_child(effect)
+				_confusion_effects[id] = effect
+			_confusion_effects[id].update_actor(box["rect"], float(actor.native_runtime["confusion"]["remaining"]))
+			break
+
+func _update_quest_markers(delta: float) -> void:
+	if _quest_markers == null: return
+	_quest_markers.visible = _startup_ready and _session != null and _view != null
+	if not _quest_markers.visible: return
+	var states := _session.quest_marker_states()
+	var models: Dictionary[int, int] = {}
+	for id: int in states:
+		var model: PlayerView = _scripted_views.get(id)
+		if model != null and is_instance_valid(model.node):
+			models[model.node.get_instance_id()] = id
+	var bounds: Dictionary[int, Rect2] = {}
+	for box: Dictionary in _view.actor_pick_boxes():
+		var id := int(models.get(int(box["model_id"]), 0))
+		if id != 0: bounds[id] = Rect2(box["rect"])
+	_quest_markers.update_markers(states, bounds, _ui_scale, delta)
+
+func _layout_scaled_presentations() -> void:
+	var viewport_size := get_viewport().get_visible_rect().size
+	var magnified := get_window().content_scale_factor > 1.0
+	if _dialogue_view != null:
+		var layer := _dialogue_view.get_parent() as CanvasLayer
+		layer.transform = Transform2D.IDENTITY
+		if magnified and _dialogue_view.size.x > 0 and _dialogue_view.size.y > 0:
+			var fit := minf(1.0, minf((viewport_size.x - 32.0) / _dialogue_view.size.x,
+				(viewport_size.y - 32.0) / _dialogue_view.size.y))
+			var transform := Transform2D.IDENTITY.scaled(Vector2.ONE * fit)
+			transform.origin = viewport_size * 0.5 - (_dialogue_view.position + _dialogue_view.size * 0.5) * fit
+			layer.transform = transform
+	if _script_presentation != null:
+		var layer := _script_presentation.get_parent() as CanvasLayer
+		layer.transform = Transform2D.IDENTITY
+		if magnified:
+			var fit := minf(viewport_size.x / 1024.0, viewport_size.y / 768.0)
+			var transform := Transform2D.IDENTITY.scaled(Vector2.ONE * fit)
+			transform.origin = (viewport_size - Vector2(1024,768) * fit) * 0.5
+			layer.transform = transform

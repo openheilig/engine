@@ -20,8 +20,6 @@ extends "res://checks/check.gd"
 ## rule's PROMISES rather than re-implementing its search and agreeing with
 ## itself. Three of them would each, alone, fail if the equality rule were
 ## reinstated or if positional pairing were adopted.
-const WANT_DECLARE := 971
-
 ## 802 until the geometric tiebreaker landed in Models._pair_by_geometry, 920
 ## until the FILE'S OWN pairing was found (row 1009): each FormMesh's payload
 ## int is a 1-based all-mesh reference, so the pairing stopped being a search.
@@ -29,9 +27,7 @@ const WANT_DECLARE := 971
 ## 1567 entries with pair inputs, agrees with the strict rule on every one of
 ## the 1349 it decides alone (bonepair_check enforces both), and turns the 79
 ## entries BOTH fallbacks refused -- DUNKELELVE.GRN among them -- into decodes.
-## 971 declare, 955 decode; the 16 remaining refusals are weight-stream
-## defects, not pairing ones.
-const WANT_DECODE := 955
+## All structurally valid declared streams must decode without losing influences.
 
 ## The entry that refutes POSITIONAL pairing. Three meshes needing 27, 3 and 12
 ## bones, whose sections appear in the directory as 12, 27, 3 -- so a reader
@@ -65,23 +61,66 @@ func _init() -> void:
 	assert(install != "", "no retail install found; pass --install=/path/to/install")
 	var models := Sacred.Models.new(Sacred.Pak.new(install.path_join("pak/models.pak")))
 	assert(models.count() > 0, "models.pak did not open")
+	_mixed(models)
+	_mixed_single_group(models)
 
 	var census := _census(models)
-	assert(census["declare"] == WANT_DECLARE,
-		"weight-declaring entries moved: want %d, got %d" % [WANT_DECLARE, census["declare"]])
-	assert(census["decode"] == WANT_DECODE,
-		"decoding entries moved: want %d, got %d -- a pairing change must be measured, not noticed"
-			% [WANT_DECODE, census["decode"]])
+	expect(census["decode"] == census["declare"],
+		"valid declared weight streams were refused: decoded %d of %d"
+			% [census["decode"], census["declare"]])
 
 	_fits(models, census)
 	_prefix(models, census)
 	_positional(models)
 	_ambiguous(models)
+	_wide(models)
 
 	print("weights_check OK declare=%d decode=%d refused=%d prefix_users=%d" % [
 		census["declare"], census["decode"], census["declare"] - census["decode"],
 		census["prefix"]])
 	finish(0)
+
+
+func _mixed(models: Sacred.Models) -> void:
+	var entry := models.index_of("GIGANT_SPIDER.GRN")
+	expect(models.has_mesh_weights(entry), "an empty orphan mesh must not hide the body's real weights")
+	var blocks := models.mesh_weights(entry)
+	if not expect(blocks.size() == 2, "mixed body must retain both source mesh dispositions"):
+		return
+	expect(int(blocks[0]["count"]) > 0 and not blocks[0]["weights"].is_empty(),
+		"mixed body must preserve its deforming mesh's stored influences")
+	expect(int(blocks[1]["count"]) == 0 and blocks[1]["weights"].is_empty(),
+		"empty orphan mesh must not acquire fabricated influences")
+	var view := ModelView.new()
+	root.add_child(view)
+	expect(view.setup(models, entry, false), "mixed body must construct without drawing its unclaimed mesh")
+	expect(view.play_clip(models, models.native_motion_entry(entry, 1)),
+		"canonical spider idle must retain the weighted rig")
+	view.free()
+
+
+func _mixed_single_group(models: Sacred.Models) -> void:
+	for entry in [14, 727, 1250, 1276]:
+		var view := ModelView.new()
+		root.add_child(view)
+		if not expect(view.setup(models, entry, false),
+				"single-group mixed body %d must not merge orphan meshes" % entry):
+			view.free()
+			continue
+		var emitted := 0
+		for instance: MeshInstance3D in view.find_children("*", "MeshInstance3D", true, false):
+			for surface in instance.mesh.get_surface_count():
+				var arrays := instance.mesh.surface_get_arrays(surface)
+				var weights: PackedFloat32Array = arrays[Mesh.ARRAY_WEIGHTS]
+				var slots := weights.size() / (arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+				for vertex in arrays[Mesh.ARRAY_INDEX]:
+					var total := 0.0
+					for slot in slots:
+						total += weights[vertex * slots + slot]
+					expect(total > 0.0, "emitted mixed-body vertices require real source influences")
+					emitted += 1
+		expect(emitted > 0, "single-group mixed body must emit its declared weighted batch")
+		view.free()
 
 
 ## One pass over every rigged entry that declares weights.
@@ -101,6 +140,8 @@ func _census(models) -> Dictionary:
 			continue
 		decode += 1
 		for blk: Dictionary in w:
+			if int(blk["count"]) == 0:
+				continue
 			var bm: PackedInt32Array = blk["bone_map"]
 			var hi: int = blk["highest"]
 			# THE RULE'S OWN PROMISE. Every local index a mesh uses must land
@@ -162,3 +203,30 @@ func _ambiguous(models) -> void:
 		expect(models.has_mesh_weights(e), "%s no longer declares weights" % nm)
 		expect(models.mesh_weights(e).is_empty(),
 			"%s now decodes -- if a tiebreak resolved it, move it out of AMBIGUOUS deliberately" % nm)
+
+
+## Independent raw records: SERAGLOVES02 node957; preserve early vertices when
+## its first five-influence vertex promotes the block, then retain all seven.
+func _wide(models) -> void:
+	var blocks: Array[Dictionary] = models.mesh_weights(657)
+	if not expect(blocks.size() == 1, "valid five/seven-influence glove must decode"):
+		return
+	var block: Dictionary = blocks[0]
+	var slots: int = block["slots"]
+	var bones: PackedInt32Array = block["bones"]
+	var weights: PackedFloat32Array = block["weights"]
+	expect(slots == 8, "wide glove must retain all influences in an eight-slot stream")
+	for record in [
+		[0, [0], "0000803f"],
+		[60, [2, 9, 12, 13, 14], "80d0c73ec2171c3ec2171c3ec2171c3ec2171c3e"],
+		[255, [21, 31, 32, 33, 34, 35, 36], "03f7453e2bac093e2bac093e2bac093e2bac093e2bac093e2bac093e"]]:
+		var start: int = int(record[0]) * slots
+		var count: int = record[1].size()
+		expect(bones.slice(start, start + count) == PackedInt32Array(record[1]),
+			"wide glove vertex%d lost its stored local bone identities" % record[0])
+		expect(weights.slice(start, start + count).to_byte_array().hex_encode() == record[2],
+			"wide glove vertex%d changed stored weights" % record[0])
+		for slot in range(count, slots):
+			expect(weights[start + slot] == 0.0, "wide glove padding influences must remain zero")
+	for ordinary: Dictionary in models.mesh_weights(models.index_of("GLADIATOR.GRN")):
+		expect(ordinary["slots"] == 4, "ordinary streams must keep their four-slot layout")

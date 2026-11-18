@@ -8,11 +8,14 @@ extends RefCounted
 signal state_changed(trigger_id: int, previous: int, state: int)
 const Triggers := preload("res://formats/triggers.gd")
 enum State { EXTERIOR, INTERIOR }
-const APPROACH_CELLS := 6 # Existing door-destination search bound, not admission.
 
 var triggers: Triggers
 var _world: Sacred.World
 var _statics: Sacred.Statics
+## Immutable definition readers qualify native creature-only door transitions.
+## Missing definitions cannot grant an actor a child support.
+var _items: Sacred.Items
+var _creatures: Sacred.Creatures
 var _sectors: Dictionary = {}
 var _parents: Dictionary = {}
 var _region_bindings: Dictionary = {}
@@ -24,10 +27,13 @@ var _remembered_parent := 0
 var _support := 0
 var _layer := 0
 
-func _init(world: Sacred.World, statics: Sacred.Statics, trigger_records: Triggers) -> void:
+func _init(world: Sacred.World, statics: Sacred.Statics, trigger_records: Triggers,
+		items: Sacred.Items = null, creatures: Sacred.Creatures = null) -> void:
 	_world = world
 	_statics = statics
 	triggers = trigger_records
+	_items = items
+	_creatures = creatures
 	if triggers != null:
 		triggers.state_changed.connect(_on_state_changed)
 
@@ -89,6 +95,160 @@ func substate(parent_id: int, layer: int) -> int:
 
 func support_ref() -> int:
 	return _support
+
+func support_layer() -> int:
+	return _layer
+
+## Rebind persisted actor identity without changing restored raw trigger words.
+## A trigger mask is not an actor support ordinal or relation.
+func bind_focus_support(actual_support: int, layer: int) -> bool:
+	var parent_id := _support_parent(actual_support, layer)
+	if parent_id < 0:
+		return false
+	if parent_id != 0:
+		_register_parent(_statics.get_object(parent_id))
+	_support = actual_support
+	_layer = layer
+	_remembered_parent = parent_id
+	return true
+
+## Save validation is read-only: rejecting a relation cannot alter the live
+## focus actor, remembered parent or raw trigger masks.
+func support_is_valid(actual_support: int, layer: int) -> bool:
+	return _support_parent(actual_support, layer) >= 0
+
+func _support_parent(actual_support: int, layer: int) -> int:
+	if layer < 0 or layer >= 16 or actual_support < 0 or actual_support > 0xffffffff:
+		return -1
+	if actual_support == 0:
+		return 0
+	var child := _statics.get_object(actual_support)
+	if child.is_empty() or layer == 0:
+		return -1
+	var parent_id: int = child["parent"]
+	return parent_id if substate(parent_id, layer) == actual_support else -1
+
+## Prospective creature cell, LGP 0x080EE302: no parent flag releases the
+## support for this query; another authored parent selects the same ordinal.
+## Missing/outside child records fail closed, never use an overlapping grid.
+func navigation_cell(cell: Vector2i, actual_support: int, layer: int) -> PackedByteArray:
+	var base := cell_data(cell)
+	if base.is_empty() or actual_support == 0 or (base[30] & 1) == 0:
+		return _script_patch_flags(base, cell, layer)
+	var child := _statics.get_object(actual_support)
+	if child.is_empty():
+		return PackedByteArray()
+	var target := cell + Vector2i(base.decode_s8(28), base.decode_s8(29))
+	var target_base := cell_data(target)
+	if target_base.is_empty():
+		return PackedByteArray()
+	if (target_base[30] & 1) == 0:
+		return _script_patch_flags(base, cell, layer)
+	var parent := parent_for_cell(target)
+	if not parent.is_empty() and child["parent"] != parent["id"]:
+		actual_support = substate(parent["id"], layer)
+		if actual_support == 0:
+			return PackedByteArray()
+	return _script_patch_flags(cell_data(cell, actual_support), cell, layer)
+
+func _script_patch_flags(data: PackedByteArray, cell: Vector2i, layer: int) -> PackedByteArray:
+	if data.size() == Sacred.CELL and triggers != null and triggers.script_trigger_at(cell, layer) >= 0:
+		data[30] |= 4
+	return data
+
+## FillSector's source predicate is not ordinary movement admission: it has
+## no liquid-material/actor occupancy restriction. The first pass additionally
+## needs one complete cardinal length-three ray; the second needs only center.
+func ambient_admit(cell: Vector2i, require_ray: bool, type_id: int) -> bool:
+	if _creatures == null or type_id != 0 and not _creatures.has(type_id):
+		return false
+	var data := navigation_cell(cell, 0, 0)
+	if data.size() != Sacred.CELL or not _ambient_center(cell) \
+			or (data[30] & 2) != 0 and (_creatures.class_of(type_id) & 15) != 0:
+		return false
+	if not require_ray:
+		return true
+	for direction: Vector2i in [Vector2i.RIGHT, Vector2i.LEFT, Vector2i.DOWN, Vector2i.UP]:
+		var clear := true
+		for distance in range(1, 4):
+			if not _ambient_center(cell + direction * distance):
+				clear = false
+				break
+		if clear:
+			return true
+	return false
+
+func _ambient_center(cell: Vector2i) -> bool:
+	var data := navigation_cell(cell, 0, 0)
+	if data.size() != Sacred.CELL or (data[31] & 15) in [1, 2] or (data[30] & 8) != 0:
+		return false
+	if (data[30] & 4) != 0 and triggers != null:
+		var trigger := triggers.script_trigger_at(cell, 0)
+		if trigger >= 0 and triggers.has_trigger(trigger):
+			return (triggers.state(trigger) & 1) != 0
+	return true
+
+## Reached-cell lifecycle for a nonfocus creature, not prospective admission.
+## LGP 0x0811577A / ENG 0x005FCCB0: an ordinary creature reaching authored
+## class9 with parent flag1 selects PAR+23, then derives actor+36 from the
+## actual child chain. Neither focus support nor trigger state supplies it.
+func refresh_actor_support(actor: ActorState) -> void:
+	var cell := Movement.native_cell(Movement.cell_to_world(actor.cell))
+	var base := cell_data(cell)
+	if base.is_empty():
+		return
+	if actor.support_ref != 0:
+		if (base[30] & 1) == 0:
+			actor.support_ref = 0
+			return
+		var child := _statics.get_object(actor.support_ref)
+		if child.is_empty():
+			return
+		var parent := parent_for_cell(cell)
+		if not parent.is_empty() and child["parent"] != parent["id"]:
+			actor.support_ref = substate(parent["id"], actor.support_layer)
+	var active := cell_data(cell, actor.support_ref)
+	if active.size() != Sacred.CELL:
+		return
+	if (active[30] & 1) != 0 and (active[31] & 15) == Sacred.Regions.DOOR \
+			and _ordinary_support_creature(actor.native_type):
+		var parent := parent_for_cell(cell)
+		if not parent.is_empty():
+			var selected: int = parent["child_head"]
+			var ordinal := _child_ordinal(selected, int(parent["id"]))
+			var selected_cell := cell_data(cell, selected) if ordinal > 0 else PackedByteArray()
+			if selected_cell.size() == Sacred.CELL:
+				actor.support_ref = selected
+				actor.support_layer = ordinal
+				active = selected_cell
+	if (active[31] & 15) == Sacred.Regions.STEP and actor.support_ref != 0:
+		actor.support_ref = 0
+		actor.support_layer = 0
+
+func _ordinary_support_creature(type_id: int) -> bool:
+	return _items != null and _creatures != null and _creatures.has(type_id) \
+		and _items.category_of(type_id) in [2, 3, 32] and _creatures.class_of(type_id) != 4
+
+## Native 0x080ED3E8 / ENG 0x006353A0 derives the one-based ordinal from
+## PAR+23/child+31. Validate its parent as well; malformed chains grant nothing.
+func _child_ordinal(child_id: int, parent_id: int) -> int:
+	var parent := _statics.get_object(parent_id)
+	var child := _statics.get_object(child_id)
+	if parent.is_empty() or child.is_empty() or int(child["parent"]) != parent_id:
+		return 0
+	var selected: int = parent["child_head"]
+	var seen: Dictionary = {}
+	var ordinal := 1
+	while selected != 0 and not seen.has(selected):
+		seen[selected] = true
+		var candidate := _statics.get_object(selected)
+		if candidate.is_empty() or int(candidate["parent"]) != parent_id:
+			return 0
+		if selected == child_id:
+			return ordinal if ordinal < 16 else 0
+		selected = int(candidate["next"])
+		ordinal += 1
+	return 0
 
 
 func support_region(substate_id: int) -> Dictionary:
@@ -305,6 +465,10 @@ func derive(cell: Vector2) -> void:
 	var base := cell_data(ci)
 	if base.is_empty():
 		return
+	# 0x0811577A releases the relation when the base parent flag disappears.
+	# That setter does not infer a new actor ordinal or rewrite a trigger.
+	if _support != 0 and (base[30] & 1) == 0:
+		_support = 0
 	var parent := parent_for_cell(ci)
 	if _support != 0 and not parent.is_empty() and parent["id"] != _remembered_parent:
 		select_storey(parent["id"], _layer)
@@ -385,13 +549,6 @@ func current() -> Dictionary:
 
 func last_changes() -> Array:
 	return _last_changes.duplicate(true)
-
-func _triggered(cell: Vector2, _key: int, region: Dictionary) -> bool:
-	var ci := Vector2i(floori(cell.x), floori(cell.y))
-	var local: Vector2i = ci - region["anchor"]
-	var cls := Sacred.Regions.cell_class(region["region"], local.x, local.y)
-	return cls != Sacred.Regions.STEP and Walkable.class_is_open(cls)
-
 
 static func _projection(raw: int, layer: int) -> int:
 	return State.INTERIOR if raw == (1 << layer) else State.EXTERIOR

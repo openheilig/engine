@@ -50,6 +50,7 @@ func _init() -> void:
 	_occupancy(s)
 	_uriel(s, res, install)
 	_reverse(s)
+	_duplicate_membership()
 
 	print("sets_check OK sets=%d members=%d named=%d" % [s.count, s.members, WANT_COUNT])
 	finish(0)
@@ -119,3 +120,33 @@ func _reverse(s) -> void:
 				wrong += 1
 	expect(wrong == 0, "%d members do not resolve back to their own set" % wrong)
 	expect(s.set_of_item(-1) == -1, "an unknown item resolved to a set")
+
+
+func _duplicate_membership() -> void:
+	var directory := "user://sets_duplicate_membership"
+	var bin_directory := directory.path_join("bin")
+	if not expect(DirAccess.make_dir_recursive_absolute(bin_directory) == OK,
+			"cannot create authored set fixture directory"):
+		return
+	var raw := PackedByteArray()
+	raw.resize(4 + 3 * 112)
+	raw.fill(0)
+	raw.encode_u32(0, 3)
+	for offset in range(4, 116):
+		raw[offset] = 0xcc
+	for index in [1, 2]:
+		raw.encode_u32(4 + index * 112, 1234)
+		raw.encode_u32(4 + index * 112 + 44, (index << 8) | 1)
+	var path := bin_directory.path_join("sets.bin")
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if not expect(file != null, "cannot write authored set fixture"):
+		return
+	file.store_buffer(raw)
+	file.close()
+	var sets := Sacred.Sets.new(directory)
+	expect(sets.found, "duplicate-membership fixture must satisfy catalog validation")
+	expect(sets.set_of_item(1234) == 2,
+		"later set membership must replace the earlier membership")
+	DirAccess.remove_absolute(path)
+	DirAccess.remove_absolute(bin_directory)
+	DirAccess.remove_absolute(directory)

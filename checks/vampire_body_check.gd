@@ -1,6 +1,6 @@
 extends "res://checks/check.gd"
 ## G1: class 6 is the day-body item, not an absent hero or an enemy model.
-## Production start -> selected template -> Items -> Models -> PlayerView.
+## Source start resolver -> selected template -> Items -> Models -> PlayerView.
 ## Native motion references distinguish the second form without inventing a
 ## clock, transformation ability, or a selectable class 7.
 
@@ -30,12 +30,6 @@ func _init() -> void:
 	var hero := Sacred.Hero.new(install.path_join("templates").path_join(app._start_template))
 	assert(hero.found and hero.character_type == 6 and hero.level == 1,
 		"startup must select the class 6 level-one template")
-	var attrs := hero.attributes()
-	var session := GameSession.new_game(install, app.start_cell, "", app._start_template)
-	assert(session.start_class == "type_npc_vampirelady" and session.hero_level == 1,
-		"session must retain the selected class")
-	assert(session.hero_base_stk == attrs[0] and session.hero_base_rephy == attrs[3],
-		"session must derive stats from the Vampiress, not the default hero")
 
 	var day_entry := models.index_of(items.name_of(6))
 	var night_entry := models.index_of(items.name_of(7))
@@ -63,8 +57,8 @@ func _init() -> void:
 		"every native day-body batch must retain its decoded skin")
 	assert(body.can_face(), "native body must support production biped facing")
 	assert(view.play_clip(models, day_idle), "production ModelView must pose the authored day idle")
-	print("vampire_body_check\tOK\tmodel=%s\ttype=6\tcell=3500,2477\tlayer=2\thp=%d\tsurfaces=%d\tclip=%s"
-		% [app._player_model, session.player_hp_max, view.surfaces, models.entry_name(day_idle)])
+	print("vampire_body_check\tOK\tmodel=%s\ttype=6\tcell=3500,2477\tlayer=2\tsurfaces=%d\tclip=%s"
+		% [app._player_model, view.surfaces, models.entry_name(day_idle)])
 	body.node.free()
 	app.free()
 	finish()

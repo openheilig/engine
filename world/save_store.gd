@@ -16,15 +16,26 @@ static func save(path: String, snap: Dictionary) -> String:
 	if DirAccess.make_dir_recursive_absolute(dir) != OK:
 		return "cannot create %s" % dir
 	var tmp := path + ".tmp"
-	var f := FileAccess.open(tmp, FileAccess.WRITE)
+	var f := FileAccess.open(tmp, FileAccess.WRITE_READ)
 	if f == null:
 		return "cannot open %s (%s)" % [tmp, error_string(FileAccess.get_open_error())]
-	f.store_string(JSON.stringify(snap, "\t"))
+	var stored := f.store_string(JSON.stringify(snap, "\t", true, true))
+	var write_error := f.get_error()
+	if not stored and write_error == OK:
+		write_error = ERR_FILE_CANT_WRITE
+	if write_error == OK:
+		f.flush()
+		# Unix flush() does not refresh get_error(). A checked read on the
+		# same handle exposes its sticky stdio error without changing bytes.
+		f.seek(0)
+		f.get_8()
+		write_error = f.get_error()
 	f.close()
-	# Rename is atomic on the same filesystem; a crash before it leaves the
-	# previous save intact.
-	if FileAccess.file_exists(path):
-		DirAccess.remove_absolute(path)
+	if write_error != OK:
+		DirAccess.remove_absolute(tmp)
+		return "write/flush %s failed (%s)" % [tmp, error_string(write_error)]
+	# Replace directly in the same directory. Never remove the old target:
+	# if writing, flushing or replacement fails, its contents stay intact.
 	var err := DirAccess.rename_absolute(tmp, path)
 	if err != OK:
 		return "rename %s -> %s failed (%s)" % [tmp, path, error_string(err)]
@@ -50,15 +61,15 @@ static func load(path: String, expected_schema: int = SaveState.SCHEMA) -> Dicti
 	if typeof(parsed) != TYPE_DICTIONARY:
 		push_error("SaveStore: %s is not a JSON object" % path)
 		return {}
-	if int(parsed.get(SCHEMA_KEY, -1)) != expected_schema:
+	var schema: Variant = parsed.get(SCHEMA_KEY)
+	if not (schema is int or schema is float) or schema != expected_schema:
 		push_error("SaveStore: %s has schema %s, engine speaks %d -- refusing"
 			% [path, str(parsed.get(SCHEMA_KEY)), expected_schema])
 		return {}
 	return parsed
 
 
-## Slot enumeration for a future save UI: every *.json in user://saves/,
-## newest first.
+## Slot enumeration: every *.json in user://saves/, newest first.
 static func list_slots() -> Array[String]:
 	var out: Array[String] = []
 	var dir := DirAccess.open("user://saves")

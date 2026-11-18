@@ -44,8 +44,11 @@ const SK_VAMPIRISM := 20
 
 func _init() -> void:
 	super()
+	_check_structural_item_payloads()
 	var install := Sacred.find_install()
 	var res := Sacred.Resources.new(install.path_join("scripts/us/global.res"))
+	var definitions := Sacred.Items.new(Sacred.Pak.new(install.path_join("pak/items.pak")))
+	_check_attribute_stream(definitions)
 	var seen_type := {}
 	var rows := PackedStringArray()
 	var heroes := {}
@@ -61,7 +64,7 @@ func _init() -> void:
 			assert(b.size() > 0, "hero%02d section 0x%X decoded to nothing" % [i, t])
 			total += b.size()
 
-		var h = Sacred.Hero.new(path)
+		var h = Sacred.Hero.new(path, definitions)
 		assert(h.found, "hero%02d.ptx has no readable character stream" % i)
 		assert(not seen_type.has(h.character_type),
 			"CharacterType %d appears twice -- the templates are not one per class" % h.character_type)
@@ -82,11 +85,6 @@ func _init() -> void:
 		for s in h.skills():
 			assert(int(s["level"]) == 1, "%s starts a skill above level 1" % cname)
 		assert(h.attributes().size() == Sacred.Hero.ATTRS, "%s has no attributes" % cname)
-		# The second copy is byte-identical in every template. If that ever
-		# stops being true the two are genuinely different fields and the
-		# reader must say which is which.
-		assert(h.attributes() == h.attributes_second(),
-			"%s's two attribute copies disagree -- they are not the same field" % cname)
 		assert(h.items().size() > 0, "%s starts with no items" % cname)
 		rows.append("hero%02d\ttype=%d\t%s\tlvl=%d\tgold=%d\tattrs=%s\tskills=%s\titems=%d\tbytes=%d" % [
 			i, h.character_type, cname, h.level, h.gold, h.attributes(),
@@ -154,4 +152,145 @@ func _init() -> void:
 
 	print("pax_check\tOK\ttemplates=%d\ttypes=%s\tseraphim=type1\textra_corpus=%d" % [
 		EXPECT, seen_type.keys(), extra])
-	finish(0)
+	finish(1 if _failures > 0 else 0)
+
+func _check_structural_item_payloads() -> void:
+	# Authored serializer records, never copied retail fixture bytes.
+	# A marker scan would split the first vector and corrupt the following item.
+	var first := _authored_item(71, 41, 2)
+	first.encode_u32(256 + 9, 0xFEEDF00D)
+	first.encode_u32(256 + 130 + 17, 0xBAADC0DE)
+	first.encode_u32(256 + 260 + 74, 812 | (5 << 16))
+	first.encode_s16(256 + 260 + 106, -37)
+	var second := _authored_item(72, 42, 0)
+	second.encode_s16(256 + 106, 29)
+	var stream := PackedByteArray()
+	stream.resize(4)
+	stream.encode_u32(0, 3)
+	stream.append_array(first)
+	stream.append_array(PackedByteArray([0, 0, 0, 0]))
+	stream.append_array(second)
+	var family_of := func(id: int) -> int: return 17 if id in [71, 72] else -1
+	var parsed: Dictionary = Sacred.Hero.decode_item_stream(stream, family_of)
+	expect(parsed["error"] == "", "authored full-save item stream must parse")
+	if parsed["error"] != "":
+		return
+	var records: Array = parsed["records"]
+	expect(records[0]["native_modifiers"][0].decode_u32(9) == 0xFEEDF00D
+		and records[0]["native_modifiers"][1].decode_u32(17) == 0xBAADC0DE,
+		"embedded markers must remain payload, not become another record")
+	expect(records[0]["native_inline"].decode_s16(106) == -37
+		and records[0]["native_inline"][76] == 5
+		and records[1]["native_inline"].decode_s16(106) == 29,
+		"vector framing must retain the correct inline slot for each item")
+	var c := PackedByteArray()
+	c.resize(511)
+	c.encode_u32(16, 0xFEEDF00D)
+	c.encode_u32(263, 0xC0DEF00D)
+	c.encode_u32(435 + 13 * 4, 42)
+	var joined: Dictionary = Sacred.Hero.decode_worn_references(c, records)
+	expect(joined["error"] == "" and joined["references"][13] == 42
+		and joined["references"][0] == 0,
+		"worn slots must join by native ref, never definition or all C8 entries")
+	c.encode_u32(435, 999)
+	expect(Sacred.Hero.decode_worn_references(c, records)["error"] != "",
+		"unresolved worn ref must be visible, not inferred from item family")
+	var malformed := stream.duplicate()
+	malformed[4 + 255] = 3
+	expect(Sacred.Hero.decode_item_stream(malformed, family_of)["error"] != "",
+		"a vector count consuming the next record must fail structurally")
+	malformed = stream.duplicate()
+	malformed.encode_u32(4 + first.size() + 4 + 14, 41)
+	var refused: Dictionary = Sacred.Hero.decode_item_stream(malformed, family_of)
+	expect(refused["error"] != "" and refused["records"].is_empty(),
+		"duplicate refs must reject the whole stream without partial items")
+	var unsupported := func(_id: int) -> int: return 12
+	expect(Sacred.Hero.decode_item_stream(stream, unsupported)["error"] != "",
+		"unsupported subclass framing must fail instead of assuming common stride")
+	expect(Sacred.Hero.decode_item_stream(stream.slice(0, stream.size() - 1),
+		family_of)["error"] != "", "truncated closing marker must fail visibly")
+	var weapon := _authored_item(73, 43, 0)
+	var tail := PackedByteArray()
+	tail.resize(20)
+	tail.encode_u32(0, 0xBAADF00D)
+	weapon.append_array(tail)
+	var weapon_stream := PackedByteArray([2, 0, 0, 0])
+	weapon_stream.append_array(weapon)
+	weapon_stream.append_array(second)
+	var weapon_family := func(id: int) -> int: return 5 if id == 73 else 17
+	var weapons: Dictionary = Sacred.Hero.decode_item_stream(weapon_stream, weapon_family)
+	expect(weapons["error"] == "" and weapons["records"][1]["source_ref"] == 42,
+		"weapon subclass tail must not shift the following record")
+	var chest := _authored_item(74, 44, 0)
+	var chest_tail := PackedByteArray([2, 0, 17, 0, 0, 0, 18, 0, 0, 0])
+	chest.append_array(chest_tail)
+	var chest_stream := PackedByteArray([2, 0, 0, 0])
+	chest_stream.append_array(chest)
+	chest_stream.append_array(second)
+	var chest_family := func(id: int) -> int: return 4 if id == 74 else 17
+	var chests: Dictionary = Sacred.Hero.decode_item_stream(chest_stream, chest_family)
+	expect(chests["error"] == "" and chests["records"][1]["source_ref"] == 42,
+		"chest reference-vector tail must not shift the following item")
+	var broken_chest := chest_stream.duplicate()
+	broken_chest[4 + 398] = 255
+	expect(Sacred.Hero.decode_item_stream(broken_chest, chest_family)["error"] != "",
+		"a chest reference count running past its section must be refused")
+
+func _authored_item(definition: int, ref: int, vector_count: int) -> PackedByteArray:
+	var bytes := PackedByteArray()
+	bytes.resize(398 + 130 * vector_count)
+	bytes.encode_u32(0, definition)
+	bytes.encode_u32(4, 0xFEEDF00D)
+	bytes.encode_u32(14, ref)
+	bytes.encode_u32(18, definition)
+	bytes.encode_u32(251, 0xBAADC0DE)
+	bytes[255] = vector_count
+	bytes.encode_u32(394 + 130 * vector_count, 0xBAADC0DE)
+	return bytes
+
+func _check_attribute_stream(definitions: RefCounted) -> void:
+	# Authored C7 deliberately separates cache, base and allocated points.
+	var c := PackedByteArray()
+	c.resize(1229)
+	c.encode_u32(16, 0xFEEDF00D)
+	c.encode_u32(263, 0xC0DEF00D)
+	c.encode_u32(0x3DD, 1)
+	for j in 6:
+		c.encode_u16(0x3E5 + 2 * j, 20 + j)
+		c.encode_u16(0x41F + 2 * j, 40 + j)
+		c[0x3F1 + j] = 3 + j
+	var bytes := PackedByteArray()
+	bytes.resize(292)
+	bytes.encode_u32(0, 0x1B484D41)
+	bytes.encode_u32(4, 3)
+	bytes.encode_u32(256, 0xC7)
+	bytes.encode_u32(260, 292)
+	bytes.encode_u32(264, c.size())
+	bytes.encode_u32(268, 0xC8)
+	bytes.encode_u32(272, 292 + c.size())
+	bytes.encode_u32(276, 4)
+	bytes.encode_u32(280, 0xC4)
+	bytes.encode_u32(284, 296 + c.size())
+	bytes.encode_u32(288, 64)
+	bytes.append_array(c)
+	bytes.append_array(PackedByteArray([0, 0, 0, 0]))
+	var statistics := PackedByteArray()
+	statistics.resize(64)
+	statistics.encode_u32(8, 17)
+	bytes.append_array(statistics)
+	var path := "user://authored-hero-attribute-stream.pax"
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if not expect(file != null, "authored PAX fixture must open"):
+		return
+	file.store_buffer(bytes)
+	file.close()
+	var hero := Sacred.Hero.new(path, definitions)
+	expect(hero.found, "authored full-save hero must load through existing Pax.section")
+	if hero.found:
+		expect(hero.source_duration_ms == 17000,
+			"native C4 duration seconds initialize the millisecond survival counter")
+		expect(hero.attributes()[0] == 20 and hero.attributes_second()[0] == 40,
+			"serialized cache and base fields must not be conflated")
+		expect(hero.attribute_allocations()[0] == 3 and hero.attribute_allocations()[5] == 8,
+			"native allocated points must read combat block+28..33, not skill bytes")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))

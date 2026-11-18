@@ -27,10 +27,9 @@ const Pak := preload("res://formats/pak.gd")
 ## (`sub_813655C`) picks `tbl[profile].group[slot][rand()%8]`, the per-creature
 ## combat sound variation sets.
 ##
-## WHAT IS NOT READ HERE: the eight neighbour ids at `+0x2C`, and the 256-byte
-## environment block's other 248 bytes. Only the three fields with a recovered
-## meaning are exposed, because a reader that returns bytes nobody can name is
-## an invitation to invent one.
+## The source interior-light gate is also decoded:80D6DB4 searches the enabled
+## descriptors for kind4. This is NOT a roof/support-layer visibility test.
+## RGB tables/solar state belong to cEnvironment, not these authored bytes.
 
 const HEADER := 256
 const REC := 768
@@ -133,6 +132,41 @@ func climate(sx: int, sy: int) -> int:
 
 func region(sx: int, sy: int) -> int:
 	return _u8(index_of(sx, sy), O_REGION)
+
+## FillSector resolves the independently copied cSectorEnvironment of its
+## rectangle origin. Kind4 uses enabled bits+4 and four28-byte descriptors.
+## The sector+48 negative-lookup cache starts0 in the sector constructor; it
+## is not record+48. Immutable descriptors permit the same result directly.
+func ambient_metadata(sector: Vector2i) -> Dictionary:
+	if not found:
+		return {}
+	var row := index_of(sector.x, sector.y)
+	if row < 0:
+		return {"present": false, "region_id": 0, "region_present": false,
+			"region_dungeon": false, "dungeon_birth": false,
+			"initial_timer_ms": 0, "spawn_count_percent": 0, "spawn_level_low": 0, "spawn_level_high": 0}
+	var offset := HEADER + row * REC + O_ENV
+	var enabled := int(_b[offset + 4])
+	var dungeon := false
+	for i in 4:
+		if (enabled & (1 << i)) != 0 and _b.decode_u16(offset + 5 + 28 * i) == 4:
+			dungeon = true
+	return {"present": true, "region_id": int(_b[offset + 215]), "region_present": true,
+		"region_dungeon": dungeon, "dungeon_birth": dungeon,
+		"initial_timer_ms": _b.decode_u32(offset + 154),
+		"spawn_count_percent": _b.decode_u16(offset + 209), "spawn_level_low": _b.decode_u16(offset + 211),
+		"spawn_level_high": _b.decode_u16(offset + 213)}
+
+
+##80F4FEE ->80D6DB4, reused from the same enabled/kind4 descriptor decode.
+## The negative-lookup cache at live sector+48 starts0 and is not keyx+48.
+func native_environment_metadata(sector: Vector2i) -> Dictionary:
+	var metadata := ambient_metadata(sector)
+	if metadata.is_empty() or metadata.get("present") != true:
+		return {"error": "native environment requires a mounted authored sector"}
+	return {"ok": true, "sector": sector,
+		"sector_id": sector_index(sector.x, sector.y),
+		"interior40252": bool(metadata["region_dungeon"])}
 
 
 func atmo2(sx: int, sy: int) -> int:

@@ -68,7 +68,6 @@ func _init() -> void:
 		"malformed package metadata must refuse without mutating live state")
 	var wrong := _session()
 	expect(wrong.bind_content_profile(changed) == "", "second session binds changed profile")
-	wrong.registry.get_actor(wrong.player_id).hp = 1
 	wrong.hero_gold = 999
 	wrong.items.spawn(99, Vector2i(100, 100)) # Synthetic definition, no retail ID claim.
 	expect(session.restore(wrong.snapshot()) != "" and session.snapshot() == before, "wrong-profile restore leaves complete live session unchanged")
@@ -175,8 +174,14 @@ func _manifest(root: String, id: String, dependencies: Array, files: Dictionary,
 
 func _session() -> GameSession:
 	var s := GameSession.new()
+	# Pure content identity checks own no actors and need no retail metadata.
+	# The authored actor-free fixture supplies the mandatory ambient channel;
+	# its bytes are not a substitute for an imported native hero.
 	s.registry = ActorRegistry.new()
-	s.player_id = s.registry.spawn(1, Vector2(2.5, 3.5), 10, 10)
+	s.hero_base_attributes = PackedInt32Array([0, 0, 0, 0, 0, 0])
+	s.hero_attribute_points = PackedInt32Array([0, 0, 0, 0, 0, 0])
+	s.ambient.hero_set_counts.resize(100)
+	s.native_source_context["global_flags"] = 0
 	s.quest_log = QuestCast.new()
 	s.items = ItemInstances.new()
 	s.sim = Sim.new()

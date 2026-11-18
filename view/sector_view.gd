@@ -74,18 +74,19 @@ const IMAGE_CACHE_EVICT := 192   ## a quarter, dropped oldest-first
 ## for a `--path` run until the project is reimported.
 const LiquidScript := preload("res://view/liquid.gd")
 
-## Z bump for the animated liquid surface, in the same per-cell budget the
-## floor.pak overlays spend OVERLAY_Z out of. Above every overlay (8 * 0.1 =
-## 0.8 of the step) so the water covers its own bed, and still under the full
-## DEPTH_STEP that reaches the NEXT cell's ground.
-const LIQUID_Z := DEPTH_STEP * 0.9
-
 const FloorViewScript := preload("res://view/floor_view.gd")
 const ModelCanvasScript := preload("res://view/model_canvas.gd")
 
 
 @export var load_margin := 64.0                    ## cells loaded beyond the viewport
+## Per-frame sector-build budget while the game is playable: streaming must never
+## stall a presented frame, so it is paced at 3 ms.
 const BUILD_SLICE_USEC := 3000
+## Boot is different: nothing is presented until the first frame is prepared, so
+## pacing work nobody can see only spends wall clock. Measured 2026-11-01: settle
+## ran 748 frames at the 3 ms budget = 6.9 s. `set_settle_mode(true)` raises the
+## budget for that phase and is switched off the moment the world is shown.
+const SETTLE_SLICE_USEC := 40000
 ## Screen pixels per unit of WldxEntry height. Unknown; 1.0 is a starting guess.
 @export var height_scale := 1.0
 
@@ -116,6 +117,7 @@ var _exterior := false                    ## --exterior: drop each building's to
 var _pending: Array[int] = []             ## sectors queued for a later frame
 var _wanted: Dictionary[int, bool] = {}
 var _build_job: Dictionary = {}
+var _settle_mode := false
 var _slice_deadline := 0
 var _slice_frame := -1
 var _admission_revision := 0
@@ -149,6 +151,9 @@ var _object_data: Dictionary[int, Dictionary] = {}
 var probe_unloaded := 0
 var probe_reloaded := 0
 var _scene_actors: Dictionary[int, Dictionary] = {}
+var _scene_native_corpse_fx: Dictionary[String, Dictionary] = {}
+var _native_corpse_environment: Dictionary = {}
+var _native_corpse_to_source_screen: Callable
 ## Main's authored model queue participates in complete-scene readiness.
 var pending_scripted_objects := 0
 var _placement_serial := 0
@@ -229,6 +234,21 @@ func stream(_delta: float) -> void:
 	if DisplayServer.get_name() == "headless":
 		_floor_view.sync()
 
+## Returns model IDs in published view order, not frontmost-alpha order.
+func actor_pick_boxes() -> Array[Dictionary]:
+	var boxes: Array[Dictionary] = []
+	for entry: Dictionary in _floor_view._actor_commands:
+		if entry.get("kind", "") == "native_corpse_fx":
+			continue
+		var actor: Dictionary = entry["actor"]
+		var model: Node3D = actor["model"]
+		if not is_instance_valid(model) or actor["phases"].is_empty():
+			continue
+		var rect: Rect2i = actor["capture"].pick_bounds()
+		if rect.has_area():
+			boxes.append({"model_id": model.get_instance_id(), "rect": rect})
+	return boxes
+
 ## Keep one crop target per live model, but preserve every native grid-phase
 ## occurrence. Ownership stays with the original parent (including sectors).
 func place_actor(model: Node3D, type_id: int, cell: Vector2, support_ref: int,
@@ -307,6 +327,159 @@ func _apply_actor_admission(actor: Dictionary) -> void:
 		(cell.x + cell.y) * 6400 + cell.x, actor["sequence"], phases)
 
 
+## Native kind12 FX have actual source spatial packets and a canvas painter;
+## never create a dummy model/capture to borrow actor admission.
+func register_native_corpse_fx(effect: Dictionary, draw: Callable, to_port: Callable) -> Dictionary:
+	if _floor_view == null or _interior == null or _items == null \
+			or not draw.is_valid() or not to_port.is_valid():
+		return {"error": "native corpse FX lacks the actual SectorView floor/interior/items/painter owners"}
+	if not effect.get("id") is String or effect["id"].is_empty() \
+			or effect.get("type") not in [780, 781, 907, 908] \
+			or not effect.get("raw_position") is Vector2i or not effect.get("support_ref") is int \
+			or not effect.get("layer") is int or not effect.get("phase_flags20") is int:
+		return {"error": "native corpse FX source spatial/phase packet differs"}
+	if _items.native_definition_kind(int(effect["type"])) != 12:
+		return {"error": "native corpse FX factory definition is not the actual mounted kind12"}
+	var target: Dictionary = _floor_view.native_corpse_fx_target()
+	if target.has("error"): return target
+	var id: String = effect["id"]
+	var state: Dictionary = _scene_native_corpse_fx.get(id, {})
+	var moved: bool = state.is_empty() or state["raw"] != effect["raw_position"] \
+		or state["support"] != effect["support_ref"] or state["layer"] != effect["layer"]
+	#83840B8->8116B46 unregisters/reinserts attached908 on each source update,
+	#even if its owner's raw position did not change. Render-only frames do not.
+	if not state.is_empty() and effect["type"] == 908 and state["age"] != effect["age"]:
+		moved = true
+	if state.is_empty():
+		state = {"sequence": 0}
+		_scene_native_corpse_fx[id] = state
+	if moved:
+		_placement_serial += 1
+		state["sequence"] = _placement_serial
+	state["raw"] = effect["raw_position"]
+	state["support"] = effect["support_ref"]
+	state["layer"] = effect["layer"]
+	state["age"] = effect["age"]
+	state["effect"] = effect
+	state["draw"] = draw
+	state["to_port"] = to_port
+	return _apply_native_corpse_fx_admission(state)
+
+
+func remove_native_corpse_fx(id: String) -> void:
+	_scene_native_corpse_fx.erase(id)
+	if _floor_view != null: _floor_view.remove_native_corpse_fx(id)
+
+
+func native_corpse_fx_target() -> Dictionary:
+	if _floor_view == null: return {"error": "native corpse FX floor owner is not mounted"}
+	return _floor_view.native_corpse_fx_target()
+
+
+func _apply_native_corpse_fx_admission(state: Dictionary) -> Dictionary:
+	var effect: Dictionary = state["effect"]
+	var cell := Movement.native_cell(effect["raw_position"])
+	var phases: Array[Vector3i] = []
+	var type_id: int = effect["type"]
+	var definition_flags := _items.draw_flags(type_id)
+	var admitted := _items.has_definition(type_id) and (definition_flags & 2) != 0
+	if admitted and (definition_flags & 0x1000) != 0:
+		var parent := _interior.parent_for_cell(cell)
+		if not parent.is_empty() and _interior.triggers.has_trigger(int(parent["trigger"])):
+			var record := _statics.blob(parent["id"])
+			admitted = (_interior.state(int(parent["trigger"])) & ((2 * int(record[53])) | 1)) != 0
+	if admitted:
+		# This is the source cFX's own20 mask, not victim ActorState flags
+		#or Items flags. These four initialized FX have neither4 nor800000.
+		var flags: int = effect["phase_flags20"]
+		for support_order: int in _interior.dynamic_support_orders(cell, int(effect["support_ref"])):
+			var pass_id := 3
+			if (flags & 0x800000) != 0:
+				pass_id = 4
+			elif (flags & 4) != 0 and (support_order < 0 or effect["layer"] == 0):
+				pass_id = 0
+			phases.append(Vector3i(pass_id, support_order, 1))
+	return _floor_view.set_native_corpse_fx(effect, (cell.x + cell.y) * 6400 + cell.x,
+		int(state["sequence"]), phases, state["draw"], state["to_port"])
+
+
+## FX-only source environment query; no global graphics/settings mutation.
+## Actual fields: flags16, interior40252, transparency77188, origin4/8;
+## lights_complete + lights[{x,y,radius}]; outside/inside RGB lookup arrays
+## (three PackedInt32Array(256) channels in native shifted form).
+## to_screen(rawXY) is80D620C, before subtracting environment origin4/8.
+func configure_native_corpse_environment(profile: Dictionary, to_screen: Callable) -> Dictionary:
+	if not profile.get("flags16") is int or not profile.get("interior40252") is bool \
+			or not profile.get("transparency77188") is int or profile["transparency77188"] < 0 \
+			or profile["transparency77188"] > 255 or not to_screen.is_valid():
+		return {"error": "native FX diffuse requires actual environment16/40252/77188 and source-screen conversion"}
+	_native_corpse_environment = profile.duplicate(true)
+	_native_corpse_to_source_screen = to_screen
+	return {"ok": true}
+
+
+## LGP83ACEC6/83ACF42 (00021:7610-7850), independent Gold41B510
+## (00002:3789-4020) and41D860:5627-5646. Native white guards are explicit.
+func native_corpse_diffuse(raw_position: Vector2i) -> Dictionary:
+	var profile := _native_corpse_environment
+	if profile.is_empty():
+		return {"error": "native FX diffuse has no captured source environment gate/profile"}
+	var interior: bool = profile["interior40252"]
+	if not interior and (int(profile["flags16"]) & 0x20) == 0:
+		return {"ok": true, "diffuse": 0xffffff, "guard": "native83ACF42_white"}
+	# Outside solar0 adds255 to each source channel and clamps independently
+	#of lights. Never infer this input from a screenshot or absent solar clock.
+	if not interior and profile["transparency77188"] == 0:
+		return {"ok": true, "diffuse": 0xffffff, "guard": "native83ACF42_solar_zero"}
+	if profile.get("lights_complete") != true or not profile.get("lights") is Array \
+			or not profile.get("origin4") is int or not profile.get("origin8") is int:
+		return {"error": "active native FX lighting requires complete admitted lights and actual environment origin4/8"}
+	var tables: Variant = profile.get("inside" if interior else "outside")
+	if not tables is Array or tables.size() != 3:
+		return {"error": "active native FX lighting requires actual256-entry RGB tables"}
+	for channel: Variant in tables:
+		if not channel is PackedInt32Array or channel.size() != 256:
+			return {"error": "native FX environment RGB lookup-table shape differs"}
+	var screen: Variant = _native_corpse_to_source_screen.call(raw_position)
+	if not screen is Vector2 or not screen.is_finite():
+		return {"error": "native FX83ACEC6 lacks actual80D620C source coordinates"}
+	var x := int(screen.x) - int(profile["origin4"]) + 512
+	var y := int(screen.y) - int(profile["origin8"]) + 384
+	var level := 32
+	for light: Variant in profile["lights"]:
+		if not light is Dictionary or not light.get("x") is int or not light.get("y") is int \
+				or not light.get("radius") is int or light["radius"] < 0:
+			return {"error": "native FX light lacks actual40256 x/y/radius"}
+		if level > 254: break
+		var dy := y - int(light["y"])
+		var radius: int = light["radius"]
+		if absi(dy) > radius: continue
+		var dx := x - int(light["x"])
+		#8698066 is exact one-Newton-step inverse sqrt, not generic sqrt().
+		var square := PackedFloat32Array([float(dx * dx + dy * dy)]).to_byte_array()
+		var initial_bits := 1597463007 - (square.decode_s32(0) >> 1)
+		var bytes := PackedByteArray()
+		bytes.resize(4)
+		bytes.encode_s32(0, initial_bits)
+		var initial := float(bytes.decode_float(0))
+		var distance_squared := float(square.decode_float(0))
+		var inverse := initial * (1.5 - distance_squared * 0.5 * initial * initial)
+		var contribution := radius - int(1.0 / inverse)
+		level += mini(223, maxi(0, contribution))
+	level = mini(255, level)
+	var r: int = tables[0][level]
+	var g: int = tables[1][level]
+	var b: int = tables[2][level]
+	if (r & ~0xff0000) != 0 or (g & ~0xff00) != 0 or (b & ~0xff) != 0:
+		return {"error": "native FX RGB tables are not actual shifted source channels"}
+	if not interior and profile["transparency77188"] != 255:
+		var offset := 255 - int(profile["transparency77188"])
+		r = mini(255, offset + (r >> 16)) << 16
+		g = mini(255, offset + (g >> 8)) << 8
+		b = mini(255, offset + b)
+	return {"ok": true, "diffuse": r | g | b, "guard": "native83ACF42_table"}
+
+
 
 func _stream_sectors() -> void:
 	if _streaming:
@@ -351,7 +524,7 @@ func _stream_sectors() -> void:
 	if _slice_frame == frame:
 		return
 	_slice_frame = frame
-	_slice_deadline = Time.get_ticks_usec() + BUILD_SLICE_USEC
+	_slice_deadline = Time.get_ticks_usec() + (SETTLE_SLICE_USEC if _settle_mode else BUILD_SLICE_USEC)
 	if not _build_job.is_empty():
 		_build_continue.emit()
 	while _build_job.is_empty() and not _pending.is_empty() \
@@ -440,7 +613,8 @@ func _add_sector(key: int) -> void:
 	var terrain: Dictionary = job["terrain"]
 	if not terrain.is_empty():
 		_floor_view.set_sector(key, terrain["texture"], terrain["arrays"],
-			terrain["masked"], terrain["metadata"], terrain["masked_metadata"])
+			terrain["masked"], terrain["metadata"], terrain["masked_metadata"],
+			terrain["liquids"])
 	if not run.is_empty():
 		_object_data[key] = run
 		_floor_view.set_objects(key, run)
@@ -484,31 +658,24 @@ func _build_sector(gx: int, gy: int, job: Dictionary) -> MeshInstance3D:
 	var bcus := PackedFloat32Array()
 	var bidx := PackedInt32Array()
 	var masked_metadata := PackedInt32Array()
-	# Liquid surfaces: the animated liquid pass (rows 1008/1010). Retail draws
-	# liquid over the ordinary ground rather than instead of it, so the bed
-	# tile stays in the first surface and this rides just above it -- which is
-	# also why the open sea looked like flat grey-tan ground before this
-	# existed, its bed being one repeated ISO00 tile across all 4096 cells.
-	# TWO accumulators, not one and not a map: the two liquid nibbles select
-	# two per-sector ids (keyx record bytes 736/737, resolved once here --
-	# they cannot vary within a sector) and 22 retail sectors really carry two
-	# different liquids at once. Packed arrays are value types, so a map of
-	# them cannot be appended to in place; two named sets can.
+	# Animated liquids retain their actual geometry and per-cell identity for
+	# FloorView's reflection/water passes, after terrain and before all objects.
+	# The two keyx ids are sector-wide; distinct nibble9/10 materials need two
+	# accumulators, including when a sector contains both water and lava.
 	var lid9: int = _liquid.material_id(_world, gx, gy, 9) if _liquid != null else -1
 	var lid10: int = _liquid.material_id(_world, gx, gy, 10) if _liquid != null else -1
 	var lpos := PackedVector3Array()
 	var luv := PackedVector2Array()
 	var lcol := PackedColorArray()
 	var lidx := PackedInt32Array()
+	var liquid_metadata := PackedInt32Array()
 	var lpos2 := PackedVector3Array()
 	var luv2 := PackedVector2Array()
 	var lcol2 := PackedColorArray()
 	var lidx2 := PackedInt32Array()
-	# Reflection pass (row 1012): retail draws a grey mirrored ambient quad
-	# FIRST, then the bed over it. For the port's flat water surface the mirror
-	# is geometrically a no-op (the iso diamond is symmetric under a vertical
-	# flip), so the reflection reuses the bed geometry with a grey tint and a
-	# fixed factor-8 depth fade, emitted into its own surface drawn behind.
+	var liquid_metadata2 := PackedInt32Array()
+	# Reflection is a separate painter pass, never a transparent spatial mesh.
+	# Its flat mirrored diamond shares the water UVs and factor-8 depth fade.
 	var rpos := PackedVector3Array()
 	var ruv := PackedVector2Array()
 	var rcol := PackedColorArray()
@@ -542,26 +709,24 @@ func _build_sector(gx: int, gy: int, job: Dictionary) -> MeshInstance3D:
 		# tile, on the alpha-tested surface. A non-zero mask goes to the second
 		# surface, where the art supplies the colour and the mask supplies the
 		# alpha -- retail's exact combine (row 703).
-		# LIQUID, before the tile stack: it is per CELL, not per tile, and it does
-		# not replace the ground. WldxEntry +0x1f's high nibble marks it -- 9 and
-		# 10, the same two values Walkable.is_liquid blocks movement on, read
-		# from the same byte on purpose so the two never drift apart.
+		# LIQUID is per cell, not per tile, and never replaces its bed.
+		# High nibble9/10 selects the animation; the low class independently
+		# admits movement, including the liquid-marked base bridge deck.
 		var nib := cells[cell + 0x1f] >> 4
 		if (nib == 9 or nib == 10) and _liquid != null:
 			# The second set only exists when the sector's two ids actually
 			# differ; a nibble-10 cell in a one-liquid sector joins the first.
 			var second: bool = nib == 10 and lid10 != lid9
-			var lz := pz + LIQUID_Z
 			var lv := lpos2.size() if second else lpos.size()
 			# FLAT, no _h: on liquid cells the corner bytes hold DEPTH (open
 			# sea -20, shallows rising to 0), which shapes the BED below --
 			# the water surface itself sits at the water table. Feeding the
 			# depth into the vertex heights sank the surface into its own bed.
 			var quad_liquid := PackedVector3Array([
-				Vector3(px, py + HH, lz),    # N
-				Vector3(px + HW, py, lz),    # E
-				Vector3(px, py - HH, lz),    # S
-				Vector3(px - HW, py, lz)])   # W
+				Vector3(px, py + HH, pz),    # N
+				Vector3(px + HW, py, pz),    # E
+				Vector3(px, py - HH, pz),    # S
+				Vector3(px - HW, py, pz)])   # W
 			# Screen-space UV, so one image spans a fixed 128 px however big
 			# the cell is and neighbouring cells continue the same wave
 			# instead of restarting it. The corners are lattice points shared
@@ -571,11 +736,6 @@ func _build_sector(gx: int, gy: int, job: Dictionary) -> MeshInstance3D:
 					Vector3(px, py + HH, 0.0), Vector3(px + HW, py, 0.0),
 					Vector3(px, py - HH, 0.0), Vector3(px - HW, py, 0.0)]:
 				uv_liquid.append(Vector2(q.x, -q.y) / LiquidScript.TEX_PX)
-			# RGB is the cell's per-corner light, as everywhere. ALPHA is
-			# retail's depth fade (row 1011): the material's +0xD0 multiplier
-			# times the SIGNED corner depth byte, clamped to 0..255 -- a
-			# negative multiplier over negative depth reads opaque on the open
-			# sea and thins to nothing at the shoreline.
 			var id := lid10 if second else lid9
 			# RGB is the cell's per-corner light, as everywhere. ALPHA is
 			# retail's depth fade (row 1011): the material's +0xD0 multiplier
@@ -616,11 +776,13 @@ func _build_sector(gx: int, gy: int, job: Dictionary) -> MeshInstance3D:
 				luv2.append_array(uv_liquid)
 				lcol2.append_array(col_liquid)
 				lidx2.append_array(idx_liquid)
+				liquid_metadata2.append_array([int(x), int(y), 0])
 			else:
 				lpos.append_array(quad_liquid)
 				luv.append_array(uv_liquid)
 				lcol.append_array(col_liquid)
 				lidx.append_array(idx_liquid)
+				liquid_metadata.append_array([int(x), int(y), 0])
 		var stack := _tile_stack(cells, cell)
 		for si in stack.size() / 2:
 			if not await _build_checkpoint(job):
@@ -735,70 +897,42 @@ func _build_sector(gx: int, gy: int, job: Dictionary) -> MeshInstance3D:
 		barr[Mesh.ARRAY_COLOR] = bcol
 		barr[Mesh.ARRAY_CUSTOM0] = bcus
 		barr[Mesh.ARRAY_INDEX] = bidx
+	var liquids: Array[Dictionary] = []
 	job["terrain"] = {"texture": tex, "arrays": arr, "masked": barr,
-		"metadata": floor_metadata, "masked_metadata": masked_metadata}
-	if not ridx.is_empty() or not ridx2.is_empty():
-		var rquads := 0
-		var rlids := PackedInt32Array()
-		for set in ([[lid9, rpos, ruv, rcol, ridx], [lid10, rpos2, ruv2, rcol2, ridx2]]):
-			if not await _build_checkpoint(job):
-				return null
-			if (set[4] as PackedInt32Array).is_empty():
-				continue
-			var rmat: ShaderMaterial = await _liquid.material_for_reflection(
-				set[0], _build_checkpoint.bind(job))
-			if not await _build_checkpoint(job):
-				return null
-			# Same decode-failure guard as the bed: a reflection with no
-			# material must not paint untextured white over the sea.
-			if rmat == null:
-				continue
-			var rarr := []
-			rarr.resize(Mesh.ARRAY_MAX)
-			rarr[Mesh.ARRAY_VERTEX] = set[1]
-			rarr[Mesh.ARRAY_TEX_UV] = set[2]
-			rarr[Mesh.ARRAY_COLOR] = set[3]
-			rarr[Mesh.ARRAY_INDEX] = set[4]
-			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, rarr)
-			# render_priority -1 (set on the material) draws this BEFORE the
-			# bed surface, matching retail's pass-1-then-bed choreography.
-			mi.set_surface_override_material(mesh.get_surface_count() - 1, rmat)
-			rquads += (set[4] as PackedInt32Array).size() / 6
-			rlids.append(set[0])
-		if rquads > 0:
-			mi.set_meta("liquid_reflection_quads", rquads)
-			mi.set_meta("liquid_reflection_materials", rlids)
-	
-	if not lidx.is_empty() or not lidx2.is_empty():
-		var lquads := 0
+		"metadata": floor_metadata, "masked_metadata": masked_metadata, "liquids": liquids}
+	# Keep strong material references with the CPU payload. FloorView snapshots
+	# these entries for exactly as long as the generation's canvas RIDs live.
+	for reflection: bool in [true, false]:
+		var quads := 0
 		var lids := PackedInt32Array()
-		for set in ([[lid9, lpos, luv, lcol, lidx], [lid10, lpos2, luv2, lcol2, lidx2]]):
+		var sets := [[lid9, rpos, ruv, rcol, ridx, liquid_metadata],
+			[lid10, rpos2, ruv2, rcol2, ridx2, liquid_metadata2]] if reflection else [
+			[lid9, lpos, luv, lcol, lidx, liquid_metadata],
+			[lid10, lpos2, luv2, lcol2, lidx2, liquid_metadata2]]
+		for set: Array in sets:
 			if not await _build_checkpoint(job):
 				return null
 			if (set[4] as PackedInt32Array).is_empty():
 				continue
-			var lmat: ShaderMaterial = await _liquid.material_for(
+			var material: ShaderMaterial = await _liquid.material_for(
 				set[0], _build_checkpoint.bind(job))
 			if not await _build_checkpoint(job):
 				return null
-			# Only when the frames actually decoded. A liquid surface with no
-			# material would draw untextured white over the sea, which is a
-			# worse picture than the bed tile this is here to cover.
-			if lmat == null:
+			if material == null:
 				continue
-			var larr := []
-			larr.resize(Mesh.ARRAY_MAX)
-			larr[Mesh.ARRAY_VERTEX] = set[1]
-			larr[Mesh.ARRAY_TEX_UV] = set[2]
-			larr[Mesh.ARRAY_COLOR] = set[3]
-			larr[Mesh.ARRAY_INDEX] = set[4]
-			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, larr)
-			mi.set_surface_override_material(mesh.get_surface_count() - 1, lmat)
-			lquads += (set[4] as PackedInt32Array).size() / 6
+			var arrays: Array = []
+			arrays.resize(Mesh.ARRAY_MAX)
+			arrays[Mesh.ARRAY_VERTEX] = set[1]
+			arrays[Mesh.ARRAY_TEX_UV] = set[2]
+			arrays[Mesh.ARRAY_COLOR] = set[3]
+			arrays[Mesh.ARRAY_INDEX] = set[4]
+			liquids.append({"material": material, "arrays": arrays,
+				"metadata": set[5], "reflection": reflection})
+			quads += (set[4] as PackedInt32Array).size() / 6
 			lids.append(set[0])
-		if lquads > 0:
-			mi.set_meta("liquid_quads", lquads)
-			mi.set_meta("liquid_materials", lids)
+		if quads > 0:
+			mi.set_meta("liquid_reflection_quads" if reflection else "liquid_quads", quads)
+			mi.set_meta("liquid_reflection_materials" if reflection else "liquid_materials", lids)
 	mi.set_meta("quads", (idx.size() + bidx.size()) / 6)
 	mi.set_meta("layers", images.size())
 	if _objects:
@@ -1151,6 +1285,8 @@ func _on_trigger_state_changed(trigger_id: int, _previous: int, _state: int) -> 
 			_apply_run_admission(run)
 	for actor: Dictionary in _scene_actors.values():
 		_apply_actor_admission(actor)
+	for effect: Dictionary in _scene_native_corpse_fx.values():
+		_apply_native_corpse_fx_admission(effect)
 
 
 func _apply_run_admission(run: Dictionary) -> void:
@@ -1594,17 +1730,33 @@ func load_region(cx: int, cy: int, r: int) -> void:
 				stream(0.0)
 			texids[_tiles.texture_id(tid)] = true
 	if _cam != null:
-		_floor_view.sync()
+		var headless := DisplayServer.get_name() == "headless"
+		if headless:
+			_floor_view.sync()
 		while pending_scripted_objects > 0 or not _floor_view.is_settled():
-			await get_tree().process_frame
+			if headless:
+				await get_tree().process_frame
+			else:
+				# Graphical composition already runs at frame_pre_draw. Poll
+				# its presented result; another sync would invalidate actors.
+				await RenderingServer.frame_post_draw
 			if revision != _region_revision or not is_inside_tree():
 				return
-			_floor_view.sync()
+			if headless:
+				_floor_view.sync()
 	_region_loading = false
 	print("%d quads, %d textures" % [quads, texids.size()])
 
 
 ## Both sector payloads and the displayed canvas must cover the current view.
+## Boot-only: spend up to SETTLE_SLICE_USEC per frame instead of BUILD_SLICE_USEC.
+## Never left on during play -- main switches it off when the pump finishes.
+func set_settle_mode(enabled: bool) -> void:
+	_settle_mode = enabled
+	if _floor_view != null:
+		_floor_view.settle_mode = enabled
+
+
 func is_settled() -> bool:
 	if _region_loading or pending_scripted_objects > 0 \
 			or not _pending.is_empty() or not _build_job.is_empty():

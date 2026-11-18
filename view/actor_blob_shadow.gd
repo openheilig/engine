@@ -95,6 +95,7 @@ func _bone_position(bone: int) -> Vector3:
 	return _posed_to_retail * (origin - _placement.local_offset)
 
 
+
 func refresh_pose() -> void:
 	if not _placed:
 		return

@@ -128,6 +128,12 @@ func capture(host: Node) -> String:
 	for entry: Dictionary in host._cast_snapshot():
 		handles[entry["handle"]] = entry["creature"]
 	var animation: Dictionary = host._anim_clip_state()
+	if host._cam == null:
+		return "scenario requires the source input clock"
+	var input_clock: Dictionary = host._cam.input_clock_snapshot()
+	var clock_error := Replay.validate_clock(input_clock)
+	if not clock_error.is_empty() or input_clock.is_empty():
+		return "scenario source input clock is missing or invalid"
 	var pending: Variant = null
 	if host._sim.pending_goal != PathWindow.NO_GOAL:
 		pending = [host._sim.pending_goal.x, host._sim.pending_goal.y]
@@ -149,6 +155,7 @@ func capture(host: Node) -> String:
 		"scene_ready": true, "pending_goal": pending,
 		"path_goal_active": host._sim.path_window != null and host._sim.path_window.has_goal(),
 		"click_goal": clicked, "click_goal_count": host._scenario_click_goal_count,
+		"input_clock": input_clock,
 		"session": session,
 	}
 	return ""

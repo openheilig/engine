@@ -56,7 +56,8 @@ func _init() -> void:
 	expect(items.name_of(7901) == "SWORD_BASTARD.GRN" and
 		items.slot_of(7901) == Sacred.Items.Slot.MAIN_HAND,
 		"native starting weapon must inherit its model and main-hand attachment")
-	for rec in hero.items():
+	for record: Dictionary in hero.items():
+		var rec := int(record["definition_id"])
 		var s: int = items.slot_of(rec)
 		if s == Sacred.Items.Slot.MAIN_HAND:
 			print("template blade: record %d -> MAIN_HAND (%s)" % [rec, items.name_of(rec)])

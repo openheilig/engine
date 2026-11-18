@@ -1,10 +1,10 @@
 class_name Regen
 extends RefCounted
 ## COMBAT-ART REGENERATION, transcribed from retail (findings log rows
-## 1043-1046). This is Sacred's answer to a mana pool, and it is not one: an
-## art costs TIME, each art has its own clock, and nothing is shared between
-## them. There is no mana in Sacred -- no element, no attribute, no field (row
-## 1042) -- so there is nothing here for an orb to read.
+## 1043-1046). An art costs TIME, not mana. Each row has its own clock,
+## but source81F0DA6 can charge several rows of one effective kind together.
+## These scalar helpers do not own row selection or shared-kind transitions;
+## see docs/w1-art-clock-shared-kind-reference.md.
 ##
 ## Nothing in this file reads the scene tree or owns a frame loop (R10.1): the
 ## caller supplies `dt` and holds the state.
@@ -39,8 +39,8 @@ const READY_EPSILON := 0.01
 ## this rather than the total.
 const ART_MULT := 1.0
 
-## A buff at the combat block's +320 makes ONE kind regenerate faster by
-## multiplying the delta before it lands.
+## Source flag bits at combat block+320 scale the supplied signed delta.
+## The name `buffed` does not establish a universal faster-countdown rule.
 const BUFF_FACTOR := 0.8
 
 

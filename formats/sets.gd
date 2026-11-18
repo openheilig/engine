@@ -89,11 +89,8 @@ func _init(install: String) -> void:
 		_members[i] = mem
 		_name_key[i] = f[F_NAME]
 		for m in mem:
-			# First set wins, matching how the engine's own tables resolve a
-			# duplicate. Measured: all 378 members are distinct, so nothing
-			# actually collides in the shipped file.
-			if not _set_of.has(m):
-				_set_of[m] = i
+			# 813CA48 overlays memberships in file order; later sets replace earlier ones.
+			_set_of[m] = i
 		members += mem.size()
 	count = _members.size()
 	found = count > 0

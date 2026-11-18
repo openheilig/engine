@@ -1,7 +1,7 @@
 extends "res://checks/check.gd"
 ## Deterministic normal-mode input check: project a click onto a known adjacent
 ## open cell, route it through IsoCamera's conversion and Sim's PathWindow, and
-## verify the actor's cell changes through Movement.sweep.
+## verify the actor's cell changes through native elapsed movement.
 ##
 ## Run:
 ##   godot --headless --path godot-port --script res://checks/clickmove_check.gd
@@ -45,8 +45,9 @@ func _init() -> void:
 	sim.walk = walk
 	var path_window := PathWindow.new(walk)
 	sim.path_window = path_window
-	var player_id := registry.spawn(0, Vector2(spawn) + Vector2(0.5, 0.5), 100, 100)
+	var player_id := registry.spawn(1, Vector2(spawn) + Vector2(0.5, 0.5), 100, 100)
 	sim.focus_actor_id = player_id
+	expect(preload("res://checks/movement_fixture.gd").configure(registry.get_actor(player_id), install).is_empty(), "click leaf actor must have actual movement inputs")
 	sim.pending_goal_actor_id = player_id
 	sim.pending_goal = goal
 	var before: Vector2 = registry.get_actor(player_id).cell

@@ -1,25 +1,8 @@
 class_name ItemInstances
 extends RefCounted
-## C2 foundation: the INSTANCE half of OpenMW's split. `formats/items.gd`
-## stays the immutable DEFINITION reader (records in items.pak are shared,
-## read-only); this class owns the mutable per-instance state -- which copy
-## of a definition exists, where it is, and who owns it. Two instances of
-## one definition are distinct objects (with distinct future rolls; the
-## rolls themselves are the ITEM gate's, deliberately absent here: v1
-## spawns carry no modifiers rather than invented ones).
-##
-## ID CONTRACT (mirrors ActorRegistry's): instance ids are MONOTONIC ints
-## allocated by spawn(), never reused by despawn(). A stale instance id
-## resolves to null forever.
-##
-## LOCATION MODEL (v1): GROUND (at a world cell), INVENTORY (owned by an
-## actor), EQUIPPED (owned by an actor, named slot index). Transfers are
-## transactional -- validate, then mutate; a refused transfer changes
-## nothing.
-##
-## Stacking is deliberately absent: which categories stack is a retail fact
-## the ITEM gate must observe first. v1 instances are always quantity 1 --
-## a wrong stack merge would silently destroy items.
+## Authoritative item copies: definition identity, native instance payload,
+## ownership and location. Missing native data is unknown, never zero bonuses.
+## IDs are monotonic and transfers/imports/restores validate before mutation.
 
 enum Location { GROUND, INVENTORY, EQUIPPED, GONE }
 
@@ -32,21 +15,25 @@ class Instance extends RefCounted:
 	var owner_id: int = 0            ## actor id for INVENTORY/EQUIPPED, else 0
 	var cell := Vector2i.ZERO        ## world cell for GROUND, else ZERO
 	var slot: int = -1               ## equipped slot index for EQUIPPED, else -1
+	var source_ref: int = 0
+	var source_type: int = 0
+	var source_flags: int = 0
+	var source_relation: int = 0
+	var native_inline := PackedByteArray()
+	var native_modifiers: Array[PackedByteArray] = []
+	var native_state: Dictionary = {}
 
 	func to_dict() -> Dictionary:
+		var modifiers: Array[String] = []
+		for payload in native_modifiers:
+			modifiers.append(payload.hex_encode())
 		return {"instance_id": instance_id, "definition_id": definition_id,
 			"location": location, "owner_id": owner_id,
-			"cell_x": cell.x, "cell_y": cell.y, "slot": slot}
-
-	static func from_dict(d: Dictionary) -> Instance:
-		var i := Instance.new()
-		i.instance_id = int(d["instance_id"])
-		i.definition_id = int(d["definition_id"])
-		i.location = int(d["location"])
-		i.owner_id = int(d["owner_id"])
-		i.cell = Vector2i(int(d["cell_x"]), int(d["cell_y"]))
-		i.slot = int(d["slot"])
-		return i
+			"cell_x": cell.x, "cell_y": cell.y, "slot": slot,
+			"source_ref": source_ref, "source_type": source_type,
+			"source_flags": source_flags, "source_relation": source_relation,
+			"native_inline": native_inline.hex_encode(), "native_modifiers": modifiers,
+			"native_state": var_to_bytes(native_state).hex_encode()}
 
 	func duplicate() -> Dictionary:
 		return to_dict()
@@ -54,11 +41,136 @@ class Instance extends RefCounted:
 
 var _next_id: int = 1
 var _by_id: Dictionary[int, Instance] = {}
+var error: String = ""
+## Successful state changes invalidate consumers; refusals leave it unchanged.
+var revision: int = 0
+var equipment_revisions: Dictionary = {}
+
+func equipment_revision(owner: int) -> int:
+	return int(equipment_revisions.get(owner, 0))
+
+func _equipment_changed(owner: int) -> void:
+	if owner > 0:
+		equipment_revisions[owner] = equipment_revision(owner) + 1
+
+
+const NATIVE_PAYLOAD_SIZE := 130
+const NATIVE_WORN_SLOTS := 19
+
+
+## Imports the actual full-save record. Returns0 on refusal, with `error`;
+## neither the container nor its identity watermark changes on failure.
+func import_record(record: Dictionary, location: int, owner: int, slot: int = -1) -> int:
+	error = _validate_record(record)
+	if error.is_empty():
+		error = _validate_location(location, owner, slot, Vector2i.ZERO)
+	if error.is_empty():
+		for existing: Instance in _by_id.values():
+			if existing.source_ref == int(record["source_ref"]):
+				error = "duplicate native source_ref %d" % int(record["source_ref"])
+				break
+	if not error.is_empty():
+		return 0
+	var i := Instance.new()
+	i.instance_id = _next_id
+	i.definition_id = int(record["definition_id"])
+	i.source_ref = int(record["source_ref"])
+	i.source_type = int(record["source_type"])
+	i.source_flags = int(record["source_flags"])
+	i.source_relation = int(record["source_relation"])
+	i.native_inline = record["native_inline"].duplicate()
+	for payload: PackedByteArray in record["native_modifiers"]:
+		i.native_modifiers.append(payload.duplicate())
+	i.location = location
+	i.owner_id = owner
+	i.slot = slot
+	_by_id[_next_id] = i
+	i.native_state = record.get("native_state", {}).duplicate(true)
+	_next_id += 1
+	if location == Location.EQUIPPED: _equipment_changed(owner)
+	revision += 1
+	return i.instance_id
+
+
+static func _validate_record(record: Dictionary) -> String:
+	for key in ["definition_id", "source_ref", "source_type", "source_flags", "source_relation"]:
+		if not record.has(key) or not _integer(record[key]):
+			return "native item %s must be an integer" % key
+		var value := int(record[key])
+		var maximum := 0x7FFFFFFF if key == "source_ref" else 0xFFFFFFFF
+		if value < 0 or value > maximum:
+			return "native item %s outside serialized range" % key
+	if int(record["definition_id"]) <= 0 or int(record["source_ref"]) <= 0 \
+			or int(record["source_type"]) <= 0:
+		return "native item needs positive definition, type and source reference"
+	if int(record["source_type"]) != int(record["definition_id"]):
+		return "native source type differs from outer definition"
+	return _validate_native_statistics(record.get("native_inline"), record.get("native_modifiers"))
+
+
+static func _validate_native_statistics(inline: Variant, modifiers: Variant) -> String:
+	if not inline is PackedByteArray or inline.size() != NATIVE_PAYLOAD_SIZE:
+		return "native inline payload must contain130 bytes"
+	if not modifiers is Array:
+		return "native modifiers must be an array"
+	if modifiers.size() > 255:
+		return "native modifier count exceeds serialized BYTE"
+	for payload in modifiers:
+		if not payload is PackedByteArray or payload.size() != NATIVE_PAYLOAD_SIZE:
+			return "native vector payload must contain130 bytes"
+	return ""
+
+
+## Replaces actual statistics transactionally. Empty/malformed payload is not
+## a zero-bonus item. Consumers must use this API, not mutate Instance fields.
+func set_native_statistics(id: int, inline: PackedByteArray,
+		modifiers: Array[PackedByteArray]) -> String:
+	var i: Instance = _by_id.get(id, null)
+	if i == null:
+		return "unknown instance %d" % id
+	var reason := _validate_native_statistics(inline, modifiers)
+	if not reason.is_empty():
+		return reason
+	var retained: Array[PackedByteArray] = []
+	for payload in modifiers:
+		retained.append(payload.duplicate())
+	i.native_inline = inline.duplicate()
+	i.native_modifiers = retained
+	if i.location == Location.EQUIPPED: _equipment_changed(i.owner_id)
+	revision += 1
+	return ""
+
+
+static func _integer(value: Variant) -> bool:
+	if value is int:
+		return value >= -9007199254740991 and value <= 9007199254740991
+	return value is float and is_finite(value) and value == floor(value) \
+		and value >= -9007199254740991.0 and value <= 9007199254740991.0
+
+
+static func _validate_location(location: int, owner: int, slot: int, cell: Vector2i) -> String:
+	match location:
+		Location.GROUND:
+			if owner != 0 or slot != -1:
+				return "GROUND needs zero owner and no slot"
+		Location.INVENTORY:
+			if owner <= 0 or slot != -1 or cell != Vector2i.ZERO:
+				return "INVENTORY needs a positive owner, no slot and no ground cell"
+		Location.EQUIPPED:
+			if owner <= 0 or slot < 0 or slot >= NATIVE_WORN_SLOTS or cell != Vector2i.ZERO:
+				return "EQUIPPED needs a positive owner and native slot, with no ground cell"
+		_:
+			return "unknown item location %d" % location
+	return ""
 
 
 ## Spawns a fresh instance of `definition_id` at a world cell. Returns the
 ## new instance id (monotonic, never reused).
 func spawn(definition_id: int, at: Vector2i) -> int:
+	error = ""
+	if definition_id <= 0:
+		error = "spawn needs a positive definition"
+		return 0
 	var id := _next_id
 	_next_id += 1
 	assert(_by_id.is_empty() or id > _by_id.keys().max(),
@@ -69,6 +181,7 @@ func spawn(definition_id: int, at: Vector2i) -> int:
 	i.location = Location.GROUND
 	i.cell = at
 	_by_id[id] = i
+	revision += 1
 	return id
 
 
@@ -85,26 +198,61 @@ func transfer(id: int, to: int, owner_or_zero: int, slot: int = -1,
 	var i: Instance = _by_id.get(id, null)
 	if i == null:
 		return "unknown instance %d" % id
-	match to:
-		Location.GROUND:
-			pass
-		Location.INVENTORY, Location.EQUIPPED:
-			if owner_or_zero <= 0:
-				return "location %d needs a positive owner" % to
-			if to == Location.EQUIPPED and slot < 0:
-				return "EQUIPPED needs a slot index"
-		_:
-			return "unknown target location %d" % to
+	var reason := _validate_location(to, owner_or_zero, slot, at)
+	if not reason.is_empty():
+		return reason
+	if i.location == Location.EQUIPPED: _equipment_changed(i.owner_id)
+	if to == Location.EQUIPPED: _equipment_changed(owner_or_zero)
 	i.location = to
 	i.owner_id = owner_or_zero
 	i.slot = slot if to == Location.EQUIPPED else -1
 	i.cell = at if to == Location.GROUND else Vector2i.ZERO
+	if to != Location.GROUND:
+		i.source_relation = owner_or_zero if to == Location.EQUIPPED else 0
+		i.source_flags = (i.source_flags | 0x400 | 2) if to == Location.EQUIPPED else ((i.source_flags & ~0x400) | 2)
+		i.native_state.erase("ground")
+		i.native_state["inventory_owner_ref"] = 0 if to == Location.EQUIPPED else owner_or_zero
+	revision += 1
 	return ""
+
+func set_ground_source(id: int, position: Vector3i, layer: int,
+		support: int, placement: Dictionary) -> String:
+	var item := instance(id)
+	if item == null or item.location != Location.GROUND or layer < 0 or layer > 15:
+		return "ground source requires a ground instance and actual support layer"
+	item.cell = Movement.native_cell(Vector2i(position.x, position.y))
+	item.source_flags &= ~(2 | 0x400)
+	item.source_relation = support
+	item.native_state["inventory_owner_ref"] = 0
+	item.native_state["ground"] = {"position": position, "layer": layer,
+		"support": support, "placement": placement.duplicate(true)}
+	revision += 1
+	return ""
+
+func remap_definition(id: int, definition: int) -> String:
+	var item := instance(id)
+	if item == null or definition <= 0:
+		return "native remap requires an existing instance and admitted definition"
+	item.definition_id = definition
+	item.source_type = definition
+	if item.location == Location.EQUIPPED: _equipment_changed(item.owner_id)
+	revision += 1
+	return ""
+
+static func decode_native_state(encoded: Variant) -> Variant:
+	if not encoded is String or encoded.length() % 2 != 0 or encoded.length() > 16777216:
+		return null
+	var bytes: PackedByteArray = encoded.hex_decode()
+	if bytes.hex_encode() != encoded:
+		return null
+	var value: Variant = bytes_to_var(bytes)
+	return value if value is Dictionary else null
 
 
 ## Removes an instance. The id is never reissued.
 func despawn(id: int) -> void:
-	_by_id.erase(id)
+	if _by_id.erase(id):
+		revision += 1
 
 
 func count() -> int:
@@ -119,9 +267,17 @@ func all_instances() -> Array:
 func next_id() -> int:
 	return _next_id
 
+## The session saves the retired-id watermark separately from live instances.
+## Raising it cannot reissue an id even when the highest item was despawned.
+func restore_next_id(value: int) -> String:
+	if value < _next_id or value >= 9007199254740991:
+		return "item identity watermark is below live identities or outside exact range"
+	_next_id = value
+	return ""
 
-## P1 schema-v2 fragment: every instance as a dict, id order. `from_snapshot`
-## is the counterpart.
+
+
+## JSON-safe fragment: byte payloads are canonical hex, not lossy JSON arrays.
 func snapshot() -> Array:
 	var out: Array = []
 	for id in _by_id.keys():
@@ -129,17 +285,113 @@ func snapshot() -> Array:
 	return out
 
 
-## P1 schema-v2 fragment counterpart: rebuilds the container with the
-## snapshot's ids EXACTLY (despawned ids stay retired -- the gap is part of
-## the id history), and the watermark moves above the highest restored id.
-static func from_snapshot(arr: Array) -> ItemInstances:
-	var items := ItemInstances.new()
-	items._by_id.clear()
-	var highest := 0
+static func _valid_hex(value: Variant, allow_empty: bool) -> bool:
+	if not value is String:
+		return false
+	if value.is_empty():
+		return allow_empty
+	if value.length() != NATIVE_PAYLOAD_SIZE * 2:
+		return false
+	for character in value:
+		if not character in "0123456789abcdefABCDEF":
+			return false
+	return true
+
+
+## Returns a reason without mutating anything. JSON integral floats are valid;
+## fractional/string/coerced ids, duplicate identities and malformed hex are not.
+static func validate_snapshot(arr: Variant) -> String:
+	if not arr is Array:
+		return "item snapshot must be an array"
+	var ids := {}
+	var refs := {}
+	var equipped_slots := {}
 	for d in arr:
-		var i := Instance.from_dict(d)
+		if not d is Dictionary:
+			return "item snapshot entry must be a dictionary"
+		var native: Variant = decode_native_state(d.get("native_state"))
+		if native == null:
+			return "item snapshot lacks canonical native source state"
+		if native.has("ground"):
+			var ground: Variant = native["ground"]
+			if not ground is Dictionary or ground.size() != 4 \
+					or not ground.get("position") is Vector3i or not _integer(ground.get("layer")) \
+					or ground["layer"] < 0 or ground["layer"] > 15 \
+					or not _integer(ground.get("support")) or ground["support"] < 0 \
+					or not ground.get("placement") is Dictionary:
+				return "malformed item source ground/placement"
+		for key in ["instance_id", "definition_id", "location", "owner_id", "cell_x",
+				"cell_y", "slot", "source_ref", "source_type", "source_flags", "source_relation"]:
+			if not d.has(key) or not _integer(d[key]):
+				return "item snapshot %s must be an integer" % key
+		var id := int(d["instance_id"])
+		if id <= 0 or id >= 9007199254740991 or ids.has(id) \
+				or int(d["definition_id"]) <= 0 or int(d["definition_id"]) > 0xFFFFFFFF:
+			return "invalid/duplicate item instance identity or definition"
+		ids[id] = true
+		for key in ["cell_x", "cell_y"]:
+			if int(d[key]) < -0x80000000 or int(d[key]) > 0x7FFFFFFF:
+				return "item ground cell outside integer range"
+		var location_error := _validate_location(int(d["location"]), int(d["owner_id"]),
+			int(d["slot"]), Vector2i(int(d["cell_x"]), int(d["cell_y"])))
+		if not location_error.is_empty():
+			return location_error
+		if int(d["location"]) == Location.EQUIPPED:
+			var owner := int(d["owner_id"])
+			var slot := int(d["slot"])
+			var occupied: Dictionary = equipped_slots.get(owner, {})
+			if occupied.has(slot):
+				return "duplicate equipped item owner/slot"
+			occupied[slot] = true
+			equipped_slots[owner] = occupied
+		var ref := int(d["source_ref"])
+		if ref < 0 or ref > 0x7FFFFFFF or (ref != 0 and refs.has(ref)):
+			return "invalid/duplicate native source reference"
+		if ref != 0:
+			refs[ref] = true
+		for key in ["source_type", "source_flags", "source_relation"]:
+			if int(d[key]) < 0 or int(d[key]) > 0xFFFFFFFF:
+				return "native snapshot %s outside serialized range" % key
+		if ref != 0 and int(d["source_type"]) != int(d["definition_id"]):
+			return "native snapshot source type differs from outer definition"
+		if not _valid_hex(d.get("native_inline"), ref == 0):
+			return "malformed native inline snapshot payload"
+		if not d.get("native_modifiers") is Array:
+			return "native modifier snapshot must be an array"
+		if d["native_modifiers"].size() > 255:
+			return "native modifier snapshot count exceeds serialized BYTE"
+		for payload in d["native_modifiers"]:
+			if not _valid_hex(payload, false):
+				return "malformed native modifier snapshot payload"
+	return ""
+
+
+## Validation precedes allocation: malformed snapshots return null, never a
+## partially restored container. The save owner's separate watermark preserves
+## retired ids above the highest remaining live id.
+static func from_snapshot(arr: Array) -> ItemInstances:
+	var reason := validate_snapshot(arr)
+	if not reason.is_empty():
+		return null
+	var items := ItemInstances.new()
+	var highest := 0
+	for d: Dictionary in arr:
+		var i := Instance.new()
+		i.instance_id = int(d["instance_id"])
+		i.definition_id = int(d["definition_id"])
+		i.location = int(d["location"])
+		i.owner_id = int(d["owner_id"])
+		i.cell = Vector2i(int(d["cell_x"]), int(d["cell_y"]))
+		i.slot = int(d["slot"])
+		i.source_ref = int(d["source_ref"])
+		i.source_type = int(d["source_type"])
+		i.source_flags = int(d["source_flags"])
+		i.source_relation = int(d["source_relation"])
+		i.native_inline = str(d["native_inline"]).hex_decode()
+		i.native_state = decode_native_state(d["native_state"])
+		for payload: String in d["native_modifiers"]:
+			i.native_modifiers.append(payload.hex_decode())
 		items._by_id[i.instance_id] = i
-		if i.instance_id > highest:
-			highest = i.instance_id
+		highest = maxi(highest, i.instance_id)
 	items._next_id = highest + 1
 	return items

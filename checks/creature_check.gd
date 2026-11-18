@@ -173,7 +173,7 @@ func _fields(install: String) -> String:
 	# (base 35,35,25,40,0,50 against 33,34,24,43,0,50; speed 50,50 against
 	# 80,80). A caller that looks a creature up by its mesh silently gets
 	# whichever record it met first, which is why Sacred.Creatures is addressed
-	# by id and why Encounter reads the id startcode actually placed.
+	# by the actual native definition rather than a mesh filename.
 	var items2 := Sacred.Items.new(Sacred.Pak.new(install.path_join("pak/items.pak")))
 	var ghouls := PackedInt32Array()
 	for id in c.ids():

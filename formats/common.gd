@@ -1,5 +1,5 @@
 extends RefCounted
-## Layout constants and the one decompression helper the readers share.
+## Shared layout constants and cycle-free data primitives.
 ##
 ## Split out of sacred.gd so a reader can depend on the numbers without
 ## depending on the facade that re-exports it -- Sacred preloads these files,
@@ -42,6 +42,23 @@ const KEY_LIQ10 := KEY_ENV + 0xF8   ## = 737
 ## textures -- so decompress_dynamic() is never needed.
 static func inflate(z: PackedByteArray, out_size: int) -> PackedByteArray:
 	return z.decompress(out_size, FileAccess.COMPRESSION_DEFLATE)
+
+
+## JSON decimal parsing can move a double by one ULP even with full_precision.
+## Native control clocks and replay elapsed values therefore retain all eight
+## IEEE-754 bytes, little-endian, as sixteen hex characters.
+static func float64_hex(value: float) -> String:
+	var bytes := PackedByteArray()
+	bytes.resize(8)
+	bytes.encode_double(0, value)
+	return bytes.hex_encode()
+
+
+static func float64_value(value: Variant) -> float:
+	if not value is String or value.length() != 16 or not value.is_valid_hex_number(false):
+		return NAN
+	var bytes: PackedByteArray = value.hex_decode()
+	return bytes.decode_double(0) if bytes.size() == 8 else NAN
 
 
 ## Translate a virtual address in the retail Linux binary to a file offset

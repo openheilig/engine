@@ -25,9 +25,9 @@ extends Node3D
 ## render hides inside-out winding and mirrored handedness, which are the two
 ## errors this phase most needs to be able to see.
 ##
-## Defines no _process -- main.gd._process stays the single per-frame entry
-## point, exactly as SectorView does. Nothing here is per-frame anyway: the
-## mesh is built once in setup().
+## Defines no _process: main applies retained simulation control samples, and
+## frame_pre_draw consumes their full affine palette before sockets/shadows.
+## Geometry and authored clip data are built once, never rebuilt per frame.
 
 ## Camera vertical FOV, and the fraction of extra room left around the
 ## model's bounding sphere so nothing touches the frame edge.
@@ -100,6 +100,22 @@ var _affine_required := false
 var _affine_time := 0.0
 var _standalone_render := false
 
+## Native 80FACDA controlled poses: zero scale/shear on the named bone for
+## FLT_MAX duration, not node visibility or an arbitrary mesh/bone selection.
+const CORPSE_BONES := {20: "Bip01 Head", 43: "Bip01 L UpperArm",
+	44: "Bip01 R UpperArm", 6: "Bip01 L Thigh", 7: "Bip01 R Thigh",
+	24: "Bip01 Spine2"}
+const CORPSE_PART_SELECTORS := [20, 43, 44, 6, 7]
+var _corpse_zero_scales: Dictionary = {}
+var _corpse_vertices := PackedVector3Array()
+var _corpse_bind_bones := PackedInt32Array()
+var _corpse_bind_weights := PackedFloat32Array()
+## Source actor projection belongs to every placed body, independently of the
+## optional SHADOWDOT branch. Corpse queries never create a shadow to get it.
+var _native_actor_placement: SkeletonModifier3D
+var _native_actor_basis := Basis.IDENTITY
+
+
 ## Animation facts, printed by main.gd's --anim= route. anim_bound counts
 ## clip bones whose sanitized name resolved to a real Skeleton3D bone via
 ## find_bone() (05-12 Task 1); anim_tracks counts the position/rotation
@@ -110,6 +126,18 @@ var _standalone_render := false
 var _anim_player: AnimationPlayer = null
 var _built_anim: Animation = null
 var _anim_frozen := false
+## Built per rig/entry once; aliases deliberately share data, never clocks.
+var _animation_cache: Dictionary[int, Dictionary] = {}
+var _no_clip: Dictionary = {}
+var _native_control: ActorMotion = null
+var _native_active: Dictionary = {}
+var _native_queued: Dictionary = {}
+var _native_active_time := 0.0
+var _native_queued_time := 0.0
+var _native_weight := 0.0
+var _native_positions := PackedVector3Array()
+var _native_rotations: Array[Quaternion] = []
+var _native_scales: Array[Basis] = []
 var anim_bound := 0
 var anim_tracks := 0
 var anim_length := 0.0
@@ -151,17 +179,6 @@ var surface_material := PackedInt32Array()
 ## argument; a body is never skinned this way, only a carried piece.
 var item_texture := -1
 
-## Base-body MATERIAL NAMES setup() must not emit -- claimed but never drawn.
-## Set before setup(). This is retail's garment-hiding rule (row 1125): a body
-## wearing real boots must not also draw the base `shoes` material painted onto
-## it, or two boots render in one place. The vocabulary is material_names() --
-## SERAPHIM's base materials name themselves Angel_body / legs / Angel_Hair /
-## Angel_head / shoes / Angel_arms. Only boots -> "shoes" is measured; the rest
-## of the slot table is deliberately absent until each slot is measured against
-## retail the same way.
-## ponytail: one measured slot mapping; upgrade by dressing each slot in retail
-## and diffing, not by guessing the remaining five.
-var hide_materials := PackedStringArray()
 
 func set_texture_pak(pak: Sacred.Pak) -> void:
 	_texture_pak = pak
@@ -221,11 +238,9 @@ var sockets_refused := 0
 ## this wearer does not have, or it was cut for a different body.
 var worn_attached := 0
 var worn_refused := 0
-## Rest-transform tolerance for the garment-fits-wearer test in
-## attach_skinned. Borrowed from checks/equip_check.gd's WITHIN rather than
-## chosen here, so the render path admits a garment on exactly the instrument
-## R1.4 was measured with.
-const FIT_WITHIN := 0.01
+## Definition/name provenance of this built body for proof-bearing wear.
+var _model_entry := -1
+var _skeleton_signature := ""
 
 ## True when the entry declared bones but no weights: an unskinned rigid prop,
 ## whose bones are locators. Set by _build_rig; the Skeleton3D is discarded, so
@@ -405,115 +420,53 @@ func attach_socket(models: Sacred.Models, entry: int, socket: String,
 	sockets_attached += 1
 	return piece
 
-## Puts a SKINNED garment on this rig: the piece's mesh is added under THIS
-## skeleton and its skin re-bound to this skeleton's bones BY NAME, so it
-## deforms with the body instead of standing beside it. This is the armour
-## path; attach_socket above is the weapon path, and they are different because
-## the files are different (granny-grn.md, "A weapon is a rigid prop, not a
-## second garment").
+## Native worn sequence: admit from the exact item instance/body definition,
+## then remap the garment's mesh-bone references by name. Native slot 0..7
+## uses cObject3D 0x08163A06 -> GrannyWearSequence 0x0807D0DE; its binder
+## 0x0805F364/0x0805A8D8 joins mesh-bone names onto the wearer's sequence.
+## Rest-pose rotation agreement is not an admission condition: default
+## Seraphim hair is skinned to Neck/Head whose authored rests differ.
 ##
-## WHY BY NAME IS ENOUGH, measured rather than assumed. R1.4 (checks/
-## equip_check.gd) confirmed armour shares its wearer's skeleton on the local
-## instrument -- for the SERA family, 0.9123 own-agreement against a 0.2059
-## cross-character control over 72 pieces. And the naming gap that looks fatal
-## is not: Uriel's Legacy pieces carry 75-77 bones against the body's 72, but
-## every extra one (`Angel_armor_Breast`, `Bip01 Ponytail1`, the two
-## `Spot*.Target` light aims) is an UNWEIGHTED locator. Across the seven pieces
-## the count of bones that are weighted AND absent from the body is ZERO, which
-## is why the refusal below tests the BIND SET and not the bone list -- testing
-## the bone list would refuse every garment in the game.
-##
-## Returns the added MeshInstance3D, or null on refusal. Refusals are ordinary
-## and counted, never approximated: a garment half-bound to the wrong bones is
-## worse than a character without it.
-func attach_skinned(models: Sacred.Models, entry: int, texture: int = -1) -> MeshInstance3D:
-	if _skeleton == null:
+## Native eligibility/record switching lives in Armour, not a filename or
+## geometric fit heuristic. A missing weighted bind bone still refuses the
+## whole piece; no half-bound garment or wrong-body approximation is emitted.
+func attach_skinned(models: Sacred.Models, items: Sacred.Items, armour: Sacred.Armour,
+		definition: int, native_inline: PackedByteArray, wearer_definition: int) -> MeshInstance3D:
+	if _skeleton == null or items == null or armour == null \
+			or models.index_of(items.name_of(wearer_definition)) != _model_entry \
+			or not items.is_worn(definition):
+		worn_refused += 1
+		return null
+	var render_record := armour.worn_record(definition, native_inline, wearer_definition)
+	var entry := models.index_of(items.name_of(render_record))
+	if render_record < 1 or entry < 0:
+		worn_refused += 1
 		return null
 	var piece := ModelView.new()
 	piece.name = "Worn_%d" % entry
 	piece.set_texture_pak(_texture_pak)
-	piece.item_texture = texture
+	piece.item_texture = items.texture_of(render_record)
 	if not piece.setup(models, entry, false):
 		piece.free()
 		worn_refused += 1
 		return null
-	# A prop has no skin to re-bind, and an entry whose weights did not decode
-	# reaches here with _skin null as well -- both are refusals, and the caller
-	# is told which by mesh_weights' own push_error rather than by a guess here.
 	if piece._skeleton == null or piece._skin == null or piece._skin.get_bind_count() == 0:
 		piece.free()
 		worn_refused += 1
 		return null
-	# Bind ORDER is what the mesh's ARRAY_BONES indexes, so the remap keeps the
-	# order and changes only which skeleton each bind points into. The bind
-	# POSE is the WEARER's -- the inverse of the same-named bone's global rest
-	# in THIS skeleton, exactly what _build_rig gave this body's own vertices
-	# -- not the piece's own bind pose. Row 1121 measured why: garment and
-	# wearer rest poses disagree on most shared bones (SeraBoots01 vs
-	# SERAPHIM: only 1 of 4 shared weighted bones agrees), so binding through
-	# the piece's own poses deforms the garment as if its rest were the
-	# wearer's. Row 1122 measured the wearer-rest inverse against retail's own
-	# render: the upper body lands on retail's pixels; residual offsets are
-	# per-bone and small.
-	#
-	# NAMES ALONE DO NOT SAY THE GARMENT FITS, and the control is what showed
-	# it: offered Uriel's Legacy, GLADIATOR.GRN binds 5 pieces and refuses 2 --
-	# exactly SERAPHIM.GRN's own score. Every humanoid shares the `Bip01 *`
-	# biped names, so a name-only test discriminates nothing, which is the same
-	# way the weapon-socket instrument once "measured" its own sockets agreeing
-	# with themselves (granny-grn.md). rust.bin exists precisely because a
-	# garment is per-wearer, so binding one to the wrong body is a real error
-	# and not a curiosity.
-	#
-	# So the admission test is GEOMETRIC, and it is R1.4's local instrument
-	# (checks/equip_check.gd): a bind bone's own rest transform in the garment,
-	# compared to the same-named bone's rest in this body, chain never composed.
-	# Measured over Uriel's seven pieces: SERAPHIM agrees on 1/1, 1/15, 5/7,
-	# 3/5 and 2/7 bind bones, while GLADIATOR and DWARF agree on ZERO of every
-	# one. The rule is therefore "at least one bind bone agrees" -- weak-looking
-	# and totally separating on what has been measured.
-	# ponytail: `> 0` is the threshold the evidence supports, not a tuned one.
-	# The own-rates are low and uneven because a garment poses fingers and
-	# extremities freely; a per-bone fit score would be a better rule and needs
-	# a wider measurement than five pieces to set a cut on.
+	# Mesh ARRAY_BONES keeps the garment's bind order. Its inverse bind takes
+	# a source vertex into its authored bone space; the same-named wearer's
+	# current affine pose puts it back. This is the native name-map, not a
+	# foot/non-foot switch between two independently fitted rest revisions.
 	var skin := Skin.new()
-	var agreed := 0
-	var uses_foot := false
 	for i in piece._skin.get_bind_count():
 		var pb := piece._skin.get_bind_bone(i)
-		var nm := piece._skeleton.get_bone_name(pb)
-		var b := _skeleton.find_bone(nm)
+		var b := _skeleton.find_bone(piece._skeleton.get_bone_name(pb))
 		if b < 0:
 			piece.free()
 			worn_refused += 1
 			return null
-		if nm.ends_with("Foot"):
-			uses_foot = true
-		var pr := piece._skeleton.get_bone_rest(pb)
-		var wr := _skeleton.get_bone_rest(b)
-		if pr.origin.distance_to(wr.origin) < FIT_WITHIN \
-				and pr.basis.get_rotation_quaternion().angle_to(wr.basis.get_rotation_quaternion()) < FIT_WITHIN:
-			agreed += 1
-	# Foot-weighted garments (boots) sit far from the wearer's rest for their
-	# weighted bones (row 1121: 1/4 agree), so the wearer-rest bind leaves them
-	# at the piece's authored floor position -- on the ground. Those retarget
-	# through the piece's own rest inverse, the granny name-remap; vertices
-	# weighted to a single bone are rigid with that bone under it, which is
-	# where they must land. Multi-bone upper garments keep the wearer-rest
-	# bind row 1122 calibrated against retail's pixels.
-	for i in piece._skin.get_bind_count():
-		var pb := piece._skin.get_bind_bone(i)
-		var b := _skeleton.find_bone(piece._skeleton.get_bone_name(pb))
-		if uses_foot:
-			skin.add_bind(b, piece._skeleton.get_bone_global_rest(pb).affine_inverse())
-		else:
-			skin.add_bind(b, _skeleton.get_bone_global_rest(b).affine_inverse())
-	if agreed == 0:
-		# This garment was cut for a different body. Refused rather than bound
-		# to a skeleton whose bones sit somewhere else.
-		piece.free()
-		worn_refused += 1
-		return null
+		skin.add_bind(b, piece._skin.get_bind_pose(i))
 	var src: MeshInstance3D = piece.get_node_or_null("Skeleton/Mesh")
 	if src == null or src.mesh == null:
 		piece.free()
@@ -528,52 +481,12 @@ func attach_skinned(models: Sacred.Models, entry: int, texture: int = -1) -> Mes
 	mi.skeleton = NodePath("..")
 	mi.skin = skin
 	_affine_meshes.append(mi)
-	# The mesh and its materials are Resources and outlive the node they were
-	# built under, so the scratch rig goes away here rather than lingering as a
-	# second, invisible skeleton under this one.
+	# Resources outlive the temporary source rig. Only the admitted garment
+	# mesh remains under the body skeleton.
 	piece.free()
 	worn_attached += 1
 	return mi
 
-## Dynamic garment-hiding (row 1125's rule, slot-driven): after a garment
-## binds, hide the base-body surfaces its slot displaces by swapping their
-## override material for an invisible one; show_base_surfaces restores the
-## originals. Token matching is case-less substring against the surface's
-## material name -- per-class names differ (Angel_body vs Gladiator_body),
-## so exact strings cannot work. The emit-time hide_materials array stays
-## for build-time hiding; this is the runtime half, driven by which slots
-## ACTUALLY hold a piece rather than by what the set contains (the static
-## derivation hid base shoes even when nothing was worn -- findings row with
-## this change).
-var _hidden_orig := {}
-var _invisible_mat: StandardMaterial3D = null
-
-func set_materials_hidden_by_token(tokens: PackedStringArray, hidden: bool) -> void:
-	var mesh_mi: MeshInstance3D = get_node_or_null("Skeleton/Mesh") as MeshInstance3D
-	if mesh_mi == null:
-		mesh_mi = get_node_or_null("Mesh") as MeshInstance3D
-	if mesh_mi == null:
-		return
-	if _invisible_mat == null:
-		_invisible_mat = StandardMaterial3D.new()
-		_invisible_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		_invisible_mat.albedo_color = Color(0.0, 0.0, 0.0, 0.0)
-	for s in surface_texture.size():
-		var nm := String(surface_texture[s]).to_lower()
-		var hit := false
-		for tok in tokens:
-			if nm.contains(String(tok).to_lower()):
-				hit = true
-				break
-		if not hit:
-			continue
-		if hidden:
-			if not _hidden_orig.has(s):
-				_hidden_orig[s] = mesh_mi.get_surface_override_material(s)
-			mesh_mi.set_surface_override_material(s, _invisible_mat)
-		elif _hidden_orig.has(s):
-			mesh_mi.set_surface_override_material(s, _hidden_orig[s])
-			_hidden_orig.erase(s)
 
 ## --- Actor blob shadow ------------------------------------------------------
 ##
@@ -599,13 +512,13 @@ func configure_blob_shadow(radius: float, placement: SkeletonModifier3D,
 		return false
 	# Use the decoder's actual dimensions and ARGB4444 -> RGBA8 conversion.
 	# run02's named resource is byte-identical to this decode, not GL name 81.
-	var image := Sacred.TextureFormat.decode_texture(_texture_pak, tid, false)
-	if image == null:
+	var texture := _shared_texture(tid)
+	if texture == null:
 		return false
 	var shadow := ActorBlobShadow.new()
 	shadow.name = "ActorBlobShadow"
 	add_child(shadow)
-	shadow.configure(_skeleton, ImageTexture.create_from_image(image), radius,
+	shadow.configure(_skeleton, texture, radius,
 		placement, native_actor_basis, retail_to_port)
 	_blob_shadow = shadow
 	return true
@@ -636,6 +549,163 @@ func refresh_drop_shadow() -> void:
 func blob_shadow() -> ActorBlobShadow:
 	return _blob_shadow
 
+const PROJECTED_SHADOW_SHADER := preload("res://shaders/projected_shadow.gdshader")
+const PROJECTED_SHADOW_META := &"projected_shadow_xform"
+## Source mesh instance id -> its flattened twin (cGranny::renderShadow).
+var _projected_twins: Dictionary[int, MeshInstance3D] = {}
+var _projected_material: ShaderMaterial = null
+
+## Native shear onto the ground plane, in port world space. Bodies are drawn
+## through `model_to_port` (with depth); the flattened result goes back through
+## the ground `retail_to_port`, as blobs do. S is LGP 0x080FDBDC's matrix.
+static func projected_shadow_xform(world_origin: Vector3, model_to_port: Basis,
+		retail_to_port: Basis, ground_height: float) -> Transform3D:
+	var shear := Transform3D(Basis(Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0.5, -0.5, 0)),
+		Vector3(-0.5 * ground_height, 0.5 * ground_height, ground_height))
+	return Transform3D(retail_to_port, world_origin) * shear \
+		* Transform3D(model_to_port, world_origin).affine_inverse()
+
+## Keeps one flattened twin per drawn mesh (body and worn/held pieces), so
+## equipment changes are followed without a separate rebuild hook.
+func update_projected_shadow(world_origin: Vector3, model_to_port: Basis,
+		retail_to_port: Basis, ground_height: float) -> void:
+	var xform := projected_shadow_xform(world_origin, model_to_port, retail_to_port, ground_height)
+	if not xform.is_finite():
+		disable_projected_shadow()
+		return
+	if _projected_material == null:
+		_projected_material = ShaderMaterial.new()
+		_projected_material.shader = PROJECTED_SHADOW_SHADER
+	_projected_material.set_shader_parameter(&"shadow_xform", Projection(xform))
+	var live := {}
+	var sources: Array[MeshInstance3D] = []
+	_collect_shadow_sources(self, sources)
+	for source in sources:
+		var id := source.get_instance_id()
+		live[id] = true
+		var twin: MeshInstance3D = _projected_twins.get(id)
+		if not is_instance_valid(twin):
+			twin = MeshInstance3D.new()
+			twin.name = "ProjectedShadow"
+			twin.set_meta(PROJECTED_SHADOW_META, xform)
+			source.add_child(twin)
+			twin.material_override = _projected_material
+			twin.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_projected_twins[id] = twin
+		if twin.mesh != source.mesh:
+			twin.mesh = source.mesh
+		twin.skin = source.skin
+		twin.skeleton = twin.get_path_to(source.get_node(source.skeleton)) \
+			if not source.skeleton.is_empty() and source.has_node(source.skeleton) else NodePath()
+		twin.layers = source.layers
+		twin.set_meta(PROJECTED_SHADOW_META, xform)
+	for id: int in _projected_twins.keys():
+		if not live.has(id):
+			if is_instance_valid(_projected_twins[id]):
+				_projected_twins[id].queue_free()
+			_projected_twins.erase(id)
+
+func _collect_shadow_sources(node: Node, out: Array[MeshInstance3D]) -> void:
+	for child in node.get_children():
+		if child is ActorBlobShadow or child.has_meta(PROJECTED_SHADOW_META):
+			continue
+		if child is MeshInstance3D and (child as MeshInstance3D).mesh != null:
+			out.append(child)
+		_collect_shadow_sources(child, out)
+
+func disable_projected_shadow() -> void:
+	for twin: MeshInstance3D in _projected_twins.values():
+		if is_instance_valid(twin):
+			twin.queue_free()
+	_projected_twins.clear()
+
+
+func bind_native_actor_pose(placement: SkeletonModifier3D, actor_basis: Basis) -> bool:
+	if _skeleton == null or placement == null or not actor_basis.is_finite():
+		return false
+	_native_actor_placement = placement
+	_native_actor_basis = actor_basis
+	return true
+
+func native_corpse_pose(selector: int) -> Dictionary:
+	if not CORPSE_BONES.has(selector) or _skeleton == null \
+			or not is_instance_valid(_native_actor_placement):
+		return {"error": "native corpse selector/actual placed-body projection binding is unavailable"}
+	prepare_render()
+	var index := _skeleton.find_bone(CORPSE_BONES[selector])
+	if index < 0:
+		return {"ok": true, "present": false}
+	var placement := _native_actor_placement
+	var posed_to_native := _native_actor_basis * Basis(Quaternion(Vector3.BACK,
+		-placement.yaw)).scaled(Vector3.ONE / placement.rig_scale)
+	var pose: Transform3D = (_skeleton.get_meta(&"affine_global_poses")[index] as Transform3D) \
+		if _skeleton.has_meta(&"affine_global_poses") else _skeleton.get_bone_global_pose(index)
+	#816406C requests the authored/mixed rotation lane, not decomposition of
+	#a sheared or zero-SS global affine palette.
+	var rotation := _skeleton.get_bone_pose_rotation(index)
+	var parent := _skeleton.get_bone_parent(index)
+	while parent >= 0:
+		var local := _skeleton.get_bone_pose_rotation(parent)
+		if _skeleton.get_bone_parent(parent) < 0:
+			var root: int = placement.root_bones.find(parent)
+			if root < 0:
+				return {"error": "native corpse rotation has no actual root placement identity"}
+			local = Quaternion(Vector3.BACK, placement.yaw) * placement.root_rest_rotations[root]
+		rotation = local * rotation
+		parent = _skeleton.get_bone_parent(parent)
+	var orientation := _native_actor_basis * Basis(Quaternion(Vector3.BACK,
+		-placement.yaw)) * Basis(rotation)
+	return {"ok": true, "present": true, "orientation": orientation, "transform": Transform3D(
+		posed_to_native * pose.basis, posed_to_native * (pose.origin - placement.local_offset))}
+
+
+## 80F6824 sets exactly nine zero SS floats; 807CC8E names the operation
+## GrannySetPoseBoneScaleShearM; 80FACDA installs the controlled pose forever.
+## Missing named bone is accepted without inventing another target.
+func native_corpse_part(choice: int, apply: bool = false) -> Dictionary:
+	if choice < 0 or choice >= CORPSE_PART_SELECTORS.size() or _skeleton == null:
+		return {"error": "native body-part choice requires the actual composed skeleton"}
+	var selector: int = CORPSE_PART_SELECTORS[choice]
+	var bone := _skeleton.find_bone(CORPSE_BONES[selector])
+	if apply and bone >= 0:
+		_corpse_zero_scales[bone] = true
+		_affine_required = true
+		prepare_render()
+	return {"ok": true, "selector": selector, "present": bone >= 0}
+
+
+func native_corpse_clear_parts() -> void:
+	_corpse_zero_scales.clear()
+
+
+## Source 842AE3C enumerates admitted rendering states' vertices, not random
+## points in an AABB. Retain original unique source vertex order (not duplicated
+## per material group). Actual worn composition is refused until its ordered
+## state enumeration is provided; ordinary unarmoured 313/308 uses this path.
+func native_corpse_surface() -> Dictionary:
+	if not is_instance_valid(_native_actor_placement) or _skin == null or _affine_meshes.size() != 1:
+		return {"error": "native corpse surface requires the actual single-body source rendering-state enumeration"}
+	prepare_render()
+	var posed_to_native := _native_actor_basis * Basis(Quaternion(Vector3.BACK,
+		-_native_actor_placement.yaw)).scaled(Vector3.ONE / _native_actor_placement.rig_scale)
+	var positions := PackedVector3Array()
+	positions.resize(_corpse_vertices.size())
+	var slots: int = _corpse_bind_weights.size() / _corpse_vertices.size()
+	for index in _corpse_vertices.size():
+		var posed := Vector3.ZERO
+		for influence in slots:
+			var offset := index * slots + influence
+			var weight := _corpse_bind_weights[offset]
+			if weight == 0.0:
+				continue
+			var bind := _corpse_bind_bones[offset]
+			var bone := _skin.get_bind_bone(bind)
+			posed += (affine_global_poses[bone] * _skin.get_bind_pose(bind) \
+				* _corpse_vertices[index]) * weight
+		positions[index] = posed_to_native * (posed - _native_actor_placement.local_offset)
+	return {"ok": true, "positions": positions}
+
+
 ## The material for one draw batch. `slot` is a 0-based index into
 ## Models.texture_names(), or -1 for "no texture known". Clay whenever the
 ## slot is unset, the pak was not supplied, the name does not resolve, or the
@@ -655,12 +725,12 @@ func _skin_material(models: Sacred.Models, entry: int, slot: int) -> StandardMat
 	# the name its mesh carries ships in no pak, and the twelve items naming that
 	# one mesh are the only thing that tells the twelve skins apart.
 	if item_texture >= 0:
-		var oimg := Sacred.TextureFormat.decode_texture(_texture_pak, item_texture, false)
-		if oimg == null:
+		var otex := _shared_texture(item_texture)
+		if otex == null:
 			return mat
 		if not surface_texture.is_empty():
 			surface_texture[surface_texture.size() - 1] = "item:%d" % item_texture
-		mat.albedo_texture = ImageTexture.create_from_image(oimg)
+		mat.albedo_texture = otex
 		mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR
 		mat.albedo_color = Color.WHITE
 		textured_surfaces += 1
@@ -702,16 +772,32 @@ func _skin_material(models: Sacred.Models, entry: int, slot: int) -> StandardMat
 	# Correctly decoded the alpha is real: Gladiator and Wolf are fully opaque
 	# (a1=1.000) and Horse carries genuine cutouts (a1=0.877), so the transparent
 	# pass is still the right one to draw in.
-	var img := Sacred.TextureFormat.decode_texture(_texture_pak, tid, false)
-	if img == null:
+	var tex := _shared_texture(tid)
+	if tex == null:
 		return mat
 	if not surface_texture.is_empty():
 		surface_texture[surface_texture.size() - 1] = names[tex_slot].get_file()
-	mat.albedo_texture = ImageTexture.create_from_image(img)
+	mat.albedo_texture = tex
 	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR
 	mat.albedo_color = Color.WHITE
 	textured_surfaces += 1
 	return mat
+
+
+## Decoded archive textures are immutable; every rig sharing a skin shares one
+## GPU texture instead of decoding and uploading its own copy per spawn.
+static var _texture_cache: Dictionary[String, Texture2D] = {}
+
+func _shared_texture(tid: int) -> Texture2D:
+	var key := "%s:%d" % [_texture_pak.path, tid]
+	var texture: Texture2D = _texture_cache.get(key)
+	if texture == null:
+		var image := Sacred.TextureFormat.decode_texture(_texture_pak, tid, false)
+		if image == null:
+			return null
+		texture = ImageTexture.create_from_image(image)
+		_texture_cache[key] = texture
+	return texture
 
 
 ## Returns the mean Y of triangles in submesh `pm` from index buffer `idx`,
@@ -730,6 +816,7 @@ func _submesh_mean_y(m: Dictionary, idx: PackedInt32Array, vmesh: PackedInt32Arr
 	return s / n if n > 0 else 0.0
 
 func setup(models: Sacred.Models, entry: int, frame_camera: bool = true) -> bool:
+	_model_entry = entry
 	var b := models.coordinate_basis(entry)
 	basis_located = models.last_basis_located
 	transform = Transform3D(b, Vector3.ZERO)
@@ -761,6 +848,18 @@ func setup(models: Sacred.Models, entry: int, frame_camera: bool = true) -> bool
 		# free it.
 		_discard_rig()
 		return false
+	_corpse_vertices = pos
+	if arr[Mesh.ARRAY_BONES] != null and arr[Mesh.ARRAY_WEIGHTS] != null:
+		_corpse_bind_bones = arr[Mesh.ARRAY_BONES]
+		_corpse_bind_weights = arr[Mesh.ARRAY_WEIGHTS]
+	var skin_flags := 0
+	if arr[Mesh.ARRAY_BONES] != null and arr[Mesh.ARRAY_BONES].size() == vertex_count * Sacred.Models.MAX_WEIGHT_SLOTS:
+		skin_flags = Mesh.ARRAY_FLAG_USE_8_BONE_WEIGHTS
+	var empty_weight_meshes := PackedInt32Array()
+	for mesh_index in _weights.size():
+		# A rigid mesh (no per-vertex weights, one bone binding) is bound in _fill_weights.
+		if int(_weights[mesh_index]["count"]) == 0 and _local_to_bind[mesh_index].size() != 1:
+			empty_weight_meshes.append(mesh_index)
 
 	# ONE SURFACE PER DRAW BATCH, so a model with several skins gets them.
 	#
@@ -806,7 +905,7 @@ func setup(models: Sacred.Models, entry: int, frame_camera: bool = true) -> bool
 	# landing its triangles on a neighbour.
 	var g2p := models.group_submesh(entry)
 	var mat_names := models.material_names(entry)
-	var split := groups.size() > 1 and g2p.size() == groups.size()
+	var split := (groups.size() > 1 or not empty_weight_meshes.is_empty()) and g2p.size() == groups.size()
 	if split:
 		for gi in groups.size():
 			if not port_faces.has(g2p[gi]):
@@ -857,14 +956,6 @@ func setup(models: Sacred.Models, entry: int, frame_camera: bool = true) -> bool
 				if picks.size() != int(g2["triangles"]):
 					split = false
 					break
-				# GARMENT-HIDING (row 1125). A hidden material's triangles stay
-				# claimed -- they were named by a batch, so letting them fall
-				# through to the leftovers pass would redraw them as clay -- but
-				# no surface is emitted for them.
-				if not hide_materials.is_empty() \
-						and int(g2["material"]) >= 0 and int(g2["material"]) < mat_names.size() \
-						and hide_materials.has(mat_names[int(g2["material"])]):
-					continue
 				var start: int = int(port_start[pm2])
 				var gi := PackedInt32Array()
 				gi.resize(picks.size() * 3)
@@ -880,9 +971,15 @@ func setup(models: Sacred.Models, entry: int, frame_camera: bool = true) -> bool
 				if bad:
 					split = false
 					break
+				if not empty_weight_meshes.is_empty():
+					for vertex in gi:
+						if vmesh[vertex] in empty_weight_meshes:
+							push_error("ModelView: entry %d draws mesh %d without source weights" % [entry, vmesh[vertex]])
+							_discard_rig()
+							return false
 				var sub := arr.duplicate()
 				sub[Mesh.ARRAY_INDEX] = gi
-				mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, sub)
+				mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, sub, [], {}, skin_flags)
 				var mat_name: String = mat_names[int(g2["material"])] if g2["material"] >= 0 and g2["material"] < mat_names.size() else "<unknown>"
 				surface_texture.append(mat_name)
 				surface_material.append(int(g2["material"]))
@@ -914,6 +1011,10 @@ func setup(models: Sacred.Models, entry: int, frame_camera: bool = true) -> bool
 				rest.append(idx[rt * 3 + 1])
 				rest.append(idx[rt * 3 + 2])
 	if not split and ungrouped_triangles == 0:
+		if not empty_weight_meshes.is_empty():
+			push_error("ModelView: entry %d cannot merge a mixed weighted/unweighted body" % entry)
+			_discard_rig()
+			return false
 		# Single-texture fallback -- only when the per-group split failed AND
 		# there are no ungrouped triangles. The legacy code emitted a single
 		# "<clay>" surface for any entry that did not split, but that fallback
@@ -926,7 +1027,7 @@ func setup(models: Sacred.Models, entry: int, frame_camera: bool = true) -> bool
 		textured_surfaces = 0
 		surface_texture.clear()
 		surface_material.clear()
-		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr, [], {}, skin_flags)
 		var fallback_name: String = mat_names[0] if mat_names.size() > 0 else ""
 		surface_texture.append(fallback_name)
 		surface_material.append(0 if textures_named == 1 else -1)
@@ -1151,7 +1252,7 @@ func _build_rig(models: Sacred.Models, entry: int) -> bool:
 	# Space 4 -> space 3, one map per Mesh node.
 	_local_to_bind = []
 	for w: Dictionary in _weights:
-		var bone_map: PackedInt32Array = w["bone_map"]
+		var bone_map: PackedInt32Array = w.get("bone_map", PackedInt32Array())
 		var lt := PackedInt32Array()
 		lt.resize(bone_map.size())
 		for l in bone_map.size():
@@ -1195,6 +1296,8 @@ func _fill_weights(models: Sacred.Models, entry: int, m: Dictionary, arr: Array)
 			entry, vsrc.size(), vmesh.size(), vertex_count])
 		return false
 	var slots := Sacred.Models.WEIGHT_SLOTS
+	for block: Dictionary in _weights:
+		slots = maxi(slots, int(block["slots"]))
 	var ab := PackedInt32Array()
 	var aw := PackedFloat32Array()
 	ab.resize(vertex_count * slots)
@@ -1203,6 +1306,12 @@ func _fill_weights(models: Sacred.Models, entry: int, m: Dictionary, arr: Array)
 		var mi := vmesh[v]
 		var src := vsrc[v]
 		var w: Dictionary = _weights[mi]
+		if int(w["count"]) == 0:
+			# Granny rigid mesh: every vertex follows its single bound bone.
+			if _local_to_bind[mi].size() == 1:
+				ab[v * slots] = _local_to_bind[mi][0]
+				aw[v * slots] = 1.0
+			continue # Otherwise no weights invented; surface emission refuses this mesh.
 		if src < 0 or src >= int(w["count"]):
 			push_error("ModelView: entry %d vertex %d came from source position %d, outside mesh %d's %d weight records" % [
 				entry, v, src, mi, int(w["count"])])
@@ -1210,8 +1319,9 @@ func _fill_weights(models: Sacred.Models, entry: int, m: Dictionary, arr: Array)
 		var wb: PackedInt32Array = w["bones"]
 		var ww: PackedFloat32Array = w["weights"]
 		var lt: PackedInt32Array = _local_to_bind[mi]
-		for s in slots:
-			var l := wb[src * slots + s]
+		var source_slots: int = w["slots"]
+		for s in source_slots:
+			var l := wb[src * source_slots + s]
 			if l < 0 or l >= lt.size():
 				push_error("ModelView: entry %d vertex %d slot %d names mesh-local bone %d of %d" % [
 					entry, v, s, l, lt.size()])
@@ -1220,7 +1330,7 @@ func _fill_weights(models: Sacred.Models, entry: int, m: Dictionary, arr: Array)
 			# Stored verbatim. Renormalising here would hide a decode error by
 			# making any set of weights sum to 1, which is the check that the
 			# reader already applies to the bytes as an actual test.
-			aw[v * slots + s] = ww[src * slots + s]
+			aw[v * slots + s] = ww[src * source_slots + s]
 	arr[Mesh.ARRAY_BONES] = ab
 	arr[Mesh.ARRAY_WEIGHTS] = aw
 	return true
@@ -1358,9 +1468,16 @@ func _resample_quad_pos(times: PackedFloat32Array, keys: PackedVector3Array) -> 
 	return out
 
 func build_animation(models: Sacred.Models, clip_entry: int, falsify: String = "") -> Dictionary:
+	if falsify.is_empty() and _animation_cache.has(clip_entry):
+		return _animation_cache[clip_entry]
 	var fail := {"animation": null, "bound": 0, "tracks": 0, "unbound_names": PackedStringArray()}
 	if _skeleton == null:
 		return fail
+	if falsify.is_empty():
+		var shared: Dictionary = _shared_animations.get(_shared_animation_key(models, clip_entry), {})
+		if not shared.is_empty():
+			_animation_cache[clip_entry] = shared
+			return shared
 	var c := models.clip(clip_entry)
 	var track_bone := models.clip_track_bone(clip_entry)
 	var clip_names := models.clip_bone_names(clip_entry)
@@ -1405,12 +1522,14 @@ func build_animation(models: Sacred.Models, clip_entry: int, falsify: String = "
 			"times": r["times_other"], "keys": scale_keys, "mode": int(r["scale_mode"]),
 			"position": not (r["times_pos"] as PackedFloat32Array).is_empty(),
 			"rotation": not (r["times_rot"] as PackedFloat32Array).is_empty(),
+			"position_track": -1, "rotation_track": -1,
 		}
 		var path := NodePath("%s:%s" % [_skeleton.name, nm])
 		var times_pos: PackedFloat32Array = r["times_pos"]
 		var positions: PackedVector3Array = r["positions"]
 		if times_pos.size() > 0:
 			var pt := anim.add_track(Animation.TYPE_POSITION_3D)
+			affine_tracks[skel_idx]["position_track"] = pt
 			anim.track_set_path(pt, path)
 			var pos_keys: Array = []
 			var pos_mode: int = int(r.get("pos_mode", 1))
@@ -1433,6 +1552,7 @@ func build_animation(models: Sacred.Models, clip_entry: int, falsify: String = "
 		var rotations: Array = r["rotations"]
 		if times_rot.size() > 0:
 			var rt := anim.add_track(Animation.TYPE_ROTATION_3D)
+			affine_tracks[skel_idx]["rotation_track"] = rt
 			anim.track_set_path(rt, path)
 			# Authored keys are absolute LOCAL poses, not deltas from clip rest.
 			# Native Seraphim and novice-nun captures match direct keys; the old
@@ -1463,19 +1583,30 @@ func build_animation(models: Sacred.Models, clip_entry: int, falsify: String = "
 						(rotations[i] as Quaternion).normalized())
 			tracks += 1
 
-	return {"animation": anim, "bound": bound, "tracks": tracks,
+	var built := {"animation": anim, "bound": bound, "tracks": tracks,
 		"unbound_names": unbound, "affine_tracks": affine_tracks}
+	if falsify.is_empty():
+		_animation_cache[clip_entry] = built
+		_shared_animations[_shared_animation_key(models, clip_entry)] = built
+	return built
 
 
-## Plays `clip_entry` on this rig through a real AnimationPlayer /
-## AnimationLibrary / Animation triad (D-04: Godot's own playback owns
-## sampling here, never a hand-rolled per-frame writer -- this file defines
-## no _process). The AnimationPlayer is created once and reused; each call
-## rebuilds the Animation via build_animation() and (re)registers it under
-## the clip's own entry name in the player's default ("") library. Updates
-## anim_bound/anim_tracks/anim_unbound_names as a side effect, for
-## main.gd's --anim= fact lines. Returns true iff at least one track bound
-## and playback started.
+## Built clips are read-only samples of one model's skeleton. Every rig of the
+## same model entry and bone layout shares them instead of rebuilding per
+## spawn (a sector of ten rabbits rebuilt the same walk/idle clips ten times).
+static var _shared_animations: Dictionary[String, Dictionary] = {}
+
+func _shared_animation_key(models: Sacred.Models, clip_entry: int) -> String:
+	if _skeleton_signature.is_empty():
+		var names := PackedStringArray()
+		for bone in _skeleton.get_bone_count():
+			names.append("%s/%d" % [_skeleton.get_bone_name(bone), _skeleton.get_bone_parent(bone)])
+		_skeleton_signature = "%d:%d" % [_model_entry, ",".join(names).hash()]
+	return "%s:%s:%d" % [models._pak.path, _skeleton_signature, clip_entry]
+
+
+## Explicit diagnostic playback. Gameplay uses apply_native_motion instead.
+## Animation/affine data are cached; only diagnostic falsification rebuilds.
 func play_clip(models: Sacred.Models, clip_entry: int, falsify: String = "") -> bool:
 	if _skeleton == null:
 		return false
@@ -1487,6 +1618,10 @@ func play_clip(models: Sacred.Models, clip_entry: int, falsify: String = "") -> 
 	if anim == null or anim_tracks == 0:
 		anim_length = 0.0
 		return false
+	_native_control = null
+	_native_active = {}
+	_native_queued = {}
+	_anim_frozen = false
 	anim_length = anim.length
 	if _anim_player == null:
 		_anim_player = AnimationPlayer.new()
@@ -1497,10 +1632,12 @@ func play_clip(models: Sacred.Models, clip_entry: int, falsify: String = "") -> 
 		lib = AnimationLibrary.new()
 		_anim_player.add_animation_library("", lib)
 	var clip_name := models.entry_name(clip_entry)
-	if lib.has_animation(clip_name):
-		lib.remove_animation(clip_name)
-	lib.add_animation(clip_name, anim)
+	if lib.has_animation(clip_name) and lib.get_animation(clip_name) != anim:
+		lib.remove_animation(clip_name) # explicit falsification, never cached gameplay
+	if not lib.has_animation(clip_name):
+		lib.add_animation(clip_name, anim)
 	_built_anim = anim
+	_anim_player.speed_scale = 1.0
 	_anim_player.play(clip_name)
 	_affine_tracks = built["affine_tracks"]
 	_affine_required = _affine_rest_required
@@ -1513,6 +1650,86 @@ func play_clip(models: Sacred.Models, clip_entry: int, falsify: String = "") -> 
 		_skeleton.remove_meta(&"affine_global_poses")
 	_capture_affine_pose()
 	return true
+
+## Retain the simulation's controls; never seek/restart them or use render dt.
+## Godot samples authored T/R tracks; SS uses the proven nine-element affine
+## path below. Each control has its own time even when aliases share an entry.
+func apply_native_motion(models: Sacred.Models, control: ActorMotion) -> bool:
+	if _skeleton == null or control == null or not control.error.is_empty() \
+			or control.sample_active_entry() < 0:
+		return false
+	var first := build_animation(models, control.sample_active_entry())
+	if first["animation"] == null or int(first["tracks"]) == 0:
+		return false
+	var second := _no_clip
+	if control.sample_queued != 0:
+		second = build_animation(models, control.sample_queued_entry())
+		if second["animation"] == null or int(second["tracks"]) == 0:
+			return false
+	if _anim_player != null and _native_control == null:
+		_anim_player.stop(true)
+	_native_control = control
+	_native_active = first
+	_native_queued = second
+	_native_active_time = control.sample_active_time
+	_native_queued_time = control.sample_queued_time
+	_native_weight = control.sample_weight
+	_anim_frozen = false
+	_built_anim = first["animation"]
+	anim_length = _built_anim.length
+	anim_bound = int(first["bound"])
+	anim_tracks = int(first["tracks"])
+	anim_unbound_names = first["unbound_names"]
+	_affine_required = true
+	if _native_positions.size() != _skeleton.get_bone_count():
+		_native_positions.resize(_skeleton.get_bone_count())
+		_native_rotations.resize(_skeleton.get_bone_count())
+		_native_scales.resize(_skeleton.get_bone_count())
+	_sample_native_pose()
+	return true
+
+
+func _sample_native_pose() -> void:
+	var animation: Animation = _native_active["animation"]
+	var secondary: Animation = _native_queued.get("animation")
+	var tracks: Dictionary = _native_active["affine_tracks"]
+	var secondary_tracks: Dictionary = _native_queued["affine_tracks"] if secondary != null else tracks
+	for bone in _skeleton.get_bone_count():
+		if _skeleton.get_bone_parent(bone) < 0:
+			continue # existing post-mixer placement owns roots
+		var position := _affine_rests[bone].origin
+		var rotation := _affine_rest_rotations[bone]
+		var scale_shear := _affine_rest_scales[bone]
+		if tracks.has(bone):
+			var track: Dictionary = tracks[bone]
+			if track["position_track"] >= 0:
+				position = animation.position_track_interpolate(track["position_track"], _native_active_time)
+			if track["rotation_track"] >= 0:
+				rotation = animation.rotation_track_interpolate(track["rotation_track"], _native_active_time)
+			scale_shear = _sample_scale_shear(track, _native_active_time, scale_shear)
+		if secondary != null:
+			var second_position := _affine_rests[bone].origin
+			var second_rotation := _affine_rest_rotations[bone]
+			var second_scale := _affine_rest_scales[bone]
+			if secondary_tracks.has(bone):
+				var track: Dictionary = secondary_tracks[bone]
+				if track["position_track"] >= 0:
+					second_position = secondary.position_track_interpolate(track["position_track"], _native_queued_time)
+				if track["rotation_track"] >= 0:
+					second_rotation = secondary.rotation_track_interpolate(track["rotation_track"], _native_queued_time)
+				second_scale = _sample_scale_shear(track, _native_queued_time, second_scale)
+			position = position.lerp(second_position, _native_weight)
+			rotation = rotation.slerp(second_rotation, _native_weight).normalized()
+			scale_shear = _blend_scale_shear(scale_shear, second_scale, _native_weight)
+		_native_positions[bone] = position
+		_native_rotations[bone] = rotation
+		_native_scales[bone] = scale_shear
+		# Observers/modifiers consume real TRS; the render palette below retains
+		# the non-decomposable SS rather than this observer-side scale.
+		_skeleton.set_bone_pose_position(bone, position)
+		_skeleton.set_bone_pose_rotation(bone, rotation)
+		_skeleton.set_bone_pose_scale(bone, Vector3.ONE)
+	_capture_affine_pose()
 
 
 ## Row-major SS payload; do not extract a scale vector or orthogonalize it.
@@ -1551,8 +1768,17 @@ func _sample_scale_shear(track: Dictionary, time: float, rest: Basis) -> Basis:
 	var last := times.size() - 1
 	if time >= times[last]:
 		return keys[last]
-	var upper := times.bsearch(time, false)
-	var lower := upper - 1
+	# Compare the double control clock against promoted float32 knots.
+	# PackedFloat32Array.bsearch narrows the needle and can round an interior
+	# time onto either endpoint, producing a wrong interval or an invalid key.
+	var lower := 0
+	var upper := last
+	while upper - lower > 1:
+		var middle := (lower + upper) / 2
+		if time >= float(times[middle]):
+			lower = middle
+		else:
+			upper = middle
 	var mode: int = track["mode"]
 	if mode == 0:
 		return keys[lower]
@@ -1581,6 +1807,9 @@ func prepare_render() -> void:
 			var parent := _skeleton.get_bone_parent(bone)
 			if parent < 0:
 				local = _affine_roots[bone]
+			elif _native_control != null:
+				local = Transform3D(Basis(_native_rotations[bone]) * _native_scales[bone],
+					_native_positions[bone])
 			elif _affine_tracks.has(bone):
 				var track: Dictionary = _affine_tracks[bone]
 				var rotation := _affine_rotations[bone] if track["rotation"] \
@@ -1589,6 +1818,8 @@ func prepare_render() -> void:
 					* _sample_scale_shear(track, _affine_time, _affine_rest_scales[bone])
 				if track["position"]:
 					local.origin = _affine_positions[bone]
+			if _corpse_zero_scales.has(bone):
+				local.basis = Basis(Vector3.ZERO, Vector3.ZERO, Vector3.ZERO)
 			affine_global_poses[bone] = local if parent < 0 \
 				else affine_global_poses[parent] * local
 		_skeleton.set_meta(&"affine_global_poses", affine_global_poses)
@@ -1657,6 +1888,13 @@ func sample_bone_pose(bone_name: String) -> Transform3D:
 ## chosen time without waiting on _process -- this file defines none (D-04).
 ## A no-op when play_clip() has not been called yet.
 func seek_anim(t: float) -> void:
+	if _native_control != null:
+		if not is_finite(t) or t < 0.0:
+			return
+		_native_active_time = t
+		_anim_frozen = false
+		_sample_native_pose()
+		return
 	if _anim_player != null:
 		# NOT a freeze. The player keeps advancing, which is what --creatures
 		# wants (it seeks to desynchronise loops). Anything that then READS the
@@ -1680,6 +1918,12 @@ func seek_anim(t: float) -> void:
 ## a caller reads on the frame AFTER this call -- but with speed_scale at 0 that
 ## frame is still `t`.
 func freeze_anim(t: float) -> void:
+	if not is_finite(t) or t < 0.0:
+		return
+	if _native_control != null:
+		seek_anim(t)
+		_anim_frozen = true
+		return
 	if _anim_player == null:
 		return
 	_anim_player.speed_scale = 0.0
@@ -1691,12 +1935,15 @@ func freeze_anim(t: float) -> void:
 ## Read by sample_bone_pose()'s guard and by anim_freeze_check.
 var anim_frozen: bool:
 	get:
-		return _anim_frozen and _anim_player != null and is_equal_approx(_anim_player.speed_scale, 0.0)
+		return _anim_frozen and (_native_control != null or \
+			_anim_player != null and is_equal_approx(_anim_player.speed_scale, 0.0))
 
 
 ## True while a clip is loaded and playing. Read by E1's Checkpoint via
 ## main._anim_clip_state().
 func is_playing() -> bool:
+	if _native_control != null:
+		return not _anim_frozen and _native_control.active != 0
 	return _anim_player != null and not _anim_player.current_animation.is_empty() \
 		and _anim_player.is_playing()
 
@@ -1704,6 +1951,8 @@ func is_playing() -> bool:
 ## The playing clip's current position, or NAN when nothing is playing. THE
 ## ONLY sanctioned clock read: capture-side, never drives gameplay.
 func anim_time() -> float:
+	if _native_control != null:
+		return _native_active_time
 	if _anim_player == null or _anim_player.current_animation.is_empty():
 		return NAN
 	return _anim_player.current_animation_position

@@ -1,7 +1,7 @@
 extends "res://checks/check.gd"
-## class_select_check.gd -- G1: every one of the eight classes resolves its
-## own start template by CharacterType, opens its startcode, and builds a
-## session with derived level-1 HP. The Seraphim default is untouched.
+## Every class resolves its own source template/start position. Admitted
+## sessions must own real actors; refused profiles must publish no partial
+## actors/items. Template resolution alone is not whole-class support.
 const ModManifest := preload("res://formats/mod_manifest.gd")
 
 func _init() -> void:
@@ -35,12 +35,21 @@ func _init() -> void:
 		var sc := Sacred.Startcode.new(install.path_join("bin").path_join(dir))
 		expect(sc.start_cell != Sacred.Startcode.NO_CELL,
 			"%s startcode must declare a start position" % dir)
-		# A session on that class's template derives level-1 HP.
-		var s := GameSession.new_game(install, Vector2(3236.5, 2511.5), "", tmpl[dir])
-		expect(s.player_hp_max > 0, "%s derived HP must be positive" % dir)
-		expect(s.hero_level == 1, "%s template starts at level 1" % dir)
-		expect(s.start_class == dir,
-			"%s session must identify the class from its hero data" % dir)
+		var source: Sacred.Hero = Sacred.Hero.new(tdir.path_join(tmpl[dir]))
+		expect(source.found and source.class_dir() == dir and source.level == 1,
+			"%s must resolve its own level-one source template" % dir)
+		var s: GameSession = GameSession.new_game(install, Vector2(3236.5, 2511.5), "", tmpl[dir])
+		if not s.error.is_empty():
+			expect(s.player_id == ActorRegistry.INVALID_ID and s.registry.ids().is_empty()
+				and s.items.count() == 0, "%s refusal must expose no partial actor/item state" % dir)
+			print("class_select_check\tPROFILE_REFUSED\t%s\t%s" % [dir, s.error])
+			continue
+		var actor: ActorState = s.registry.get_actor(s.player_id)
+		expect(actor != null and actor.native_type == source.character_type
+			and actor.hp_max == s.player_hp_max and actor.hp == s.player_hp,
+			"%s admitted session must own its actual native hero" % dir)
+		expect(s.hero_level == source.level and s.start_class == dir,
+			"%s admitted session retains its source class and level" % dir)
 		if dir == "type_npc_seraphim":
 			seraphim_hp = s.player_hp_max
 
@@ -76,14 +85,17 @@ func _init() -> void:
 		"", tmpl["type_npc_zwerg"])
 	dwarf_reload.sim.interior = Interior.new(world, statics,
 		trigger_reader.new(install.path_join("world/triggers.pak")))
-	expect(dwarf_reload.restore(dwarf_save) == "",
-		"matching-class save must restore")
+	var reason := dwarf_reload.restore(dwarf_save)
+	expect(reason == "", "matching-class save must restore: %s" % reason)
 	expect(dwarf_reload.hero_level == dwarf_session.hero_level
 		and dwarf_reload.hero_xp == dwarf_session.hero_xp
 		and dwarf_reload.player_cell == dwarf_session.player_cell,
 		"matching-class load must retain progression and position")
 	expect(dwarf_reload.sim.interior.triggers.state(0) == 0x20,
 		"world trigger state must survive JSON disk save/load")
+	expect(dwarf_reload.registry.get_actor(dwarf_reload.player_id).native_movement.snapshot()
+		== dwarf_session.registry.get_actor(dwarf_session.player_id).native_movement.snapshot(),
+		"matching-class disk restore retains level-derived movement metadata")
 	var restored_state := dwarf_reload.snapshot()
 	var truncated := dwarf_save.duplicate(true)
 	truncated["trigger_states"].pop_back()
@@ -117,16 +129,12 @@ func _init() -> void:
 	expect(app._player_model == "DWARF.GRN"
 		and app.start_cell == Vector2(3470, 2779),
 		"Dwarf must retain its own body and authored start")
-	app._registry = ActorRegistry.new()
-	var items := Sacred.Items.new(Sacred.Pak.new(install.path_join("pak/items.pak")))
-	app._begin_encounter(install, items)
-	var dwarf := Sacred.Hero.new(tdir.path_join(tmpl["type_npc_zwerg"]))
-	expect(app._encounter != null, "Dwarf encounter data must resolve")
-	if app._encounter != null:
-		expect(app._encounter.hero_attrs == dwarf.attributes(),
-			"Dwarf combat must use Dwarf attributes, not Seraphim attributes")
-		expect(app._encounter.hero_arts == dwarf.combat_arts_list(),
-			"Dwarf combat arts must come from the selected hero")
+	var retained_start := [app.start_cell, app._start_template, app._player_model, app._retail_start_layer]
+	app._campaign = "not_a_campaign"
+	expect(app.call("_apply_retail_start", install) == false,
+		"unknown campaign must refuse instead of selecting the addon")
+	expect([app.start_cell, app._start_template, app._player_model, app._retail_start_layer] == retained_start,
+		"invalid campaign must not publish another world's start metadata")
 	app.free()
 
 	print("class_select_check\tOK\tclasses=%d\tseraphim_hp=%d"

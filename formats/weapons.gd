@@ -16,6 +16,8 @@ var _req := PackedInt32Array()
 var _level := PackedInt32Array()
 var _mode := PackedByteArray()
 var _row_of_type: Dictionary = {}
+var _set := PackedByteArray()
+var _path := ""
 
 func _init(path: String) -> void:
 	path = Pak.resolve(path)
@@ -36,6 +38,7 @@ func _init(path: String) -> void:
 	_req.resize(count)
 	_level.resize(count)
 	_mode.resize(count)
+	_set.resize(count)
 	for row in count:
 		file.seek(HEADER_SIZE + row * RECORD_SIZE)
 		# 154 bytes: +148 is the REQUIRED level and +153 the ITEM level --
@@ -48,16 +51,48 @@ func _init(path: String) -> void:
 		_req[row] = record[148]
 		_level[row] = record[153]
 		_mode[row] = record[30]
+		_set[row] = record[35]
 		var t := _types[row]
 		if t > 0:
 			# Retail's load stamps the reverse index per row, so the LAST row
 			# wins (loadWeaponInfo's u16 stamp at items base + type*128 + 40).
 			_row_of_type[t] = row
 	found = true
+	_path = path
 
 ## E2: the weapon row carrying an items.pak type's stats, -1 when none.
 func row_for_type(type: int) -> int:
 	return _row_of_type.get(type, -1)
+
+## Raw descriptor stat identity, distinct from an aliased item definition.
+func type_at(row: int) -> int:
+	return _types[row] if row >= 0 and row < _types.size() else -1
+
+## Native generated-armour switch follows this descriptor's parent type.
+func parent_type(row: int) -> int:
+	return _parents[row] if row >= 0 and row < _parents.size() else -1
+
+## Item-base construction copies this exact descriptor payload. Read on demand;
+## an absent/truncated row is unknown statistics, never a zero-bonus fallback.
+func native_payload(row: int) -> PackedByteArray:
+	if not found or row < 0 or row >= _types.size():
+		return PackedByteArray()
+	var file := FileAccess.open(_path, FileAccess.READ)
+	if file == null:
+		return PackedByteArray()
+	file.seek(HEADER_SIZE + row * RECORD_SIZE + 128)
+	var payload := file.get_buffer(130)
+	return payload if payload.size() == 130 else PackedByteArray()
+
+## The raw 258-byte row (sub_814D1CC's record), read on demand.
+func raw_row(row: int) -> PackedByteArray:
+	if not found or row < 0 or row >= _types.size():
+		return PackedByteArray()
+	var file := FileAccess.open(_path, FileAccess.READ)
+	if file == null:
+		return PackedByteArray()
+	file.seek(HEADER_SIZE + row * RECORD_SIZE)
+	return file.get_buffer(RECORD_SIZE)
 
 ## Required level (weapon.pak row +148).
 func req_level(row: int) -> int:
@@ -73,6 +108,11 @@ func item_level(row: int) -> int:
 ## unsigned byte +30 of the RAW 258-byte descriptor, not item category.
 func mode(row: int) -> int:
 	return int(_mode[row]) if row >= 0 and row < _mode.size() else 0
+
+## Raw +35 selects the native set-descriptor requirement-recalculation gate.
+## -1 means unavailable, distinct from a present zero.
+func source_set(row: int) -> int:
+	return int(_set[row]) if found and row >= 0 and row < _set.size() else -1
 
 ## Stamp all weapon-row indices BEFORE copying any inherited definition.
 ## PackedByteArray assignment has value semantics; later parent mutations

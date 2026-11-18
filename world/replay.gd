@@ -1,19 +1,10 @@
 class_name Replay
 extends RefCounted
-## Record writer, state-dump writer, and the replay drive loop.
-##
-## The drive loop lives here, inside godot-port/world/, precisely so the
-## project's existing "one tick loop" invariant stays true: main.gd's
-## _advance_sim() stays the only Sim advance-call site outside
-## godot-port/world/, and this file's replay() is the only OTHER caller of
-## Sim.tick_once() anywhere in the tree.
-##
-## Every line this file writes follows the house fact-line convention
-## ActorState.dump_line() set: a tag first, then tab-separated key=value
-## fields, floats always "%.6f", and a trailing tab so every field
-## boundary, including the last, is a tab.
+## Inputs carry actual elapsed intervals, not an inferred nominal tick clock.
+## Body lines contain only requested commands; native state belongs in dumps.
 
-const FORMAT_VERSION := 1
+const FORMAT_VERSION := 6
+const Common := preload("res://formats/common.gd")
 
 
 ## The RECORD side. Opens `path` for writing in _init(); callers must check
@@ -22,49 +13,43 @@ const FORMAT_VERSION := 1
 class Recorder extends RefCounted:
 	var _f: FileAccess
 
-	## `spawn_cell` and `player_id` are written into the header so replay can
-	## verify it is driving the same starting conditions -- never so replay
-	## can read a position back out of the file (D-01, D-03): nothing else
-	## this class writes carries a "cell=" key, and the acceptance gate for
-	## this file greps for exactly that absence.
+	## Header position identifies initial conditions, never drives placement.
 	func _init(path: String, tick_hz: int, spawn_cell: Vector2, player_id: int) -> void:
+		if tick_hz < 1 or tick_hz > 240 or player_id <= 0 or not spawn_cell.is_finite():
+			push_error("Replay.Recorder: invalid initial conditions")
+			return
 		_f = FileAccess.open(path, FileAccess.WRITE)
 		if _f == null:
 			push_error("Replay.Recorder: cannot open %s for writing (%s)" % [
 				path, error_string(FileAccess.get_open_error())])
 			return
-		_f.store_line("header\tfmt=%d\ttickhz=%d\tspawn=%.6f,%.6f\tplayerid=%d\t" % [
-			FORMAT_VERSION, tick_hz, spawn_cell.x, spawn_cell.y, player_id])
+		_f.store_line("header\tfmt=%d\ttickhz=%d\tspawn=%s\tplayerid=%d\t" % [
+			FORMAT_VERSION, tick_hz, Replay._json([spawn_cell.x, spawn_cell.y]), player_id])
 
 	func is_open() -> bool:
 		return _f != null
 
-	## One line per tick that ran this frame, carrying that frame's movement
-	## intent (D-01, D-06) -- never a resolved position, a path, or anything
-	## else the simulation produced. `goal` is the tick's requested path
-	## goal, or PathWindow.NO_GOAL (the sentinel; written as-is, plain
-	## integers, so replay can tell "no request" from a real cell without a
-	## second flag) when nothing was requested this tick. Still input, not
-	## output: the goal is what the composition root asked for, not anything
-	## the simulation computed from it.
-	func write_input(tick: int, intent: Vector2, goal: Vector2i = PathWindow.NO_GOAL,
-			route_cell: Vector2i = PathWindow.NO_GOAL) -> void:
+	## elapsed is REQUIRED. goal/route/target are explicit caller inputs,
+	## never resolved actor positions or computed paths.
+	func write_input(tick: int, intent: Vector2, elapsed: float,
+			goal: Vector2i = PathWindow.NO_GOAL, route_cell: Vector2i = PathWindow.NO_GOAL,
+			direct: bool = false, mode: int = 2,
+			local_target: Vector2 = Vector2(INF, INF), input_clock: Dictionary = {}) -> Error:
 		if _f == null:
-			return
-		var route_field := ""
-		if route_cell != PathWindow.NO_GOAL:
-			route_field = "route=%d,%d\t" % [route_cell.x, route_cell.y]
-		_f.store_line("input\ttick=%d\tdx=%.6f\tdy=%.6f\tgoal=%d,%d\t%s" % [
-			tick, intent.x, intent.y, goal.x, goal.y, route_field])
-
-	## Written AFTER that frame's input lines (D-07): the dropped count only
-	## reaches the header of the FOLLOWING tick, and both the record run and
-	## the replay run must agree on that ordering, or a dropped tick would
-	## land in different relative positions on the two sides.
-	func write_gap(tick: int, dropped_delta: int) -> void:
-		if _f == null:
-			return
-		_f.store_line("gap\ttick=%d\tdropped=%d\t" % [tick, dropped_delta])
+			return ERR_CANT_OPEN
+		if not local_target.is_finite() and local_target != Vector2(INF, INF):
+			push_error("Replay.Recorder: invalid local target")
+			return ERR_INVALID_DATA
+		var target: Variant = [local_target.x, local_target.y] if local_target.is_finite() else null
+		var data := {"tick": tick, "heading": [intent.x, intent.y], "elapsed": Common.float64_hex(elapsed),
+			"goal": [goal.x, goal.y], "route": [route_cell.x, route_cell.y],
+			"direct": direct, "mode": mode, "local_target": target, "input_clock": input_clock}
+		var reason := Replay.validate_input(data)
+		if not reason.is_empty():
+			push_error("Replay.Recorder: " + reason)
+			return ERR_INVALID_DATA
+		_f.store_line("input\tdata=%s\t" % Replay._json(data))
+		return OK
 
 	func close() -> void:
 		if _f != null:
@@ -88,14 +73,11 @@ class Dumper extends RefCounted:
 	func is_open() -> bool:
 		return _f != null
 
-	## Per-tick header (tick number, dropped count so a diff hunk localises
-	## a divergence to a tick, D-13) then ActorRegistry.dump() verbatim --
-	## never reimplemented or reformatted (D-12). Nothing camera-derived,
-	## streaming-derived, or time-derived reaches this file (D-14).
-	func write_tick(tick: int, dropped: int, reg: ActorRegistry) -> void:
+	## Update header and authoritative actor dump at Sim's output boundary.
+	func write_tick(tick: int, reg: ActorRegistry) -> void:
 		if _f == null:
 			return
-		_f.store_line("tick\ttick=%d\tdropped=%d\t" % [tick, dropped])
+		_f.store_line("tick\ttick=%d\tcount=%d\t" % [tick, reg.count()])
 		var lines: Array[String] = []
 		reg.dump(lines)
 		for line: String in lines:
@@ -134,130 +116,142 @@ class Dumper extends RefCounted:
 			_f = null
 
 
-## Replays a recording written by Recorder: parses the header, checks the
-## recorded tick rate and spawn cell against the live ones character for
-## character on the formatted fields, then drives Sim.tick_once() exactly
-## once per recorded input line, in recorded order. Never reads a wall
-## clock, never reads a frame delta, and never calls Sim's per-frame advance
-## entry point (D-04). Returns OK, or a non-OK Error the caller turns into a
-## non-zero exit.
-##
-## `perturb_tick` / `perturb_mode` (Task 2's falsifiability control):
-## "" perturbs nothing. "nudge" adds a fixed offset -- well above the dump's
-## own "%.6f" resolution, so it survives formatting -- to the resolved
-## cell's x component immediately after the named tick's tick_once() call.
-## "skip" drops the named tick's input line entirely, so the actor receives
-## no intent that tick. "origin" (Task 3) adds `origin_perturb` to
-## sim.pending_origin_offset immediately before the named tick's
-## tick_once() call, forcing that one tick's window origin away from the
-## value origin_for() would otherwise produce -- a value that legitimately
-## differs between a recording run and a replay run only when the two runs
-## are given different composition-root inputs, exactly what `origin_perturb`
-## simulates. All three are selected by flag only, through these
-## parameters, never by editing this file or its caller -- the revert is
-## exact, not a hand-undone source edit.
+## Unknown versions, missing elapsed, and malformed commands fail closed.
+## Clock tokens qualify the source input but do not drive a camera on replay.
 static func replay(path: String, sim: Sim, reg: ActorRegistry, player_id: int,
 		perturb_tick: int = -1, perturb_mode: String = "", origin_perturb: Vector2i = Vector2i.ZERO) -> Error:
 	var f := FileAccess.open(path, FileAccess.READ)
 	if f == null:
-		push_error("Replay.replay: cannot open %s for reading (%s)" % [
-			path, error_string(FileAccess.get_open_error())])
 		return ERR_CANT_OPEN
-
 	var header := _parse_fields(f.get_line())
-	if header.get("_tag", "") != "header":
-		push_error("Replay.replay: %s does not open with a header line" % path)
+	var player := reg.get_actor(player_id)
+	if not SaveState._keys(header, ["_tag", "fmt", "tickhz", "spawn", "playerid"]) \
+			or header["_tag"] != "header" or header["fmt"] != str(FORMAT_VERSION):
 		f.close()
 		return ERR_FILE_CORRUPT
-
-	var rec_tickhz := int(header.get("tickhz", "-1"))
-	if rec_tickhz != sim.tick_hz:
-		push_error("Replay.replay: recorded tickhz=%d does not match the live tickhz=%d" % [
-			rec_tickhz, sim.tick_hz])
+	if header["tickhz"] != str(sim.tick_hz) or header["playerid"] != str(player_id) \
+			or player == null or JSON.parse_string(header["spawn"]) != [player.cell.x, player.cell.y]:
 		f.close()
 		return ERR_INVALID_DATA
-
-	var player := reg.get_actor(player_id)
-	if player == null:
-		push_error("Replay.replay: player_id=%d does not resolve to a live actor" % player_id)
-		f.close()
-		return ERR_INVALID_DATA
-
-	var live_spawn := "%.6f,%.6f" % [player.cell.x, player.cell.y]
-	var rec_spawn: String = header.get("spawn", "")
-	if rec_spawn != live_spawn:
-		push_error("Replay.replay: recorded spawn=%s does not match the live spawn=%s" % [
-			rec_spawn, live_spawn])
-		f.close()
-		return ERR_INVALID_DATA
-
+	# Parse the whole protocol before driving any update. No implicit defaults
+	# turn absent/old fields into nominal dt or zero intent.
+	var inputs: Array[Dictionary] = []
+	var expected_tick := sim.tick + 1
 	while not f.eof_reached():
 		var line := f.get_line()
-		if line == "":
+		if line.is_empty():
 			continue
 		var fields := _parse_fields(line)
-		var tag: String = fields.get("_tag", "")
-		var line_tick := int(fields.get("tick", "-1"))
-		if tag == "gap":
-			sim.dropped += int(fields.get("dropped", "0"))
-		elif tag == "input":
-			var dx := float(fields.get("dx", "0"))
-			var dy := float(fields.get("dy", "0"))
-			var route_field: String = fields.get("route", "")
-			if route_field != "":
-				var route_parts := route_field.split(",")
-				if route_parts.size() != 2:
-					f.close()
-					return ERR_FILE_CORRUPT
-				player.cell = Vector2(int(route_parts[0]), int(route_parts[1])) + Vector2(0.5, 0.5)
-			# All three perturbations act BEFORE this line's tick_once()
-			# call, not after, so the tick they name is the one whose OWN
-			# dumped state diverges -- not the following tick. tick_once()
-			# still runs every recorded line either way, so the tick
-			# numbering in both dumps' headers stays aligned line-for-line;
-			# only the state under the perturbed tick (and everything after
-			# it, D-03) differs, which is what lets replay_diff.sh's
-			# --control mode locate the divergence by tick number at all.
-			if perturb_mode == "skip" and line_tick == perturb_tick:
-				dx = 0.0
-				dy = 0.0   # the actor receives no intent this tick -- on purpose (Task 2)
-			elif perturb_mode == "nudge" and line_tick == perturb_tick:
-				player.cell.x += 0.5   # well above the dump's "%.6f" resolution (Task 2)
-			elif perturb_mode == "origin" and line_tick == perturb_tick:
-				sim.pending_origin_offset = origin_perturb   # forces one tick's window origin off course (Task 3)
-			player.heading = Vector2(dx, dy)
-			var goal_field: String = fields.get("goal", "")
-			if goal_field != "":
-				var gp := goal_field.split(",")
-				if gp.size() == 2:
-					var gv := Vector2i(int(gp[0]), int(gp[1]))
-					if gv != PathWindow.NO_GOAL:
-						sim.pending_goal_actor_id = player_id
-						sim.pending_goal = gv
-			sim.tick_once(reg, player.cell)
-		else:
-			push_error("Replay.replay: %s line for tick %d has an unrecognised tag %s" % [
-				path, line_tick, tag])
+		if not SaveState._keys(fields, ["_tag", "data"]) or fields["_tag"] != "input":
 			f.close()
 			return ERR_FILE_CORRUPT
+		var data: Variant = JSON.parse_string(fields["data"])
+		if not validate_input(data).is_empty() or int(data["tick"]) != expected_tick:
+			f.close()
+			return ERR_FILE_CORRUPT
+		inputs.append(data)
+		expected_tick += 1
 	f.close()
+	for data: Dictionary in inputs:
+		var line_tick := int(data["tick"])
+		var heading := Vector2(float(data["heading"][0]), float(data["heading"][1]))
+		var goal := Vector2i(int(data["goal"][0]), int(data["goal"][1]))
+		var route := Vector2i(int(data["route"][0]), int(data["route"][1]))
+		var direct: bool = data["direct"]
+		var target := Vector2(INF, INF) if data["local_target"] == null else Vector2(float(data["local_target"][0]), float(data["local_target"][1]))
+		if route != PathWindow.NO_GOAL:
+			player.cell = Vector2(route) + Vector2(0.5, 0.5)
+			player.native_movement.rebind_position(player.cell)
+			player.cell = Movement.world_to_cell(player.native_movement.world_position)
+		if perturb_mode == "skip" and line_tick == perturb_tick:
+			heading = Vector2.ZERO
+			goal = PathWindow.NO_GOAL
+			direct = false
+			target = Vector2(INF, INF)
+		elif perturb_mode == "nudge" and line_tick == perturb_tick:
+			player.cell.x += 0.5
+			player.native_movement.rebind_position(player.cell)
+			player.cell = Movement.world_to_cell(player.native_movement.world_position)
+		elif perturb_mode == "origin" and line_tick == perturb_tick:
+			sim.pending_origin_offset = origin_perturb
+		if direct:
+			sim.pending_goal_actor_id = ActorRegistry.INVALID_ID
+			sim.pending_goal = PathWindow.NO_GOAL
+			sim.pending_goal_tick = -1
+			if sim.path_window != null:
+				sim.path_window.clear_goal()
+		player.heading = heading
+		player.local_command_direct = direct
+		player.native_movement.local_target = target
+		var movement := player.native_movement
+		if movement.mode != int(data["mode"]):
+			var reason := movement.configure(movement.walk_speed, movement.run_speed,
+				movement.percentage, movement.actor_multiplier, movement.game_speed, int(data["mode"]))
+			if not reason.is_empty():
+				return ERR_INVALID_DATA
+		if goal != PathWindow.NO_GOAL:
+			sim.pending_goal_actor_id = player_id
+			sim.pending_goal = goal
+			sim.pending_goal_tick = -1
+		sim.tick_once(reg, player.cell, Common.float64_value(data["elapsed"]))
 	return OK
 
 
-## Tab-separated "key=value" line parser shared by the header and every body
-## line. The leading tag, before the first tab, is stored under "_tag".
+static func _json(value: Variant) -> String:
+	return JSON.stringify(value, "", true, true)
+
+
+static func validate_clock(clock: Variant) -> String:
+	if not clock is Dictionary:
+		return "input clock is not an object"
+	if clock.is_empty():
+		return ""
+	if not SaveState._keys(clock, ["clock", "press_clock", "last_moving_poll", "left_down", "direct_active"]):
+		return "input clock fields differ"
+	for key: String in ["clock", "press_clock", "last_moving_poll"]:
+		if not SaveState._number(clock[key]):
+			return "input clock has invalid " + key
+	for key: String in ["left_down", "direct_active"]:
+		if not clock[key] is bool:
+			return "input clock has invalid " + key
+	return ""
+
+
+static func validate_input(data: Variant) -> String:
+	if not SaveState._keys(data, ["tick", "heading", "elapsed", "goal", "route", "direct", "mode", "local_target", "input_clock"]):
+		return "input fields differ"
+	if not SaveState._integer(data["tick"], 1):
+		return "invalid input tick"
+	var elapsed := Common.float64_value(data["elapsed"])
+	if not is_finite(elapsed) or elapsed <= 0.0:
+		return "invalid exact input elapsed"
+	if not SaveState._integer(data["mode"], 1, 2) or not data["direct"] is bool:
+		return "invalid input direct/mode"
+	if not SaveState._pair(data["goal"]) or not SaveState._pair(data["route"]):
+		return "invalid requested goal/route"
+	for key: String in ["heading", "local_target"]:
+		if key == "local_target" and data[key] == null:
+			continue
+		if not data[key] is Array or data[key].size() != 2:
+			return "invalid input " + key
+		for value: Variant in data[key]:
+			if not SaveState._number(value) or absf(float(value)) > 3.4028234663852886e38:
+				return "invalid input " + key
+	return validate_clock(data["input_clock"])
+
+
+## Duplicate/malformed fields are corrupt, not last-write-wins inputs.
 static func _parse_fields(line: String) -> Dictionary:
 	var parts := line.split("\t")
-	var out := {}
-	if parts.is_empty():
-		return out
-	out["_tag"] = parts[0]
+	if parts.is_empty() or parts[0].is_empty():
+		return {}
+	var out := {"_tag": parts[0]}
 	for i in range(1, parts.size()):
 		var kv: String = parts[i]
-		if kv == "":
+		if kv.is_empty():
 			continue
 		var eq := kv.find("=")
-		if eq < 0:
-			continue
+		if eq <= 0 or out.has(kv.substr(0, eq)):
+			return {}
 		out[kv.substr(0, eq)] = kv.substr(eq + 1)
 	return out

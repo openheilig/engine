@@ -35,12 +35,13 @@ extends RefCounted
 ## research/formats/pax-saves.md for the ones this class does not read.
 const O_TYPE := 0x03DD          ## u32 CharacterType
 const O_EXP := 0x03E1           ## u32 experience
-const O_ATTR := 0x03E5          ## u16 x6 base attributes
+const O_ATTR := 0x03E5          ## u16 x6 serialized combat block+16 (cached attributes)
+const O_ATTR_ALLOC := 0x03F1    ## u8 x6 serialized combat block+28 (allocated points)
 const O_SKILL_ID := 0x03F9      ## u8 x8
 const O_SKILL_LEVEL := 0x0401   ## u8 x8
-const O_ATTR_NOW := 0x041F      ## u16 x6, the same six again -- see attributes()
+const O_ATTR_NOW := 0x041F      ## u16 x6 serialized combat block+74 (base attributes)
 const O_GOLD := 0x041B          ## u32
-const O_LEVEL := 0x042B         ## u32
+const O_LEVEL := 0x042B         ## u16 combat block+86 (Linux00017:598)
 const O_CA := 0x04CB            ## u16 combat-art count
 const O_CA_LIST := 0x04CD       ## the records themselves, straight after it
 ## THE SAVED RECORD IS THE LIVE ONE. Each entry is the same 22-byte struct
@@ -59,7 +60,21 @@ const CA_REMAINING := 0x12      ## f32, 0.0 in every template: a new hero's arts
 
 const SECTION := 0xC7
 const ITEMS := 0xC8
+const STATISTICS := 0xC4
 const ATTRS := 6
+## Full-save cCreature vf08: world-position prefix16, cObject55,
+## cObject3D192, creature marker4, two84-byte blocks, then refs19x4.
+## Linux00013:13591-13592;00016:755-765. Win22800010:52552-52567.
+const O_WORN := 435
+const WORN_SLOTS := 19
+## cCreature vf08 writes its native class/flags block directly after worn refs.
+## Personal flags+512 supplies the source stats-duration gate (bit0x8000).
+const O_NATIVE_CLASS := O_WORN + WORN_SLOTS * 4
+const OBJECT_MARKER := 0xFEEDF00D
+const CREATURE_MARKER := 0xC0DEF00D
+const ITEM_MARKER := 0xBAADC0DE
+const WEAPON_MARKER := 0xBAADF00D
+const NATIVE_PAYLOAD_SIZE := 130
 const SKILLS := 8
 ## The six attributes, in `creature.pak`'s own order -- the same six columns
 ## retail's `creature.txt` writer prints for a monster, so hero and monster
@@ -67,16 +82,24 @@ const SKILLS := 8
 const ATTR_NAMES := ["STK", "RES", "GES", "REPHY", "REMAG", "CHARISMA"]
 
 var found := false
+var error: String = ""
 var character_type := 0
+var native_flags: int = 0
+var native_class: int = 0
+var source_flags: int = 0
+var personal_flags: int = 0
+var source_duration_ms: int = 0
 var level := 0
 var experience := 0
 var gold := 0
 var combat_arts := 0
 var _attr := PackedInt32Array()
 var _attr_now := PackedInt32Array()
+var _attr_alloc := PackedInt32Array()
 var _skill_id := PackedInt32Array()
 var _skill_level := PackedInt32Array()
-var _items := PackedInt32Array()
+var _items: Array[Dictionary] = []
+var _worn := PackedInt32Array()
 var _ca := PackedByteArray()
 
 
@@ -98,48 +121,169 @@ func class_dir() -> String:
 	return TYPE_DIR.get(character_type, "")
 
 
-func _init(path: String) -> void:
+func _init(path: String, definitions: RefCounted = null) -> void:
 	var pax = Sacred.Pax.new(path)
 	if not pax.is_open():
+		_refuse("PAX hero file unavailable: %s" % path)
 		return
 	var c: PackedByteArray = pax.section(SECTION)
 	if c.size() < O_CA + 2:
-		push_warning("Hero: %s has no readable 0xC7 stream" % path)
+		_refuse("%s has no readable 0xC7 stream" % path)
 		return
 	character_type = c.decode_u32(O_TYPE)
+	# Full cObject flags at prefix16 + offset18, separate from port flags.
+	native_flags = c.decode_u32(34)
+	native_class = c.decode_u32(O_NATIVE_CLASS)
+	source_flags = c.decode_u32(O_NATIVE_CLASS + 4)
+	personal_flags = c.decode_u32(O_NATIVE_CLASS + 16)
+	var statistics: PackedByteArray = pax.section(STATISTICS)
+	if statistics.size() != 64:
+		_refuse("native hero lacks its complete C4 gated-duration record")
+		return
+	source_duration_ms = (statistics.decode_u32(8) * 1000) & 0xffffffff
 	experience = c.decode_u32(O_EXP)
 	gold = c.decode_u32(O_GOLD)
-	level = c.decode_u32(O_LEVEL)
+	level = c.decode_u16(O_LEVEL)
 	combat_arts = c.decode_u16(O_CA)
 	var end := O_CA_LIST + combat_arts * CA_STRIDE
+	if end > c.size():
+		_refuse("C7 combat-art vector exceeds character stream")
+		return
 	if combat_arts > 0 and end <= c.size():
 		_ca = c.slice(O_CA_LIST, end)
 	for i in ATTRS:
 		_attr.append(c.decode_u16(O_ATTR + i * 2))
 		_attr_now.append(c.decode_u16(O_ATTR_NOW + i * 2))
+		_attr_alloc.append(c[O_ATTR_ALLOC + i])
 	for i in SKILLS:
 		_skill_id.append(c[O_SKILL_ID + i])
 		_skill_level.append(c[O_SKILL_LEVEL + i])
-	_read_items(pax)
+	if definitions == null:
+		var install := Sacred.find_install()
+		if install.is_empty():
+			_refuse("item definition table unavailable for native subclass framing")
+			return
+		definitions = Sacred.Items.new(Sacred.Pak.new(install.path_join("pak/items.pak")))
+	if not _read_items(pax, definitions):
+		return
+	var joined := decode_worn_references(c, _items)
+	if not str(joined["error"]).is_empty():
+		_refuse(str(joined["error"]))
+		return
+	_worn = joined["references"]
 	found = character_type > 0
 
 
-## The starting inventory, as `items.pak` record indices (pax-saves.md settled
-## that id space at 85% against a 34% control). Walks the 0xC8 section by its
-## `FEEDF00D` record marker rather than by an assumed stride.
-func _read_items(pax) -> void:
-	var b: PackedByteArray = pax.section(ITEMS)
+## C8 is a count followed by outer type + full vf08 records; zero types are
+## empty entries. Never use compact packet framing or search payload markers.
+func _read_items(pax, definitions: RefCounted) -> bool:
+	var parsed := decode_item_stream(pax.section(ITEMS), definitions.category_of)
+	if not str(parsed["error"]).is_empty():
+		_refuse(str(parsed["error"]))
+		return false
+	_items.assign(parsed["records"])
+	return true
+
+
+func _refuse(reason: String) -> void:
+	error = reason
+	found = false
+	_items.clear()
+	_worn.clear()
+	push_warning("Hero: %s" % reason)
+
+
+## Native full serializers: Linux00015:7258-7327,11775-11834;
+##00020:8459-8536. Family comes from the existing definition reader, not
+## the object's serialized state byte. Factory dispatch:00015:12371-12478.
+static func decode_item_stream(b: PackedByteArray, family_of: Callable) -> Dictionary:
+	var records: Array[Dictionary] = []
+	if b.size() < 4 or not family_of.is_valid():
+		return {"error": "C8 item stream or definition table unavailable", "records": []}
+	var count := b.decode_u32(0)
+	if count > (b.size() - 4) / 4:
+		return {"error": "C8 entry count exceeds stream", "records": []}
+	var refs := {}
 	var o := 4
-	while o + 8 <= b.size():
-		if b.decode_u32(o + 4) != 0xFEEDF00D:
-			break
-		_items.append(b.decode_u32(o))
-		var nxt := o + 12
-		while nxt + 4 <= b.size() and b.decode_u32(nxt) != 0xFEEDF00D:
-			nxt += 1
-		if nxt + 4 > b.size():
-			break
-		o = nxt - 4
+	for entry in count:
+		if o + 4 > b.size():
+			return {"error": "C8 entry %d lacks an outer definition" % entry, "records": []}
+		var definition := b.decode_u32(o)
+		if definition == 0:
+			o += 4
+			continue
+		var family: int = family_of.call(definition)
+		# Plain subclasses delegate vf08 without adding bytes. Chest and weapon
+		# have separate tails below. Other families are not item-base saves.
+		if family not in [4, 5, 6, 7, 8, 9, 13, 15, 16, 17, 18, 19,
+				20, 21, 22, 23, 24, 25, 26, 28, 29, 30, 31, 33]:
+			return {"error": "C8 unsupported definition %d family %d" % [definition, family],
+				"records": []}
+		if o + 256 > b.size() or b.decode_u32(o + 4) != OBJECT_MARKER \
+				or b.decode_u32(o + 251) != ITEM_MARKER:
+			return {"error": "C8 entry %d malformed full item framing" % entry, "records": []}
+		var n := int(b[o + 255])
+		var inline_offset := o + 256 + n * NATIVE_PAYLOAD_SIZE
+		var next := inline_offset + NATIVE_PAYLOAD_SIZE + 12
+		if next > b.size() or b.decode_u32(next - 4) != ITEM_MARKER:
+			return {"error": "C8 entry %d truncated payload or closing marker" % entry,
+				"records": []}
+		var ref := b.decode_u32(o + 14)
+		var own_type := b.decode_u32(o + 18)
+		if ref <= 0 or ref > 0x7FFFFFFF or refs.has(ref) or own_type != definition:
+			return {"error": "C8 entry %d invalid/duplicate reference or type" % entry,
+				"records": []}
+		var modifiers: Array[PackedByteArray] = []
+		for j in n:
+			var start := o + 256 + j * NATIVE_PAYLOAD_SIZE
+			modifiers.append(b.slice(start, start + NATIVE_PAYLOAD_SIZE))
+		# cChest3D vf08 appends u16 count + count*u32 (00020:10026-10067).
+		if family == 4:
+			if next + 2 > b.size():
+				return {"error": "C8 truncated chest tail", "records": []}
+			var tail_end := next + 2 + b.decode_u16(next) * 4
+			if tail_end > b.size():
+				return {"error": "C8 truncated chest references", "records": []}
+			next = tail_end
+		# cWeapon3D vf08 accepts older records without this tail, rewinding
+		# on a nonmatching marker (00020:12929-12966); when present it is20.
+		elif family in [5, 33] and next + 4 <= b.size() \
+				and b.decode_u32(next) == WEAPON_MARKER:
+			if next + 20 > b.size():
+				return {"error": "C8 truncated weapon tail", "records": []}
+			next += 20
+		refs[ref] = true
+		records.append({"definition_id": definition, "source_ref": ref,
+			"source_type": own_type, "source_flags": b.decode_u32(o + 22),
+			"source_relation": b.decode_u32(o + 41),
+			"native_inline": b.slice(inline_offset, inline_offset + NATIVE_PAYLOAD_SIZE),
+			"native_modifiers": modifiers})
+		o = next
+	if o != b.size():
+		return {"error": "C8 trailing bytes after declared entries", "records": []}
+	return {"error": "", "records": records}
+
+
+## The saved refs, not the post-load auto-equipped kit. Native loadHero
+## translates these old references through C8 (00013:14335-14346).
+static func decode_worn_references(c: PackedByteArray, records: Array) -> Dictionary:
+	if c.size() < O_WORN + WORN_SLOTS * 4 \
+			or c.decode_u32(16) != OBJECT_MARKER or c.decode_u32(263) != CREATURE_MARKER:
+		return {"error": "C7 full creature worn-reference framing unavailable", "references": []}
+	var refs := {}
+	for record: Dictionary in records:
+		refs[int(record["source_ref"])] = true
+	var worn := PackedInt32Array()
+	var seen := {}
+	for slot in WORN_SLOTS:
+		var ref := c.decode_u32(O_WORN + slot * 4)
+		if ref != 0 and (not refs.has(ref) or seen.has(ref)):
+			return {"error": "C7 worn slot %d has unresolved/duplicate ref %d" % [slot, ref],
+				"references": []}
+		if ref != 0:
+			seen[ref] = true
+		worn.append(ref)
+	return {"error": "", "references": worn}
 
 
 ## The class name's slot in global.res. CharacterType is one-based; see the
@@ -148,19 +292,20 @@ func class_slot() -> int:
 	return character_type - 1
 
 
-## The six base attributes, in ATTR_NAMES order.
-##
-## A SECOND COPY of the same six sits at O_ATTR_NOW and is byte-identical in
-## all eight templates. Presumably base and current, equal because a level-1
-## character's starting gear has not moved them -- but nothing recovered says
-## so, and a template cannot tell the two apart, so both are exposed and
-## neither is named "current".
+## The six serialized combat block+16 attributes, in ATTR_NAMES order.
+## Native CalcResults derives this cache from block+74 base attributes,
+## level and block+28 allocated points (Linux00017:598-604). Templates being
+## level1 does not make these two fields interchangeable.
 func attributes() -> PackedInt32Array:
 	return _attr
 
 
 func attributes_second() -> PackedInt32Array:
 	return _attr_now
+
+func attribute_allocations() -> PackedInt32Array:
+	return _attr_alloc.duplicate()
+
 
 
 func attribute(name: String) -> int:
@@ -182,12 +327,11 @@ func skills() -> Array[Dictionary]:
 ## layout. Eight templates carry 19 between them: every class gets two, except
 ## the two that get three and four.
 ##
-## THE TOTAL IS THE ONE RETAIL SAVED, not one recomputed here. Thirteen of the
-## nineteen agree with `CombatArts` to the last bit; the other six are the
-## table's value divided by exactly 1.12, which is per ART and not per hero --
-## hero07 carries two of each. What that factor is has not been recovered, so
-## the saved number is used and the discrepancy is recorded rather than
-## smoothed over. See research/engine/combat-formulas.md.
+## THE TOTAL IS THE ONE RETAIL SAVED, not one recomputed here. The bounded
+## eight-template source join accounts for all nineteen float32 totals:
+## fourteen are unreduced; five combat-art rows reflect starting skills20/25.
+## This is not live clock or whole-profile qualification. Keep the serialized
+## value here; see docs/w1-starting-art-skills-source.md.
 func combat_arts_list() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	if _ca.is_empty():
@@ -217,5 +361,9 @@ func skill_level(skill_id: int) -> int:
 	return 0
 
 
-func items() -> PackedInt32Array:
-	return _items
+func items() -> Array[Dictionary]:
+	return _items.duplicate(true)
+
+
+func worn_references() -> PackedInt32Array:
+	return _worn.duplicate()

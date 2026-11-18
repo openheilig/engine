@@ -9,6 +9,100 @@ signal state_changed(trigger_id: int, previous: int, state: int)
 const TABLE_OFF := 0x10c
 const RECORD_SIZE := 16
 var _records := PackedByteArray()
+## Script-created cTrigger records share the raw identity/state namespace.
+## LGP 080EFC44/082A42B4 allocate type|0x80; 0825244E keys layer0/1 alike.
+var _script_records: Array[Dictionary] = []
+var _script_names: Dictionary = {}
+var _script_patches: Dictionary = {}
+
+static func script_patch_key(cell: Vector2i, layer: int) -> int:
+	return (cell.x << 18) | (cell.y << 4) | (layer if layer > 1 else 0)
+
+func script_trigger_at(cell: Vector2i, layer: int) -> int:
+	return int(_script_patches.get(script_patch_key(cell, layer), -1))
+
+func script_trigger_names() -> Dictionary:
+	return _script_names.duplicate()
+
+func create_script_trigger(name: String, flags: int, value: int) -> int:
+	if name.is_empty() or flags not in [0x81, 0x82] or value < 0 or value > 0xffff:
+		return -1
+	var id := count() + _script_records.size()
+	_script_records.append({"self": id, "flags": flags, "ref": 0, "state": value, "prerequisite": 0})
+	if not _script_names.has(name.to_lower()):
+		_script_names[name.to_lower()] = id
+	return id
+
+func patch_script_trigger(name: String, cells: Array) -> bool:
+	var id := int(_script_names.get(name.to_lower(), -1))
+	if not has_trigger(id) or cells.is_empty() or cells.size() > 99:
+		return false
+	for cell: Variant in cells:
+		if not cell is Vector3i or cell.x < 0 or cell.x >= 6400 or cell.y < 0 or cell.y >= 6400 or cell.z < 0 or cell.z > 15:
+			return false
+	for cell: Vector3i in cells:
+		var key := script_patch_key(Vector2i(cell.x, cell.y), cell.z)
+		# Native duplicate association ends this patch record, not merely a cell.
+		if _script_patches.get(key, -1) == id:
+			break
+		_script_patches[key] = id
+	return true
+
+func snapshot_script_triggers() -> Dictionary:
+	var patches: Array = []
+	var keys: Array = _script_patches.keys()
+	keys.sort()
+	for key: int in keys:
+		patches.append([key >> 18, (key >> 4) & 0x3fff, key & 15, int(_script_patches[key])])
+	return {"records": _script_records.duplicate(true), "names": _script_names.duplicate(), "patches": patches}
+
+static func _script_integer(value: Variant) -> bool:
+	return (value is int or value is float) and is_finite(float(value)) and value == int(value)
+
+func validate_script_triggers(value: Variant) -> bool:
+	if not value is Dictionary or value.size() != 3 or not value.get("records") is Array or not value.get("names") is Dictionary or not value.get("patches") is Array:
+		return false
+	for i in value["records"].size():
+		var rec: Variant = value["records"][i]
+		if not rec is Dictionary or rec.size() != 5:
+			return false
+		for field: String in ["self", "flags", "ref", "state", "prerequisite"]:
+			if not _script_integer(rec.get(field)):
+				return false
+		if rec["self"] != count() + i or int(rec["flags"]) not in [0x81, 0x82] or rec["ref"] != 0 or rec["prerequisite"] != 0 or rec["state"] < 0 or rec["state"] > 0xffff:
+			return false
+	for name: Variant in value["names"]:
+		var id: Variant = value["names"][name]
+		if not name is String or name.is_empty() or name != name.to_lower() or not _script_integer(id) or id < count() or id >= count() + value["records"].size():
+			return false
+	var seen := {}
+	for patch: Variant in value["patches"]:
+		if not patch is Array or patch.size() != 4 or not patch.all(_script_integer):
+			return false
+		if patch[0] < 0 or patch[0] >= 6400 or patch[1] < 0 or patch[1] >= 6400 or patch[2] < 0 or patch[2] > 15 or patch[2] == 1 or patch[3] < count() or patch[3] >= count() + value["records"].size():
+			return false
+		var key := script_patch_key(Vector2i(int(patch[0]), int(patch[1])), int(patch[2]))
+		if seen.has(key):
+			return false
+		seen[key] = true
+	return true
+
+func restore_script_triggers(value: Variant) -> bool:
+	if not validate_script_triggers(value):
+		return false
+	_script_records.clear()
+	for source: Dictionary in value["records"]:
+		var rec := {}
+		for field: String in ["self", "flags", "ref", "state", "prerequisite"]:
+			rec[field] = int(source[field])
+		_script_records.append(rec)
+	_script_names.clear()
+	for name: String in value["names"]:
+		_script_names[name] = int(value["names"][name])
+	_script_patches.clear()
+	for patch: Array in value["patches"]:
+		_script_patches[script_patch_key(Vector2i(int(patch[0]), int(patch[1])), int(patch[2]))] = int(patch[3])
+	return true
 
 func _init(path: String) -> void:
 	var file := FileAccess.open(Pak.resolve(path), FileAccess.READ)
@@ -29,12 +123,14 @@ func count() -> int:
 	return _records.size() / RECORD_SIZE
 
 func has_trigger(trigger_id: int) -> bool:
-	return trigger_id >= 0 and trigger_id < count()
+	return trigger_id >= 0 and trigger_id < count() + _script_records.size()
 
 func record(trigger_id: int) -> Dictionary:
 	if not has_trigger(trigger_id):
 		push_error("Triggers: missing record %d" % trigger_id)
 		return {}
+	if trigger_id >= count():
+		return _script_records[trigger_id - count()].duplicate()
 	var offset := trigger_id * RECORD_SIZE
 	return {"self": _records.decode_u32(offset), "flags": _records.decode_u16(offset + 4),
 		"ref": _records.decode_u32(offset + 6), "state": _records.decode_u16(offset + 10),
@@ -44,6 +140,8 @@ func state(trigger_id: int) -> int:
 	if not has_trigger(trigger_id):
 		push_error("Triggers: missing state %d (not a null parent)" % trigger_id)
 		return -1
+	if trigger_id >= count():
+		return int(_script_records[trigger_id - count()]["state"])
 	return _records.decode_u16(trigger_id * RECORD_SIZE + 10)
 
 ## Whole-state assignment for authored/save/script/runtime snapshots. Unlike
@@ -54,7 +152,10 @@ func replace_state(trigger_id: int, value: int) -> bool:
 		return false
 	var previous := state(trigger_id)
 	if previous != value:
-		_records.encode_u16(trigger_id * RECORD_SIZE + 10, value)
+		if trigger_id >= count():
+			_script_records[trigger_id - count()]["state"] = value
+		else:
+			_records.encode_u16(trigger_id * RECORD_SIZE + 10, value)
 		state_changed.emit(trigger_id, previous, value)
 	return true
 
@@ -136,7 +237,7 @@ func _ordinary_update(trigger_id: int, mask: int) -> bool:
 	if not has_trigger(trigger_id) or mask < 0 or mask > 0xffff:
 		push_error("Triggers: invalid bit update %d mask=%d" % [trigger_id, mask])
 		return false
-	if (_records.decode_u16(trigger_id * RECORD_SIZE + 4) & 0x44) != 0:
+	if (int(record(trigger_id)["flags"]) & 0x44) != 0:
 		push_error("Triggers: interaction events for record %d are not implemented" % trigger_id)
 		return false
 	return true

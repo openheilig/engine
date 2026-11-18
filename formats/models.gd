@@ -73,6 +73,12 @@ const H1_LEN_OFF := 0x10
 var _pak: Pak
 var _native_motion_entries := PackedInt32Array()
 var _native_motion_entries_ready := false
+var _native_motion_ordinals: Dictionary[int, int] = {}
+var _motion_parameters_ready := false
+var _motion_parameter_offsets: Dictionary[int, int] = {}
+var _motion_parameter_file: FileAccess
+var native_motion_problem := ""
+var _native_motion_metadata: Dictionary[int, Dictionary] = {}
 
 func _init(pak: Pak) -> void:
 	_pak = pak
@@ -145,6 +151,15 @@ func native_scale(entry: int) -> Vector3:
 ## Ordinal zero means absent. This reader resolves this Pak only; selecting
 ## an effective model/overlay and deriving the motion from actor state belong
 ## to the caller. Missing references never fall back to bone/name matching.
+## Exact absent-slot proof for native equipment fallback. An unreadable model
+## or unresolved nonzero reference is not an empty slot.
+func native_motion_absent(model_entry: int, motion: int) -> bool:
+	if motion < 0 or motion >= 256 or kind_of(model_entry) != KIND_MESH \
+			or true_length(model_entry) < 1136:
+		return false
+	var data := _pak.read_at(_pak.entry_offset(model_entry) + 112 + motion * 4, 4)
+	return data.size() == 4 and data.decode_u32(0) == 0
+
 func native_motion_entry(model_entry: int, motion: int) -> int:
 	if motion < 0 or motion >= 256 or kind_of(model_entry) != KIND_MESH \
 			or true_length(model_entry) < 1136:
@@ -158,11 +173,99 @@ func native_motion_entry(model_entry: int, motion: int) -> int:
 	if not _native_motion_entries_ready:
 		for entry in _pak.count():
 			if _pak.kinds[entry] == KIND_MOTION:
+				_native_motion_ordinals[entry] = _native_motion_entries.size()
 				_native_motion_entries.append(entry)
 		_native_motion_entries_ready = true
 	if reference >= _native_motion_entries.size():
 		return -1
 	return _native_motion_entries[reference]
+
+## Effective authored descriptor values after the native Motions.pak parameter
+## overlay. Actor controls consume readable thresholds, never pose-derived hits.
+func native_motion_metadata(model_entry: int, motion: int) -> Dictionary:
+	var entry := native_motion_entry(model_entry, motion)
+	if entry < 0:
+		return {}
+	if _native_motion_metadata.has(entry):
+		return _native_motion_metadata[entry]
+	if true_length(entry) < 168:
+		return {}
+	if not _motion_parameters_ready:
+		_index_motion_parameters()
+	if not native_motion_problem.is_empty():
+		return {}
+	var values: PackedByteArray
+	var ordinal: int = _native_motion_ordinals[entry]
+	if _motion_parameter_offsets.has(ordinal):
+		_motion_parameter_file.seek(_motion_parameter_offsets[ordinal] + 92)
+		values = _motion_parameter_file.get_buffer(12)
+	else:
+		values = _pak.read_at(_pak.entry_offset(entry) + 156, 12)
+	if values.size() != 12:
+		native_motion_problem = "native motion parameter fields are truncated"
+		return {}
+	var duration := clip_length(entry)
+	if not is_finite(duration) or duration <= 0.0:
+		return {}
+	var result := {"entry": entry, "duration": duration,
+		"descriptor_rate": values.decode_float(0),
+		"impact_first": values.decode_float(4), "impact_second": values.decode_float(8)}
+	_native_motion_metadata[entry] = result
+	return result
+
+##8312C1C/810EEF4: skill1071 walks descriptor fields8+n until nonpositive.
+## Each native descriptor is256 bytes; fields start at128. The parameter
+## overlay replaces descriptor64..255, so the same fields start at overlay96.
+func native_art_impacts(model_entry: int, motion: int) -> Array[float]:
+	var metadata := native_motion_metadata(model_entry, motion)
+	if metadata.is_empty(): return []
+	if metadata.has("art_impacts"): return metadata["art_impacts"]
+	var entry := int(metadata["entry"])
+	var values: PackedByteArray
+	var ordinal: int = _native_motion_ordinals[entry]
+	if _motion_parameter_offsets.has(ordinal):
+		_motion_parameter_file.seek(_motion_parameter_offsets[ordinal] + 96)
+		values = _motion_parameter_file.get_buffer(96)
+	elif true_length(entry) >= 256:
+		values = _pak.read_at(_pak.entry_offset(entry) + 160, 96)
+	if values.size() != 96: return []
+	var markers: Array[float] = []
+	for i in 24:
+		var value := values.decode_float(i * 4)
+		if not is_finite(value): return []
+		if value <= 0:
+			metadata["art_impacts"] = markers
+			return markers
+		markers.append(value)
+	return [] # No terminating marker inside the owned descriptor.
+
+## Source811084C: 256-byte MHP1 header, then u32 ordinal/u16 retained field
+## and 192 parameter bytes replacing descriptor64..255. Last ordinal wins.
+func _index_motion_parameters() -> void:
+	_motion_parameters_ready = true
+	var directory: String = _pak.requested_path.get_base_dir()
+	var parameter_path: String = Pak.resolve(directory.path_join("motions.pak"))
+	if not FileAccess.file_exists(parameter_path):
+		return # Native missing optional parameter file leaves model descriptors.
+	_motion_parameter_file = FileAccess.open(parameter_path, FileAccess.READ)
+	if _motion_parameter_file == null:
+		native_motion_problem = "native Motions.pak cannot be opened"
+		return
+	var header := _motion_parameter_file.get_buffer(256)
+	if header.size() != 256 or header.slice(0, 3).get_string_from_ascii() != "MHP" or header[3] != 1:
+		native_motion_problem = "native Motions.pak header/layout is unavailable"
+		return
+	var count := header.decode_u32(4)
+	if count > (_motion_parameter_file.get_length() - 256) / 198:
+		native_motion_problem = "native Motions.pak parameter records are truncated"
+		return
+	for _record in count:
+		var ordinal := _motion_parameter_file.get_32()
+		_motion_parameter_file.get_16()
+		var offset := _motion_parameter_file.get_position()
+		_motion_parameter_offsets[ordinal] = offset
+		_motion_parameter_file.seek(offset + 192)
+
 
 ## The single exclusion predicate for the whole phase: false when this
 ## entry has no kind-scoped magic offset, is too short to reach it, or
@@ -556,7 +659,59 @@ func _face_uv_indices(buf: PackedByteArray, dir: Array[Dictionary], face_counts:
 								buf.decode_s32(r + 4), buf.decode_s32(r + 8), buf.decode_s32(r + 12)])
 	return face_uv
 
+## Decoded per-entry tables are pure reads of the immutable archive. Every
+## rig of the same model (ten rabbits in one sector) used to re-decode them;
+## the memo keeps one decode and hands each caller its own copy.
+var _memo: Dictionary[String, Dictionary] = {}
+
+func _cached(kind: String, entry: int, decode: Callable) -> Variant:
+	var table: Dictionary = _memo.get(kind, {})
+	if not table.has(entry):
+		table[entry] = decode.call(entry)
+		_memo[kind] = table
+	var value: Variant = table[entry]
+	return value.duplicate(true) if value is Array or value is Dictionary \
+		else (value.duplicate() if typeof(value) >= TYPE_PACKED_BYTE_ARRAY else value)
+
 func mesh_arrays(entry: int) -> Dictionary:
+	return _cached("mesh_arrays", entry, _decode_mesh_arrays)
+
+func material_names(entry: int) -> PackedStringArray:
+	return _cached("material_names", entry, _decode_material_names)
+
+func bones(entry: int) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	out.assign(_cached("bones", entry, _decode_bones))
+	return out
+
+func bind_poses(entry: int) -> Array[Transform3D]:
+	var out: Array[Transform3D] = []
+	out.assign(_cached("bind_poses", entry, _decode_bind_poses))
+	return out
+
+func has_mesh_weights(entry: int) -> bool:
+	return _cached("has_mesh_weights", entry, _decode_has_mesh_weights)
+
+func mesh_weights(entry: int) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	out.assign(_cached("mesh_weights", entry, _decode_mesh_weights))
+	return out
+
+func texture_names(entry: int) -> PackedStringArray:
+	return _cached("texture_names", entry, _decode_texture_names)
+
+func material_textures(entry: int) -> PackedInt32Array:
+	return _cached("material_textures", entry, _decode_material_textures)
+
+func group_submesh(entry: int) -> PackedInt32Array:
+	return _cached("group_submesh", entry, _decode_group_submesh)
+
+func material_groups(entry: int) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	out.assign(_cached("material_groups", entry, _decode_material_groups))
+	return out
+
+func _decode_mesh_arrays(entry: int) -> Dictionary:
 	var length := true_length(entry)
 	if length <= 0:
 		push_error("Models.mesh_arrays: entry %d has no derivable length" % entry)
@@ -802,10 +957,9 @@ const BONE_QUAT_EPS := 0.001
 ## Ceiling applied to the declared bone count BEFORE it sizes anything, the
 ## same posture MAX_NODES takes. The largest entry sampled declares 75.
 const MAX_BONES := 1 << 16
-## Godot's ARRAY_BONES/ARRAY_WEIGHTS slot count without
-## ARRAY_FLAG_USE_8_BONE_WEIGHTS. The format's own maximum influence count,
-## measured across all five MeshWeights blocks in the sample, is 3.
+## Keep ordinary streams compact; wider owned streams use Godot's eight-slot flag.
 const WEIGHT_SLOTS := 4
+const MAX_WEIGHT_SLOTS := 8
 
 # ---------------------------------------------------------------------
 # Bone-name chain (05-10, R1.4/R1.5, discharging 05-04's halt). 05-09
@@ -1052,7 +1206,7 @@ func _extension_values(entry: int, want_key: String) -> PackedStringArray:
 ## the same table). Garment files name THEIR materials independently
 ## ("Material #450", "Blessed_armor", ...), so matching is always
 ## base-material-name against a slot table, never name equality.
-func material_names(entry: int) -> PackedStringArray:
+func _decode_material_names(entry: int) -> PackedStringArray:
 	var empty := PackedStringArray()
 	var length := true_length(entry)
 	if length <= 0 or not magic_ok(entry):
@@ -1191,7 +1345,7 @@ func bone_names(entry: int) -> PackedStringArray:
 ## bones() reports all of that faithfully; whether a consumer should APPLY it
 ## is the consumer's decision -- view/model_view.gd's attach_socket documents
 ## why the weapon dock is the one place that must not.
-func bones(entry: int) -> Array[Dictionary]:
+func _decode_bones(entry: int) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	var raw := bone_bytes(entry)
 	if raw.is_empty():
@@ -1247,7 +1401,7 @@ func bones(entry: int) -> Array[Dictionary]:
 ## was true by construction and could not fail. The tolerance went with it,
 ## because a carefully derived epsilon for a vacuous comparison is still a
 ## vacuous comparison.
-func bind_poses(entry: int) -> Array[Transform3D]:
+func _decode_bind_poses(entry: int) -> Array[Transform3D]:
 	var out: Array[Transform3D] = []
 	var bl := bones(entry)
 	if bl.is_empty():
@@ -1292,13 +1446,13 @@ func bind_poses(entry: int) -> Array[Transform3D]:
 	return out
 
 ## One Dictionary per Mesh node, in the SAME order mesh_arrays() walks them:
-##   count      per-vertex weight records, which equals that mesh's source
-##              position count
+##   count      per-vertex weight records; zero preserves an explicitly empty
+##              orphan mesh block without inventing influences
 ##   highest    the block's own declared highest mesh-local bone index
-##   bones      PackedInt32Array, WEIGHT_SLOTS per source vertex, MESH-LOCAL
+##   slots      4 normally, 8 when this mesh contains wider influences
+##   bones      PackedInt32Array, slots per source vertex, MESH-LOCAL
 ##              bone indices, zero-padded
-##   weights    PackedFloat32Array, WEIGHT_SLOTS per source vertex, stored
-##              values NOT renormalised
+##   weights    PackedFloat32Array, slots per source vertex, stored verbatim
 ##   bone_map   PackedInt32Array, mesh-local bone index -> Granny file bone
 ##              index
 ##
@@ -1317,17 +1471,15 @@ func bind_poses(entry: int) -> Array[Transform3D]:
 ## unique in every entry (GLADIATOR's three meshes declare highest 44/3/9
 ## against sections of 45/4/10) and it is checked for uniqueness at run time
 ## -- an ambiguous pairing returns empty rather than picking one.
-## True if every drawable Mesh node in `entry` carries a MeshWeights child, i.e.
-## the entry is SKINNED. False means the bones are pure locators and the mesh is
-## a rigid prop -- which is a real and common shape here, not a defect: 199 of
-## the 221 entries carrying a weapon-side Bone_weapon_01 grip have no weights at
-## all, because a sword does not deform.
+## True when the geometry contains a nonempty weight block; an empty orphan
+## block must not turn a mixed body into a rigid prop. Missing weight nodes
+## still refuse classification. Entries with only empty headers remain props.
 ##
 ## Exists so a caller can tell "this model has no weights" from "this model's
 ## weights did not decode". mesh_weights() answers [] to both and push_errors on
 ## the second, and treating them alike either turns every prop into a decode
 ## failure or silences a real one.
-func has_mesh_weights(entry: int) -> bool:
+func _decode_has_mesh_weights(entry: int) -> bool:
 	var length := true_length(entry)
 	if length <= 0 or not magic_ok(entry):
 		return false
@@ -1337,7 +1489,7 @@ func has_mesh_weights(entry: int) -> bool:
 	var dir := _directory(buf)
 	if dir.is_empty():
 		return false
-	var meshes := 0
+	var weighted_meshes := 0
 	for j in dir.size():
 		if dir[j]["tag"] != TAG_MESH:
 			continue
@@ -1347,21 +1499,16 @@ func has_mesh_weights(entry: int) -> bool:
 				or _child_with_tag(dir, j, TAG_MESH_NORMALS) == -1 \
 				or _child_with_tag(dir, j, TAG_MESH_TRIANGLES) == -1:
 			continue
-		meshes += 1
 		var wj := _child_with_tag(dir, j, TAG_MESH_WEIGHTS)
 		if wj == -1:
 			return false
-		# A DECLARED BUT EMPTY block is still a prop. SWORD.GRN carries a
-		# MeshWeights node whose span is exactly the 12-byte header, holding
-		# zero weights -- so "the node exists" is not the question, "does it
-		# weight anything" is. Testing only for the node's presence called
-		# every such weapon a decode failure.
-		if _span(dir, wj, buf.size()) <= 12:
-			return false
-	return meshes > 0
+		# SWORD.GRN has only an empty header; a mixed body may still deform.
+		if _span(dir, wj, buf.size()) > 12:
+			weighted_meshes += 1
+	return weighted_meshes > 0
 
 
-func mesh_weights(entry: int) -> Array[Dictionary]:
+func _decode_mesh_weights(entry: int) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	var length := true_length(entry)
 	if length <= 0 or not magic_ok(entry):
@@ -1400,6 +1547,7 @@ func mesh_weights(entry: int) -> Array[Dictionary]:
 		return []
 
 	var mesh_i := -1
+	var has_weights := false
 	for j in dir.size():
 		if dir[j]["tag"] != TAG_MESH:
 			continue
@@ -1418,18 +1566,26 @@ func mesh_weights(entry: int) -> Array[Dictionary]:
 			return []
 		var off := SECTION_OFF_MESH + int(dir[wj]["rel"])
 		var span := _span(dir, wj, buf.size())
-		if off < 0 or span <= 12 or off + span > buf.size():
+		if off < 0 or span < 12 or off + span > buf.size():
 			push_error("Models.mesh_weights: entry %d MeshWeights at node %d has an unusable span %d" % [
 				entry, wj, span])
 			return []
 		var count := buf.decode_s32(off)
 		var highest := buf.decode_s32(off + 4)
+		mesh_i += 1
+		if span == 12 and count == 0 and highest == 0 and buf.decode_s32(off + 8) == 0:
+			out.append({"count": 0, "highest": 0, "slots": WEIGHT_SLOTS,
+				"bones": PackedInt32Array(), "weights": PackedFloat32Array(),
+				"bone_map": lists[assign[mesh_i]]})
+			continue
 		if count <= 0 or highest < 0 or count * 8 > span:
 			push_error("Models.mesh_weights: entry %d MeshWeights at node %d declares count=%d highest=%d against span %d" % [
 				entry, wj, count, highest, span])
 			return []
+		has_weights = true
 		var bones_out := PackedInt32Array()
 		var weights_out := PackedFloat32Array()
+		var slots := WEIGHT_SLOTS
 		bones_out.resize(count * WEIGHT_SLOTS)
 		weights_out.resize(count * WEIGHT_SLOTS)
 		var p := off + 12
@@ -1440,10 +1596,20 @@ func mesh_weights(entry: int) -> Array[Dictionary]:
 				return []
 			var infl := buf.decode_s32(p)
 			p += 4
-			if infl <= 0 or infl > WEIGHT_SLOTS or p + infl * 8 > end:
+			if infl <= 0 or infl > MAX_WEIGHT_SLOTS or p + infl * 8 > end:
 				push_error("Models.mesh_weights: entry %d vertex %d declares %d influences (max %d)" % [
-					entry, v, infl, WEIGHT_SLOTS])
+					entry, v, infl, MAX_WEIGHT_SLOTS])
 				return []
+			if infl > slots:
+				bones_out.resize(count * MAX_WEIGHT_SLOTS)
+				weights_out.resize(count * MAX_WEIGHT_SLOTS)
+				# Expand backwards once so already-decoded vertices retain their lanes.
+				for previous in range(v - 1, -1, -1):
+					for slot in range(MAX_WEIGHT_SLOTS - 1, -1, -1):
+						var destination := previous * MAX_WEIGHT_SLOTS + slot
+						bones_out[destination] = bones_out[previous * slots + slot] if slot < slots else 0
+						weights_out[destination] = weights_out[previous * slots + slot] if slot < slots else 0.0
+				slots = MAX_WEIGHT_SLOTS
 			for s in infl:
 				var lb := buf.decode_s32(p)
 				var w := buf.decode_float(p + 4)
@@ -1452,20 +1618,19 @@ func mesh_weights(entry: int) -> Array[Dictionary]:
 					push_error("Models.mesh_weights: entry %d vertex %d references local bone %d, above the declared highest %d" % [
 						entry, v, lb, highest])
 					return []
-				bones_out[v * WEIGHT_SLOTS + s] = lb
-				weights_out[v * WEIGHT_SLOTS + s] = w
+				bones_out[v * slots + s] = lb
+				weights_out[v * slots + s] = w
 		if p != end:
 			push_error("Models.mesh_weights: entry %d MeshWeights at node %d consumed %d of %d bytes" % [
 				entry, wj, p - off, span])
 			return []
 		# The pairing was solved above, over the whole entry at once.
-		mesh_i += 1
 		out.append({
-			"count": count, "highest": highest,
+			"count": count, "highest": highest, "slots": slots,
 			"bones": bones_out, "weights": weights_out,
 			"bone_map": lists[assign[mesh_i]],
 		})
-	return out
+	return out if has_weights else []
 
 
 ## What the pairing is solved FROM: `needs[i]`, the count of bones mesh i's
@@ -1531,7 +1696,8 @@ func _pair_inputs(entry: int, buf: PackedByteArray, dir: Array) -> Dictionary:
 		if o0 < 0 or o0 + 8 > buf.size():
 			push_error("Models.mesh_weights: entry %d MeshWeights at node %d is out of range" % [entry, wj0])
 			return {}
-		needs.append(buf.decode_s32(o0 + 4) + 1)
+		var empty := _span(dir, wj0, buf.size()) == 12 and buf.decode_s32(o0) == 0
+		needs.append(0 if empty else buf.decode_s32(o0 + 4) + 1)
 	return {"needs": needs, "lists": lists}
 
 
@@ -2694,7 +2860,7 @@ func clip_catalogue(prefix: String) -> Array[Dictionary]:
 ## An entry with no TextureSection yields an empty array; a texture whose
 ## reference does not resolve yields "" in place, so the array's length always
 ## equals the file's texture count and indices stay meaningful.
-func texture_names(entry: int) -> PackedStringArray:
+func _decode_texture_names(entry: int) -> PackedStringArray:
 	var empty := PackedStringArray()
 	var length := true_length(entry)
 	if length <= 0 or not magic_ok(entry):
@@ -2786,7 +2952,7 @@ const MATERIAL_TEXTURE_OFF := 4
 ## Per MATERIAL index (0-based, file order), the 0-based TEXTURE index it names,
 ## or -1 where the reference is out of range. Empty when the entry declares no
 ## materials, which is not an error -- a single-texture model needs no table.
-func material_textures(entry: int) -> PackedInt32Array:
+func _decode_material_textures(entry: int) -> PackedInt32Array:
 	var out := PackedInt32Array()
 	var length := true_length(entry)
 	if length <= 0 or not magic_ok(entry):
@@ -2839,7 +3005,7 @@ func material_textures(entry: int) -> PackedInt32Array:
 ## same submesh the count rule picked and disagree only on the count itself,
 ## each declaring a single triangle against a 114- and an 80-triangle mesh. So
 ## the join is unanimous and the residue is those two files' own group data.
-func group_submesh(entry: int) -> PackedInt32Array:
+func _decode_group_submesh(entry: int) -> PackedInt32Array:
 	var out := PackedInt32Array()
 	var length := true_length(entry)
 	if length <= 0 or not magic_ok(entry):
@@ -2888,7 +3054,7 @@ func group_submesh(entry: int) -> PackedInt32Array:
 	return out
 
 
-func material_groups(entry: int) -> Array[Dictionary]:
+func _decode_material_groups(entry: int) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	var length := true_length(entry)
 	if length <= 0 or not magic_ok(entry):

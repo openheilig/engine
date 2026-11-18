@@ -4,8 +4,8 @@ const Pak := preload("res://formats/pak.gd")
 ##
 ## ONE CONTAINER, TWO NAMESPACES, and conflating them is the trap:
 ##
-##   BY SLOT.  `res:N` in the script bytecode is the N'th index entry. This is
-##   what startcode.gd's tag 0x01 carries -- an NPC's display name.
+##   BY SLOT. The N'th serialized index entry, for raw format inspection only.
+##   CORRECTION: script `res:N` is a resource ID, not this index.
 ##
 ##   BY NAME.  Everything inside the engine reaches the same tree through a
 ##   HASH of a resource's NAME, which is the entry's first u32. A caller
@@ -122,7 +122,7 @@ static func name_hash(name: String) -> int:
 		v = -((-t) % MOD) if t < 0 else t % MOD
 	return v & 0x7fffffff
 
-## `res:N` from the script bytecode. Empty for an index out of range.
+## Raw serialized index entry. Script numeric references use by_id(), not slot().
 func slot(n: int) -> String:
 	return _slots[n] if n >= 0 and n < _slots.size() else ""
 
@@ -139,14 +139,10 @@ func by_name(name: String) -> String:
 	return _by_hash.get(name_hash(name), "")
 
 
-## `res:N` as the bytecode writes it, e.g. startcode.gd's NPC "name" field.
-## Anything that is not a `res:` reference comes back unchanged, because the
-## same field also carries plain names.
-##
-## BOTH NAMESPACES ARRIVE THROUGH THIS ONE PREFIX, and which one applies is
-## decided by the payload, not by the caller: a decimal payload is a SLOT
-## index, anything else is a NAME to hash. `Res:DQ_BAUER_BEGRUESSUNG_LOG` is
-## "The peasants need my help."
+## `res:N` as the bytecode writes it. Decimal payloads use the native resource
+## ID lookup (080AC828 -> decimal hash -> 080ACC94); symbolic payloads use
+## the name hash. Neither refers to serialized index order.
+## Non-resource strings remain unchanged; unresolved symbolic keys are echoed.
 ##
 ## A COMPOSED key -- `DQ_BRINGE_ITEM+Var(DQ_2604)+_LOG` -- is not resolved
 ## here and comes back unchanged, because the substituted value lives in the
@@ -159,7 +155,7 @@ func resolve(ref: String) -> String:
 		return ref
 	var n := ref.substr(4).strip_edges()
 	if n.is_valid_int():
-		return slot(n.to_int())
+		return by_id(n.to_int())
 	if n.find("+") >= 0:
 		return ref                      # composed; the caller must compose()
 	var t := by_name(n)
@@ -176,3 +172,17 @@ func compose(ref: String, value: int) -> String:
 	if open < 0 or close <= open:
 		return ""
 	return by_name("%s%d%s" % [n.substr(0, open), value, n.substr(close + 1)])
+
+## cScriptResourceDlg converts resource markup before the font consumes it.
+## LGP084C54EC/084C4E56; ENG006735A0; RUS narrow00674140.
+## Raw lookup APIs above deliberately keep the installed payload unchanged.
+static func presentation_text(text: String) -> String:
+	text = text.replace("<n>", "\n")
+	for form: Array in [["<color=", "\\d", 16], ["<colorw=", "\\w", 17], ["<colorl=", "\\c", 17]]:
+		var marker: String = form[0]
+		var at := text.find(marker)
+		while at >= 0:
+			var payload := text.substr(at + marker.length(), 8)
+			text = text.substr(0, at) + str(form[1]) + payload + text.substr(at + int(form[2]))
+			at = text.find(marker)
+	return text

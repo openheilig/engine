@@ -53,6 +53,17 @@ static func lattice_to_native(point: Vector2) -> Vector2:
 	return Vector2((CAMERA.y.y * u - CAMERA.y.x * v) / determinant,
 		(CAMERA.x.y * u - CAMERA.x.x * v) / determinant)
 
+## 80D79D6 ->80D7A20 ->80D624E: project native Z-up then invert the
+## float32 lattice. Keep the projection stores before the inverse sums.
+static func native_to_lattice(point: Vector3) -> Vector2:
+	var screen := Vector2(
+		512.0 * PROJECTION_X * (CAMERA.x.x * point.x + CAMERA.y.x * point.y + CAMERA.z.x * point.z),
+		384.0 * PROJECTION_Y * (-CAMERA.x.y * point.x - CAMERA.y.y * point.y - CAMERA.z.y * point.z))
+	var inverse_det := Vector2(1.0 / (LATTICE_Y.y * LATTICE_X.x - LATTICE_Y.x * LATTICE_X.y), 0).x
+	return Vector2((screen.x * LATTICE_Y.y - screen.y * LATTICE_Y.x) * inverse_det,
+		(screen.y * LATTICE_X.x - screen.x * LATTICE_X.y) * inverse_det)
+
+
 ## Native item angle -> actor+112/+116, 0x081654CE and 0x080D624E.
 static func heading_from_degrees(degrees: float) -> Vector2:
 	if not is_finite(degrees):
@@ -82,11 +93,17 @@ static func actor_basis(cell: Vector2, heading: Vector2, model_scale: Vector3) -
 ## `base_height` is support record byte51*28 (0 only for no support record).
 static func support_height(cell: Vector2, grid: PackedByteArray, offset: int,
 		base_height: float) -> float:
+	return support_height_native(Vector2i(int(cell.x * CELL_UNITS), int(cell.y * CELL_UNITS)),
+		grid, offset, base_height)
+
+
+## FX floor queries retain actual cWorldPosition integers, not a round trip
+## through the renderer's float32 cell projection.
+static func support_height_native(point: Vector2i, grid: PackedByteArray, offset: int,
+		base_height: float) -> float:
 	if offset < 0 or offset + Sacred.CELL > grid.size():
 		return NAN
-	# cPatchPosition stores integer native lattice coordinates.
-	var local := Vector2(fmod(float(int(cell.x * CELL_UNITS)), CELL_UNITS),
-		fmod(float(int(cell.y * CELL_UNITS)), CELL_UNITS))
+	var local := Vector2(fmod(float(point.x), CELL_UNITS), fmod(float(point.y), CELL_UNITS))
 	var p := LATTICE_X * local.x + LATTICE_Y * local.y - Vector2(0, 24)
 	var heights := Vector4(grid.decode_s8(offset + 24), grid.decode_s8(offset + 25),
 		grid.decode_s8(offset + 26), grid.decode_s8(offset + 27)) * 2.5

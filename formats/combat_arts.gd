@@ -57,6 +57,9 @@ const SIG_STEP := 3.0
 var found := false
 var reason := ""
 var _by_id := {}
+var _profile_definitions: Dictionary = {}
+var _skill_targets: Dictionary = {}
+var _presentation: Dictionary = {}
 
 
 func _init(install: String) -> void:
@@ -78,6 +81,8 @@ func _init(install: String) -> void:
 			return
 		rows.append({
 			"id": bytes.decode_s16(at + O_ID),
+			"name_key": bytes.decode_u32(at + 4),
+			"description_key": bytes.decode_u32(at + 8),
 			"icon": bytes.slice(at + O_ICON, at + O_ELEM).get_string_from_ascii(),
 			"school": bytes.decode_s32(at + O_SCHOOL),
 			"effect_base": bytes.decode_float(at + O_EFFECT),
@@ -92,7 +97,45 @@ func _init(install: String) -> void:
 		return
 	for r in rows:
 		_by_id[r["id"]] = r
+		_presentation[int(r["id"])] = r
+		_profile_definitions[int(r["id"])] = {"kind": 2, "base": r["base"], "step": r["step"]}
+	# Linux830740E: 70 spell rows, stride148;83077BE reads u16+62/+64.
+	for i in range(1, 71):
+		var at := _vaddr_to_off(bytes, 0x087969A0 + 148 * i)
+		if at < 0 or at + 148 > bytes.size():
+			reason = "spell regeneration table is truncated"
+			return
+		var id := bytes.decode_u16(at)
+		if id > 0:
+			_profile_definitions[id] = {"kind": 1, "base": float(bytes.decode_u16(at + 62)),
+				"step": float(bytes.decode_u16(at + 64))}
+			_presentation[id] = {"name_key": bytes.decode_u32(at + 4),
+				"description_key": bytes.decode_u32(at + 8),
+				"icon": bytes.slice(at + 12, at + 48).get_string_from_ascii(),
+				"elem": [bytes.decode_s32(at + 48), bytes.decode_s32(at + 52), bytes.decode_s32(at + 56)]}
+			_presentation[id]["status_base"] = bytes.decode_u16(at + 118)
+			_presentation[id]["status_step"] = bytes.decode_u16(at + 120)
+			_presentation[id]["status_cap"] = bytes.decode_u16(at + 130)
+	#81F596E copies these exact terminated art-id arrays for concentration skills.
+	for spec: Array in [[20, 0x086E6518, 18], [25, 0x086E6408, 68], [28, 0x086E63DC, 11]]:
+		var targets: Array[int] = []
+		var at := _vaddr_to_off(bytes, spec[1])
+		if at < 0 or at + int(spec[2]) * 4 > bytes.size():
+			reason = "skill art-id table is truncated"
+			return
+		for i in int(spec[2]):
+			var id := bytes.decode_s32(at + i * 4)
+			if id == 0:
+				break
+			targets.append(id)
+		_skill_targets[int(spec[0])] = targets
 	found = true
+
+func profile_definitions() -> Dictionary:
+	return _profile_definitions
+
+func skill_art_targets() -> Dictionary:
+	return _skill_targets
 
 
 ## Every check must hold. A near miss is a different table, not a close one.
@@ -189,3 +232,13 @@ func effect(art_id: int, perm: int, temp: int = 0) -> float:
 func elements(art_id: int) -> Array:
 	var r: Dictionary = _by_id.get(art_id, {})
 	return r.get("elem", [])
+
+func presentation(art_id: int) -> Dictionary:
+	return _presentation.get(art_id, {})
+
+##83078A2 parameter0: ushort arithmetic, followed by the optional native cap.
+func status_duration(art_id: int, rank: int) -> float:
+	var row: Dictionary = _presentation.get(art_id, {})
+	if not row.has("status_base"): return 0.0
+	var value := (int(row["status_base"]) + int(row["status_step"]) * rank) & 0xffff
+	return float(mini(value, int(row["status_cap"]))) if int(row["status_cap"]) != 0 else float(value)

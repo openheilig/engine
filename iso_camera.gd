@@ -83,6 +83,49 @@ const ZOOM_SCALES: Array[float] = [2.0, 1.0, 0.5]
 var zoom_index := 0
 
 signal move_click(cell: Vector2i)
+signal move_steer(heading: Vector2)
+signal steer_released()
+
+## LGP 0x080C6348 / Gold ENG 0x006172C0 / RUS 0x00617640:
+## destination while press age <=0.5, direct steering afterward. LGP's
+## independent moving-actor poll 0x080B9816 can submit direct mode after0.4.
+## These are source branches, not a measured end-to-end gesture latency.
+const DIRECT_PRESS_SECONDS := 0.5
+const MOVING_POLL_SECONDS := 0.4
+var movement_active := false
+## Composition resolves object interaction before a ground gesture is armed.
+var primary_interaction: Callable
+var world_input_blocked: Callable
+## Native UI clock: milliseconds since the retained 2008 epoch bias. The
+## press stamp is float32 while current time is double; its calendar-dependent
+## age is a shipped behavior, not a universal half-second gesture timer.
+const INPUT_EPOCH_MS := 1219300000000
+var _input_clock := 0.0
+var _press_clock := 0.0
+var _last_moving_poll := 0.0
+var _clock_injected := false
+var _press_float := PackedFloat32Array([0.0])
+
+func set_input_clock(clock: float) -> void:
+	assert(is_finite(clock), "source input clock must be finite")
+	_input_clock = clock
+	_clock_injected = true
+
+func input_clock_snapshot() -> Dictionary:
+	return {"clock": _input_clock, "press_clock": _press_clock,
+		"last_moving_poll": _last_moving_poll, "left_down": _drag_active,
+		"direct_active": _drag_direct}
+
+func _read_input_clock() -> float:
+	return _input_clock if _clock_injected \
+			else float(int(Time.get_unix_time_from_system() * 1000.0) - INPUT_EPOCH_MS) / 1000.0
+
+func native_local_target(actor_cell: Vector2) -> Vector2:
+	var relative := _drag_pointer - get_viewport().get_visible_rect().size * 0.5
+	var dx := int(relative.x)
+	var dy := int(relative.y)
+	return Movement.world_to_cell(Movement.cell_to_world(actor_cell) \
+		+ Vector2i(dx + dy, dy - int(float(dx) / 2.0)))
 
 ## Input Map actions, defined in project.godot [input] (WASD + arrows). Held as
 ## StringName literals so the per-frame Input.get_vector does not allocate.
@@ -120,21 +163,44 @@ func _on_viewport_resized() -> void:
 ## _physics_process would tie it to the fixed tick and judder on other refresh
 ## rates. (Continuous *gameplay* movement is the case that wants physics.)
 func _process(delta: float) -> void:
-	var dir := Input.get_vector(PAN_LEFT, PAN_RIGHT, PAN_DOWN, PAN_UP)
+	# Hardware release is observed even behind a UI gate; never resume a
+	# stale held gesture or submit a new destination through the overlay.
+	var blocked: bool = world_input_blocked.is_valid() and world_input_blocked.call()
+	if _drag_active and not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		_release_pointer(blocked)
+	if blocked:
+		return
+	# The ordinary actor-control surface reserves A for collecting. Keyboard
+	# camera panning remains an inspection-mode control, not a second command.
+	var dir := Vector2.ZERO if primary_interaction.is_valid() \
+		else Input.get_vector(PAN_LEFT, PAN_RIGHT, PAN_DOWN, PAN_UP)
 	if dir != Vector2.ZERO:
 		_move(dir * pan_speed * delta / zoom_scale())
+	_input_clock = _input_clock + delta if _clock_injected else _read_input_clock()
+	if not _drag_active:
+		_last_moving_poll = _input_clock
+		return
+	if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		_release_pointer()
+		return
+	if not movement_active:
+		_last_moving_poll = _input_clock
+	_poll_pointer()
 
 
 ## The cell the current left-drag last re-targeted, so holding the button still
 ## while the pointer jitters inside one cell does not re-path every motion
 ## event. Reset on release so the next drag always re-targets at least once.
 var _drag_cell := Vector2i(-1, -1)
+var _drag_active := false
+var _drag_pointer := Vector2.ZERO
+var _drag_age := 0.0
+var _drag_direct := false
 
 
-## LEFT DRAG WALKS, IT DOES NOT PAN. Holding the button and moving the pointer
-## re-targets the hero every time the pointer crosses into a new cell, which is
-## the continuous "keep walking where I point" this genre runs on and what the
-## port was missing -- a single click could only ever schedule one path.
+## Ordinary short presses retain a destination; held presses become direct
+## pointer-relative steering. Both poll without requiring mouse-motion events.
+## Release ends direct steering, but must not cancel a short-click destination.
 ##
 ## Panning the camera on left-drag, which this did before, was already DEAD in
 ## normal play and not a behaviour being taken away: main.gd:735 calls
@@ -142,27 +208,88 @@ var _drag_cell := Vector2i(-1, -1)
 ## next frame. It survives on MIDDLE drag, where it is actually reachable --
 ## the --at=/--sector= inspection modes build no player and so never follow.
 func _unhandled_input(e: InputEvent) -> void:
+	if world_input_blocked.is_valid() and world_input_blocked.call():
+		get_viewport().set_input_as_handled()
+		return
 	if e is InputEventMouseMotion and e.button_mask & MOUSE_BUTTON_MASK_MIDDLE:
 		_move(Vector2(-e.relative.x, e.relative.y) * (size / 1000.0))
-	elif e is InputEventMouseMotion and e.button_mask & MOUSE_BUTTON_MASK_LEFT:
-		var cell := viewport_to_cell(e.position)
-		if cell != _drag_cell:
-			_drag_cell = cell
-			move_click.emit(cell)
-			get_viewport().set_input_as_handled()
+	elif e is InputEventMouseMotion and e.button_mask & MOUSE_BUTTON_MASK_LEFT and _drag_active:
+		_drag_pointer = e.position
+		if not _drag_direct:
+			_retarget_walk(_drag_pointer)
+		get_viewport().set_input_as_handled()
 	elif e is InputEventMouseButton:
 		if not e.pressed:
 			if e.button_index == MOUSE_BUTTON_LEFT:
-				_drag_cell = Vector2i(-1, -1)
+				_release_pointer()
 			return
 		if e.button_index == MOUSE_BUTTON_WHEEL_UP:
 			set_zoom_index(zoom_index - 1)
 		elif e.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			set_zoom_index(zoom_index + 1)
 		elif e.button_index == MOUSE_BUTTON_LEFT:
-			_drag_cell = viewport_to_cell(e.position)
-			move_click.emit(_drag_cell)
+			if primary_interaction.is_valid() and primary_interaction.call(e.position):
+				get_viewport().set_input_as_handled()
+				return
+			_drag_active = true
+			_input_clock = _read_input_clock()
+			_press_float[0] = _input_clock
+			_press_clock = _press_float[0]
+			_last_moving_poll = _input_clock
+			_drag_age = _input_clock - _press_clock
+			_drag_direct = false
+			_drag_pointer = e.position
+			_retarget_walk(_drag_pointer)
 			get_viewport().set_input_as_handled()
+			_poll_pointer()
+
+
+func _retarget_walk(pointer: Vector2) -> void:
+	var cell := viewport_to_cell(pointer)
+	if cell != _drag_cell:
+		_drag_cell = cell
+		move_click.emit(cell)
+
+
+func _poll_pointer() -> void:
+	_drag_age = _input_clock - _press_clock
+	if _drag_age > DIRECT_PRESS_SECONDS \
+			or movement_active and _input_clock - _last_moving_poll > MOVING_POLL_SECONDS:
+		_drag_direct = true
+		move_steer.emit(native_steering_heading(
+			_drag_pointer, get_viewport().get_visible_rect().size, Vector2.ZERO))
+	else:
+		_drag_direct = false
+		_retarget_walk(_drag_pointer)
+
+func _release_pointer(suppress_destination: bool = false) -> void:
+	if not _drag_active:
+		return
+	_input_clock = _read_input_clock()
+	# Release dispatch runs before clearing native engine bit0x10. A short
+	# source age can reissue one ordinary goal, even after direct polling.
+	if _input_clock - _press_clock > DIRECT_PRESS_SECONDS:
+		steer_released.emit()
+	else:
+		if _drag_direct:
+			steer_released.emit()
+		if not suppress_destination:
+			_drag_cell = Vector2i(-1, -1)
+			_retarget_walk(_drag_pointer)
+	_drag_active = false
+	_drag_direct = false
+	_drag_cell = Vector2i(-1, -1)
+
+## EiMove direct helper LGP0x08249872, ENG0x004FB7E0/RUS0x004FBBF0.
+## Native x/y world deltas are dx+dy and dy-trunc(dx/2), not inverse-isometric
+## unprojection followed by a far-cell AStar request. Native view-pan offsets
+## are explicit inputs; the ordinary followed C1 view keeps them zero.
+static func native_steering_heading(pointer: Vector2, viewport_size: Vector2,
+		view_offset: Vector2) -> Vector2:
+	var relative := pointer + view_offset * 2.0 - viewport_size * 0.5
+	var dx := int(relative.x)
+	var dy := int(relative.y)
+	return Vector2(dx + dy, dy - int(float(dx) / 2.0)).normalized()
 
 
 ## Centre the view on a cell coordinate.

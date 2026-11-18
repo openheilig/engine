@@ -112,16 +112,13 @@ func _start_quest(vec, code: PackedByteArray) -> void:
 	expect(bool(e["compass"]), "QuestKompassObj did not mark the NPC")
 	expect(cast.placed().size() == 1, "placed() returned %d entries" % cast.placed().size())
 
-	# THE CONTROL, and it must stay a REAL quest rather than a synthetic span:
-	# quest 9 sits next to quest 1 in the same tree and uses Teleport, SetIcon,
-	# SetAnimMode and PlaySound, none of which is implemented. If widening the
-	# opcode set ever starts skipping instead of refusing, this fails while
-	# everything above still passes.
+	# The same real hook must refuse a narrow host lacking session/dialogue
+	# contexts. A supported opcode is not permission to mutate a partial host.
 	var vm9 := ScriptVM.new()
 	var c9 := QuestCast.new()
 	var h9: Dictionary = vec.hook(9, Sacred.Vectoren.H_ON_ENTER)
 	expect(not vm9.run(code, h9["offset"], h9["length"], c9),
-		"quest 9's OnEnter ran despite using unimplemented opcodes")
+		"quest 9's OnEnter ran without its required source runtime contexts")
 	expect(vm9.executed == 0, "a refused hook executed %d records" % vm9.executed)
 	expect(c9.cast.is_empty(), "a refused hook created %d NPCs" % c9.cast.size())
 

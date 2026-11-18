@@ -18,6 +18,22 @@ var sizes := PackedInt64Array()
 ## order). TEX and MDL kind64 sizes are metadata, not reliable disk lengths.
 var _physical_sizes := PackedInt64Array()
 var _magic := ""
+## Lazy index. floor.pak carries 6 713 136 records: 80 MB of index and 135 MB of
+## materialised arrays, and composing it measured 1700 ms of every boot (1070 ms
+## of that per-record validation and physical-extent derivation). Above the
+## threshold the index stays on disk and one record is read when it is asked for.
+## Only archives whose magic is neither TEX nor MDL are eligible: those two read
+## a metadata entry by PHYSICAL extent, which lazy mode does not derive.
+## shortcut: a lazy record is checked against the file bounds and the index head,
+## not against its neighbour's offset, so a corrupt declared size could point
+## into the next entry where the eager path would have refused at boot. Set
+## OPENHEILIG_PAK_STRICT=1 (or check __lazy below) to restore eager validation.
+const LAZY_INDEX_RECORDS := 1000000
+const STRICT_ENV := "OPENHEILIG_PAK_STRICT"
+var _lazy := false
+var _lazy_count := 0
+var _index_end := 0
+var _length := 0
 ## Index record's first u32 (kind/flags). Added for models.pak, whose 4993
 ## entries split 1572/3421 between two structurally different payload
 ## kinds (64 mesh, 65 motion) sharing one index -- every other pak has one
@@ -81,6 +97,19 @@ static func _validate_index(file: FileAccess, extra_magic: String, parsed: Dicti
 	var offsets_out := PackedInt64Array()
 	var sizes_out := PackedInt64Array()
 	var kinds_out := PackedInt32Array()
+	# Lazy: hand back the geometry and stop before materialising anything.
+	if count > LAZY_INDEX_RECORDS and magic != "TEX" and magic != "MDL" \
+			and OS.get_environment(STRICT_ENV) != "1":
+		parsed["lazy"] = true
+		parsed["count"] = count
+		parsed["index_end"] = index_end
+		parsed["length"] = length
+		parsed["magic"] = magic
+		parsed["offsets"] = PackedInt64Array()
+		parsed["sizes"] = PackedInt64Array()
+		parsed["kinds"] = PackedInt32Array()
+		parsed["physical"] = PackedInt64Array()
+		return ""
 	offsets_out.resize(count)
 	sizes_out.resize(count)
 	kinds_out.resize(count)
@@ -187,6 +216,10 @@ func _init(archive_path: String) -> void:
 	kinds = parsed["kinds"]
 	_physical_sizes = parsed["physical"]
 	_magic = parsed["magic"]
+	_lazy = bool(parsed.get("lazy", false))
+	_lazy_count = int(parsed.get("count", 0))
+	_index_end = int(parsed.get("index_end", 0))
+	_length = int(parsed.get("length", 0))
 
 func is_open() -> bool:
 	return _f != null
@@ -195,23 +228,80 @@ func source_path() -> String:
 	return _f.get_path() if _f != null else ""
 
 func count() -> int:
-	return offsets.size()
+	return _lazy_count if _lazy else offsets.size()
+
+
+## True when this archive reads its index on demand; the arrays above stay empty.
+func is_lazy() -> bool:
+	return _lazy
+
+
+## One record. Lazy mode reads 12 bytes and bounds-checks THAT record; the eager
+## path has already validated the whole table at open.
+func _entry(i: int) -> Dictionary:
+	if i < 0 or i >= count():
+		return {}
+	if not _lazy:
+		return {"kind": kinds[i], "offset": offsets[i], "size": sizes[i]}
+	_f.seek(Common.PAK_HDR + i * Common.PAK_IDX)
+	var raw := _f.get_buffer(Common.PAK_IDX)
+	if raw.size() != Common.PAK_IDX:
+		push_error("Pak: truncated lazy record %d in %s" % [i, path])
+		return {}
+	var entry := {"kind": raw.decode_u32(0), "offset": raw.decode_u32(4),
+		"size": raw.decode_u32(8)}
+	var offset := int(entry["offset"])
+	var size := int(entry["size"])
+	if offset > _length or offset + size > _length or (size > 0 and offset < _index_end):
+		push_error("Pak: lazy record %d out of bounds in %s" % [i, path])
+		return {}
+	return entry
 
 ## Ordinary archives read declared bytes plus `extra`, strictly inside their
 ## physical entry. TEX (and MDL mesh metadata) reads the complete physical
 ## extent instead: TEX index sizes can be compressed OR inflated extents.
 ## This includes the texture header, never bytes borrowed from another entry.
+## E2 baseline: archive read accounting. Bytes and microseconds spent inside
+## FileAccess, so the difference against a phase total is decode plus logic.
+static var read_bytes := 0
+static var read_usec := 0
+
+
+static func reset_read_accounting() -> void:
+	read_bytes = 0
+	read_usec = 0
+
+
 func blob(i: int, extra: int = 0) -> PackedByteArray:
-	if _f == null or i < 0 or i >= sizes.size() or extra < 0:
+	if _f == null or i < 0 or i >= count() or extra < 0:
 		push_error("Pak: invalid record/range in %s: %d + %d" % [path, i, extra])
 		return PackedByteArray()
+	if _lazy:
+		var lazy := _entry(i)
+		if lazy.is_empty():
+			return PackedByteArray()
+		var lazy_length := int(lazy["size"]) + extra
+		if int(lazy["offset"]) + lazy_length > _length:
+			push_error("Pak: lazy read exceeds the archive in %s: %d + %d"
+				% [path, i, extra])
+			return PackedByteArray()
+		_f.seek(int(lazy["offset"]))
+		var _lt := Time.get_ticks_usec()
+		var _lout := _f.get_buffer(lazy_length)
+		read_usec += Time.get_ticks_usec() - _lt
+		read_bytes += _lout.size()
+		return _lout
 	var metadata_size := _magic == "TEX" or (_magic == "MDL" and kinds[i] == 64)
 	var length := _physical_sizes[i] if metadata_size else sizes[i] + extra
 	if length > _physical_sizes[i]:
 		push_error("Pak: record read exceeds physical entry in %s: %d + %d" % [path, i, extra])
 		return PackedByteArray()
 	_f.seek(offsets[i])
-	return _f.get_buffer(length)
+	var _t := Time.get_ticks_usec()
+	var _out := _f.get_buffer(length)
+	read_usec += Time.get_ticks_usec() - _t
+	read_bytes += _out.size()
+	return _out
 
 func read_at(off: int, n: int) -> PackedByteArray:
 	if _f == null or off < 0 or n < 0 or off > _f.get_length() \
@@ -219,12 +309,25 @@ func read_at(off: int, n: int) -> PackedByteArray:
 		push_error("Pak: invalid byte range in %s: %d + %d" % [path, off, n])
 		return PackedByteArray()
 	_f.seek(off)
-	return _f.get_buffer(n)
+	var _t := Time.get_ticks_usec()
+	var _out := _f.get_buffer(n)
+	read_usec += Time.get_ticks_usec() - _t
+	read_bytes += _out.size()
+	return _out
 
 func entry_offset(i: int) -> int:
+	if _lazy:
+		var entry := _entry(i)
+		return int(entry["offset"]) if not entry.is_empty() else -1
 	return offsets[i] if i >= 0 and i < offsets.size() else -1
 
+## Lazy archives do not derive physical extents; they report the declared size,
+## which equals the physical extent for a fully packed archive (measured for
+## floor.pak: 6 713 136 of 6 713 136 records). blob() does not rely on this.
 func physical_size(i: int) -> int:
+	if _lazy:
+		var entry := _entry(i)
+		return int(entry["size"]) if not entry.is_empty() else 0
 	return _physical_sizes[i] if i >= 0 and i < _physical_sizes.size() else 0
 
 ## Byte length of the opened archive, or 0 if no file is open. Needed by

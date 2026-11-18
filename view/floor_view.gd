@@ -2,7 +2,7 @@ class_name FloorView
 extends Node3D
 ## Encoded-space painter: floor passes, globally ordered sprites, actor shadows
 ## and cropped model render targets. SectorView owns native admission/order;
-## this node owns the shared composition sequence. Liquids remain separate.
+## this node owns the shared composition sequence, including reflection/water.
 
 const CANVAS_SHADER: Shader = preload("res://shaders/floor_canvas.gdshader")
 const DISPLAY_SHADER: Shader = preload("res://shaders/floor_display.gdshader")
@@ -18,6 +18,7 @@ class SectorData extends RefCounted:
 	var texture: Texture2DArray
 	var surfaces: Array[Array] = []
 	var metadata: Array[PackedInt32Array] = []
+	var liquids: Array[Dictionary] = []
 	# A reference is (quad_index << 1) | masked. Cells index consecutive spans
 	# in refs, sorted by (cell_x + cell_y, cell_x, stack_index).
 	var refs := PackedInt32Array()
@@ -56,6 +57,10 @@ class Generation extends RefCounted:
 	var actors: Array[Dictionary] = []
 	var shadow_material: ShaderMaterial
 	var order_max := PackedInt64Array()
+	# Item ranges are independently gated native spans, including their attached
+	# shadows. RIDs remain owned only by items and retire through that one list.
+	var admission_slots: Array[Dictionary] = []
+	var admission_revision := -1
 	var pre_object_items := 0
 	var animated := false
 	var revision := 0
@@ -69,6 +74,9 @@ class Generation extends RefCounted:
 	var viewport := RID()
 	var anchor := Vector2.ZERO
 	var planes: Array[Plane] = []
+	# Only diagonal affine XY projection admits monotone support-corner bounds.
+	# Other projections keep the existing exact per-quad screen-only path.
+	var object_bounds_supported := false
 
 	func project(point: Vector3) -> Vector2:
 		var local := inverse_camera * point
@@ -87,32 +95,43 @@ var _display_material: ShaderMaterial
 var _items: Array[RID] = []
 signal _build_tick
 const BUILD_SLICE_USEC := 3000
+## Boot/load only (the loading screen covers the world): composition may use
+## the same per-frame allowance SectorView uses while settling.
+const SETTLE_SLICE_USEC := 40000
+var settle_mode := false
 var _deadline := 0
 var _revision := 0
 var _epoch := 0
+var _admission_revision := 0
 var _build: Generation
 var _displayed: Generation
 var _retired: Array[Generation] = []
 var _last_slice_frame := -1
 var _rendered: Generation
 var _dirty := true
-var _last_transform := Transform3D()
-var _last_projection := Projection()
-var _last_rect := Rect2()
-var _last_viewport := RID()
+## Observation actually submitted for the displayed root, not its build
+## snapshot. Readiness also requires the post-draw witness for that root.
+var _submitted_transform := Transform3D()
+var _submitted_projection := Projection()
+var _submitted_rect := Rect2()
+var _submitted_viewport := RID()
+var _submitted_anchor := Vector2.ZERO
 ## Retain a border of commands so orthographic pans translate the canvas
 ## instead of projecting and allocating every visible quad every frame.
 const PAN_MARGIN := 256.0
-var _pan_anchor := Vector2.ZERO
+var _motion_anchor := Vector2(NAN, NAN)
 var _object_sectors: Dictionary[int, Dictionary] = {}
 var _shadow_material: ShaderMaterial
+## Native static order does not depend on camera or raw admission. Retain one
+## geometry-revision snapshot across pan and admission changes.
+var _object_order: Array = []
+var _object_order_revision := -1
 var _animated := false
 var _actors: Dictionary[int, Dictionary] = {}
 var _actor_commands: Array[Dictionary] = []
-## Per static item: the largest (pass, cell, chain) order key it drew, so an
-## actor's item can binary-search its slot and take a draw index inside the
-## 16-wide gap after that item. Statics occupy indices i*16; an actor between
-## static items never forces a full rebuild.
+## Per static item: the largest (pass, cell, chain) order key it drew.
+## Actor groups binary-search their insertion gap; every phase/shadow/body
+## stays inside that group regardless of the number of grid aliases.
 var _static_order_max: PackedInt64Array = PackedInt64Array()
 const ACTOR_INDEX_STRIDE := 16
 var _actor_order: Array[Dictionary] = []
@@ -120,9 +139,13 @@ var _actor_order_dirty := true
 ## Persistent actor canvas items (item RID -> actor entry), freed individually
 ## so actor movement never touches static commands.
 var _actor_items: Dictionary[RID, Dictionary] = {}
+var _actor_groups: Array[RID] = []
 ## Ground/masked item count at the last static rebuild -- the actor draw-index
 ## base. -1 before the first rebuild (no actors can be registered yet).
 var _pre_object_items := -1
+## Source FX join the same dynamic phase stream; no ModelView/capture surrogate.
+var _native_corpse_fx: Dictionary[String, Dictionary] = {}
+var native_corpse_fx_error := ""
 
 
 ## One model target may occur in several native phases (aliased support grids).
@@ -140,6 +163,10 @@ func set_actor(model: Node3D, capture: Node3D, cell_order: int, sequence: int,
 			"rect": Rect2i(), "phases": [], "cell": -1, "sequence": -1,
 			"shadow_material": null, "shadow_texture": null}
 		_actors[id] = actor
+		# A late-created capture must draw before this already-active consumer.
+		# Its new viewport activation has dirtied the renderer's cached sort.
+		if _target != null and is_inside_tree():
+			capture.bind_render_parent(_target.get_viewport_rid())
 	if actor["cell"] == cell_order and actor["sequence"] == sequence and actor["phases"] == phases:
 		return
 	actor["cell"] = cell_order
@@ -153,12 +180,92 @@ func set_actor(model: Node3D, capture: Node3D, cell_order: int, sequence: int,
 func remove_actor(id: int) -> void:
 	if not _actors.has(id):
 		return
+	var actor: Dictionary = _actors[id]
+	# A Dictionary retains a freed Object as a Variant. Guard before assigning
+	# it to a Node type, otherwise assignment aborts before RID/entry cleanup.
+	var capture: Variant = actor["capture"]
+	if is_instance_valid(capture):
+		capture.bind_render_parent(RID())
 	for rid: RID in _actor_items.keys():
-		if _actor_items[rid].get("model") == _actors[id]["model"]:
+		if is_same(_actor_items[rid]["actor"], actor):
 			RenderingServer.free_rid(rid)
 			_actor_items.erase(rid)
+	for index in range(_actor_commands.size() - 1, -1, -1):
+		if is_same(_actor_commands[index]["actor"], actor):
+			_actor_commands.remove_at(index)
+	for index in range(_actor_order.size() - 1, -1, -1):
+		if is_same(_actor_order[index]["actor"], actor):
+			_actor_order.remove_at(index)
 	_actors.erase(id)
 	_actor_order_dirty = true
+
+
+func set_native_corpse_fx(effect: Dictionary, cell_order: int, sequence: int,
+		phases: Array[Vector3i], draw: Callable, to_port: Callable) -> Dictionary:
+	if _displayed == null or not _displayed.ready or _pre_object_items < 0 \
+			or not draw.is_valid() or not to_port.is_valid():
+		return {"error": "native corpse FX requires a complete displayed floor generation and real painter"}
+	var id: String = effect["id"]
+	var state: Dictionary = _native_corpse_fx.get(id, {})
+	var newly_admitted := state.is_empty()
+	if state.is_empty():
+		state = {"effect": effect, "cell": cell_order, "sequence": sequence,
+			"phases": phases.duplicate(), "draw": draw, "to_port": to_port}
+		_native_corpse_fx[id] = state
+		_actor_order_dirty = true
+	else:
+		if state["cell"] != cell_order or state["sequence"] != sequence or state["phases"] != phases:
+			_actor_order_dirty = true
+		state["effect"] = effect
+		state["cell"] = cell_order
+		state["sequence"] = sequence
+		if state["phases"] != phases: state["phases"] = phases.duplicate()
+		state["draw"] = draw
+		state["to_port"] = to_port
+	# A new event gets actual displayed items before acknowledgement. Existing
+	# geometry updates reuse those owned slots until the ordinary frame sync;
+	# do not redraw the entire shared stream once for every live FX each tick.
+	if newly_admitted:
+		native_corpse_fx_error = ""
+		_refresh_actor_order(_displayed.rect)
+		if not native_corpse_fx_error.is_empty():
+			return {"error": native_corpse_fx_error}
+	return {"ok": true}
+
+
+func remove_native_corpse_fx(id: String) -> void:
+	if not _native_corpse_fx.has(id): return
+	var state: Dictionary = _native_corpse_fx[id]
+	for rid: RID in _actor_items.keys():
+		if is_same(_actor_items[rid]["actor"], state):
+			RenderingServer.free_rid(rid)
+			_actor_items.erase(rid)
+	for index in range(_actor_commands.size() - 1, -1, -1):
+		if is_same(_actor_commands[index]["actor"], state): _actor_commands.remove_at(index)
+	for index in range(_actor_order.size() - 1, -1, -1):
+		if is_same(_actor_order[index]["actor"], state): _actor_order.remove_at(index)
+	_native_corpse_fx.erase(id)
+	_actor_order_dirty = true
+
+
+func native_corpse_fx_target() -> Dictionary:
+	if _displayed == null or not _displayed.ready:
+		return {"error": "native corpse FX has no complete displayed floor target"}
+	return {"ok": true, "epoch": _displayed.epoch, "revision": _displayed.revision,
+		"root": _displayed.root, "project": Callable(_displayed, "project")}
+
+
+func _project_native_corpse_fx(point: Vector3, to_port: Callable) -> Vector2:
+	return _displayed.project(to_port.call(point))
+
+
+## This is a rendering dependency, not Node reparenting or viewport ownership.
+## Only creation/output/tree lifecycle changes bind; ordinary sync never does.
+func _bind_actor_render_parents(parent: RID) -> void:
+	for actor: Dictionary in _actors.values():
+		var capture: Variant = actor["capture"]
+		if is_instance_valid(capture):
+			capture.bind_render_parent(parent)
 
 
 func _sync_actor_targets() -> bool:
@@ -222,9 +329,10 @@ func configure(camera: Camera3D, shadow_texture: Texture2D) -> void:
 ## corner light in COLOR.rgb and a constant art/mask layer within each quad.
 ## Empty arrays are accepted when their corresponding metadata is empty.
 func set_sector(key: int, texture: Texture2DArray, arrays: Array, masked_arrays: Array,
-		metadata: PackedInt32Array, masked_metadata: PackedInt32Array) -> void:
+		metadata: PackedInt32Array, masked_metadata: PackedInt32Array,
+		liquids: Array[Dictionary] = []) -> void:
 	assert(metadata.size() % 3 == 0 and masked_metadata.size() % 3 == 0)
-	if metadata.is_empty() and masked_metadata.is_empty():
+	if metadata.is_empty() and masked_metadata.is_empty() and liquids.is_empty():
 		remove_sector(key)
 		return
 	assert(texture != null)
@@ -233,6 +341,7 @@ func set_sector(key: int, texture: Texture2DArray, arrays: Array, masked_arrays:
 	# Duplicate only the Array shells. Packed payloads remain copy-on-write.
 	data.surfaces = [arrays.duplicate(), masked_arrays.duplicate()]
 	data.metadata = [metadata, masked_metadata]
+	data.liquids.assign(liquids)
 	if _sectors.has(key):
 		_epoch += 1
 	_sectors[key] = data
@@ -250,17 +359,22 @@ func set_objects(key: int, data: Dictionary) -> void:
 
 ## Raw trigger changes preserve geometry and order, but invalidate cached pixels.
 func invalidate_objects() -> void:
-	_epoch += 1
-	_revision += 1
-	_dirty = true
+	_admission_revision += 1
+	# Only admission changed. Geometry/coverage work remains valid, but neither
+	# the old image nor a post-draw callback before submission can qualify it.
+	_rendered = null
 
 
-## Removal invalidates pending snapshots; displayed resources survive until the
-## replacement is published and their retired commands have been released.
+## Removal only advances the revision: streaming unloads sectors behind a
+## walking hero every few seconds, and bumping the epoch cancelled every
+## in-flight prefetch until the camera ran out of margin and forced a
+## synchronous complete rebuild (~0.6-0.8 s freezes). An in-flight snapshot
+## that still holds the off-screen sector publishes, is not settled
+## (revision differs) and is replaced by the next build. Displayed and
+## snapshot resources survive until their retired commands are released.
 func remove_sector(key: int) -> void:
 	if not _sectors.has(key) and not _object_sectors.has(key):
 		return
-	_epoch += 1
 	_revision += 1
 	_sectors.erase(key)
 	_object_sectors.erase(key)
@@ -311,16 +425,45 @@ func sync() -> void:
 	var projection := _camera.get_camera_projection()
 	var viewport_rid := viewport.get_viewport_rid()
 	var anchor := _camera.unproject_position(Vector3.ZERO)
+	var motion := anchor - _motion_anchor if _motion_anchor.is_finite() else Vector2.ZERO
+	var panning := motion != Vector2.ZERO
+	_motion_anchor = anchor
+	# The retained border is a presentation deadline, even while streaming
+	# has changed the data epoch. Outside it, the old world-space display
+	# plane no longer covers this camera: disabling its target leaves a
+	# healthy old image shifted into a grey, uncovered main viewport.
+	# Finish a complete replacement before this draw rather than publishing
+	# partial commands, moving the stale image, or pretending it is settled.
+	var complete_before_draw := _displayed != null \
+		and not _can_reuse(_displayed, transform, projection, rect, viewport_rid, anchor)
+	var slice_usec := SETTLE_SLICE_USEC if settle_mode else BUILD_SLICE_USEC
+	var retirement_usec := 500
+	if _displayed != null and _camera.projection == Camera3D.PROJECTION_ORTHOGONAL \
+			and projection == _displayed.projection and rect == _displayed.rect \
+			and viewport_rid == _displayed.viewport \
+			and transform.basis == _displayed.camera_transform.basis \
+			and absf((transform.origin - _displayed.camera_transform.origin).dot(transform.basis.z)) < 0.0001:
+		var next_pan := (anchor - _displayed.anchor).abs() + motion.abs()
+		var runway := maxf(1.0, PAN_MARGIN - maxf(next_pan.x, next_pan.y))
+		var urgency := PAN_MARGIN / runway
+		slice_usec = maxi(slice_usec, ceili(float(BUILD_SLICE_USEC) * urgency))
+		retirement_usec = ceili(float(retirement_usec) * urgency)
+	# Zero is the emergency complete-world budget; covered frames stay sliced.
+	_deadline = 0 if complete_before_draw else Time.get_ticks_usec() + slice_usec
 	if _build != null and (_build.epoch != _epoch \
 			or not _can_reuse(_build, transform, projection, rect, viewport_rid, anchor)):
 		_cancel_build()
 	# Reserve retirement progress even under repeated camera cancellation.
-	_retire_slice(mini(_deadline, Time.get_ticks_usec() + 500))
+	_retire_slice(0 if complete_before_draw else mini(_deadline, Time.get_ticks_usec() + retirement_usec))
 	var reusable := _displayed != null \
 		and _can_reuse(_displayed, transform, projection, rect, viewport_rid, anchor)
-	var remaining := maxi(0, _deadline - Time.get_ticks_usec())
+	var remaining := 0 if complete_before_draw else maxi(0, _deadline - Time.get_ticks_usec())
 	var actors_active := _sync_actor_targets()
+	var actor_order_changed := _actor_order_dirty
 	if reusable:
+		var admission_changed := false
+		if _displayed.epoch == _epoch and _displayed.revision == _revision:
+			admission_changed = _apply_admission(_displayed)
 		var pan := anchor - _displayed.anchor
 		var moved := _canvas.position != pan
 		_canvas.position = pan
@@ -330,17 +473,38 @@ func sync() -> void:
 		var shadows_active := _refresh_actor_order(rect)
 		if _animated or actors_active or shadows_active:
 			_target.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-		elif moved or _target.render_target_update_mode == SubViewport.UPDATE_ALWAYS:
+		elif admission_changed or moved or _target.render_target_update_mode == SubViewport.UPDATE_ALWAYS:
 			_target.render_target_update_mode = SubViewport.UPDATE_ONCE
 		_plane.show()
+		_record_submission(transform, projection, rect, viewport_rid, anchor,
+			admission_changed or actor_order_changed or _animated or actors_active or shadows_active)
 	elif _target != null:
 		_target.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	# Existing live actor capture/composition is independent of static rebuild
 	# work. A busy actor frame must not starve the static coroutine forever.
-	_deadline = Time.get_ticks_usec() + remaining
-	if _build == null and (_dirty or not reusable):
+	_deadline = 0 if complete_before_draw else Time.get_ticks_usec() + remaining
+	# Roll coverage forward as soon as a reusable orthographic view pans.
+	# Waiting until its border is exhausted leaves no complete current frame
+	# during construction. The shifted root stays hidden until fully ready.
+	var prefetch := reusable and panning
+	# Do not accumulate snapshots/RIDs behind a fast rolling camera. When
+	# retirement owes work, the existing remainder drains it before building.
+	if _build == null and _retired.is_empty() and (_dirty or not reusable or prefetch):
 		if not _sectors.is_empty() or _displayed != null:
-			_start_build(rect, transform, projection, viewport_rid, anchor)
+			var build_transform := transform
+			var build_anchor := anchor
+			if panning and _camera.projection == Camera3D.PROJECTION_ORTHOGONAL:
+				# Keep half the retained border behind the current viewport:
+				# spending almost all of it as lead makes a reversal cancel
+				# useful hidden work before a replacement can finish. The
+				# other half advances coverage without sacrificing that runway.
+				var lead := Vector2(signf(motion.x), signf(motion.y)) * (PAN_MARGIN * 0.5)
+				var center := rect.get_center()
+				var offset := _camera.project_position(center + lead, _camera.near) \
+					- _camera.project_position(center, _camera.near)
+				build_transform.origin -= offset
+				build_anchor += lead
+			_start_build(rect, build_transform, projection, viewport_rid, build_anchor)
 		else:
 			_dirty = false
 	elif _build != null:
@@ -351,21 +515,58 @@ func sync() -> void:
 
 
 func is_settled() -> bool:
-	if _dirty or _build != null or not _retired.is_empty():
+	if _dirty:
 		return false
 	if _displayed == null:
-		return true
+		return _build == null and _retired.is_empty()
+	if not _displayed.ready or _displayed.epoch != _epoch or _displayed.revision != _revision:
+		return false
+	if _displayed.admission_revision != _admission_revision:
+		return false
 	if not is_instance_valid(_camera) or not _camera.is_inside_tree() or _actor_order_dirty:
 		return false
+	for actor: Dictionary in _actors.values():
+		if not actor["phases"].is_empty() and is_instance_valid(actor["capture"]) \
+				and not actor["capture"].color_ready():
+			return false
 	var viewport := _camera.get_viewport()
-	if not _can_reuse(_displayed, _camera.get_camera_transform(), _camera.get_camera_projection(),
-			viewport.get_visible_rect(), viewport.get_viewport_rid(), _camera.unproject_position(Vector3.ZERO)):
+	var transform := _camera.get_camera_transform()
+	var projection := _camera.get_camera_projection()
+	var rect := viewport.get_visible_rect()
+	var viewport_rid := viewport.get_viewport_rid()
+	var anchor := _camera.unproject_position(Vector3.ZERO)
+	if transform != _submitted_transform or projection != _submitted_projection \
+			or rect != _submitted_rect or viewport_rid != _submitted_viewport \
+			or anchor != _submitted_anchor:
+		return false
+	if not _can_reuse(_displayed, transform, projection, rect, viewport_rid, anchor):
+		return false
+	# A hidden same-data replacement does not invalidate a complete presented
+	# root. New data/admission, uncovered pixels and unsubmitted actors still
+	# fail closed. Retired roots are already hidden before their RIDs drain.
+	if _build != null and (_build.epoch != _epoch or _build.revision != _revision \
+			or not _can_reuse(_build, transform, projection, rect, viewport_rid, anchor)):
 		return false
 	return _rendered == _displayed or DisplayServer.get_name() == "headless"
 
 
 func _on_frame_post_draw() -> void:
 	_rendered = _displayed
+
+
+func _record_submission(transform: Transform3D, projection: Projection,
+		rect: Rect2, viewport: RID, anchor: Vector2, changed: bool) -> void:
+	# A redundant static sync is not a new image. Dynamic targets/order or
+	# any changed camera observation still require another post-draw witness.
+	if changed or transform != _submitted_transform or projection != _submitted_projection \
+			or rect != _submitted_rect or viewport != _submitted_viewport \
+			or anchor != _submitted_anchor:
+		_rendered = null
+	_submitted_transform = transform
+	_submitted_projection = projection
+	_submitted_rect = rect
+	_submitted_viewport = viewport
+	_submitted_anchor = anchor
 
 
 func _can_reuse(g: Generation, transform: Transform3D, projection: Projection,
@@ -398,10 +599,17 @@ func _start_build(rect: Rect2, transform: Transform3D, projection: Projection,
 	g.size = Vector2i(ceil(rect.size.x), ceil(rect.size.y))
 	g.viewport = viewport
 	g.anchor = anchor
+	g.object_bounds_supported = _camera.projection == Camera3D.PROJECTION_ORTHOGONAL \
+		and projection.x.w == 0.0 and projection.y.w == 0.0 and projection.z.w == 0.0 \
+		and projection.w.w != 0.0 \
+		and projection.y.x == 0.0 and projection.z.x == 0.0 \
+		and projection.x.y == 0.0 and projection.z.y == 0.0
 	g.planes = _camera.get_frustum()
+	var translation := transform.origin - _camera.get_camera_transform().origin
 	var margin_world := _camera.project_position(Vector2(PAN_MARGIN, 0), _camera.near) \
 		.distance_to(_camera.project_position(Vector2.ZERO, _camera.near))
 	for i in g.planes.size():
+		g.planes[i].d += g.planes[i].normal.dot(translation)
 		if absf(g.planes[i].normal.dot(_camera.global_basis.z)) < 0.5:
 			g.planes[i].d += margin_world
 	g.root = RenderingServer.canvas_item_create()
@@ -416,16 +624,12 @@ func _publish_build(rect: Rect2, transform: Transform3D, anchor: Vector2,
 	var g := _build
 	_build = null
 	_retire_displayed()
+	_apply_admission(g)
 	_displayed = g
 	_items = g.items
 	_static_order_max = g.order_max
 	_pre_object_items = g.pre_object_items
 	_animated = g.animated
-	_last_transform = g.camera_transform
-	_last_projection = g.projection
-	_last_rect = g.rect
-	_last_viewport = g.viewport
-	_pan_anchor = g.anchor
 	_canvas.position = anchor - g.anchor
 	_target.size = g.size
 	_position_display(rect, transform)
@@ -435,6 +639,7 @@ func _publish_build(rect: Rect2, transform: Transform3D, anchor: Vector2,
 	_target.render_target_update_mode = SubViewport.UPDATE_ALWAYS \
 		if _animated or actors_active or shadows_active else SubViewport.UPDATE_ONCE
 	_plane.show()
+	_record_submission(transform, g.projection, rect, g.viewport, anchor, true)
 	# Publish additive snapshots rather than restarting on every streamed sector.
 	_dirty = g.revision != _revision
 
@@ -454,10 +659,12 @@ func _retire_displayed() -> void:
 	RenderingServer.canvas_item_set_visible(_displayed.root, false)
 	# Actors share the same root/depth ordering, and their materials must live
 	# until these hidden RIDs have also been released by the retirement slice.
+	_displayed.items.append_array(_actor_groups)
 	for rid: RID in _actor_items:
 		_displayed.items.append(rid)
 	_displayed.actors = _actor_commands
 	_actor_items.clear()
+	_actor_groups.clear()
 	_actor_commands = []
 	_actor_order_dirty = true
 	_retired.append(_displayed)
@@ -469,14 +676,14 @@ func _retire_displayed() -> void:
 
 
 func _budget(g: Generation) -> bool:
-	if Time.get_ticks_usec() >= _deadline:
+	if _deadline > 0 and Time.get_ticks_usec() >= _deadline:
 		await _build_tick
 	return _build == g
 
 
 func _retire_slice(until: int = -1) -> void:
 	var limit := _deadline if until < 0 else until
-	while not _retired.is_empty() and Time.get_ticks_usec() < limit:
+	while not _retired.is_empty() and (limit == 0 or Time.get_ticks_usec() < limit):
 		var g := _retired[0]
 		if not g.items.is_empty():
 			RenderingServer.free_rid(g.items.pop_back())
@@ -497,6 +704,9 @@ func _ensure_output() -> void:
 	_target.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
 	_target.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(_target)
+	# Consumer activation dirties viewport sorting, including retained captures
+	# whose previous consumer was released. Bind before the first actual draw.
+	_bind_actor_render_parents(_target.get_viewport_rid())
 	_canvas = Node2D.new()
 	_target.add_child(_canvas)
 	_quad = QuadMesh.new()
@@ -558,6 +768,87 @@ func _sort(g: Generation, values: Array, precedes: Callable) -> bool:
 	return true
 
 
+## Every floor comparator is lexicographic over small bounded integers. Callers
+## encode those fields (< 2^42) in `keys`; the input position fills the low
+## KEY_INDEX_BITS so equal fields keep their input order, exactly like the
+## stable merge sort above. PackedInt64Array.sort runs natively: it replaced
+## per-comparison GDScript calls that made each floor rebuild ~180 ms of CPU.
+const KEY_INDEX_BITS := 21
+
+## Ground cell visiting order: (x + y, x). -1 when outside the key range.
+static func _cell_key(sectors: Array[SectorData], entry: Vector2i) -> int:
+	var cells: PackedInt32Array = sectors[entry.x].cells
+	var x := cells[entry.y * 2]
+	var y := cells[entry.y * 2 + 1]
+	if x < 0 or y < 0 or x >= 8192 or y >= 8192:
+		return -1
+	return ((x + y) << 13) | x
+
+## `sectors` is last: the fallback sort binds it after the two compared cells.
+static func _cell_precedes(a: Vector2i, b: Vector2i, sectors: Array[SectorData]) -> bool:
+	var ca: PackedInt32Array = sectors[a.x].cells
+	var cb: PackedInt32Array = sectors[b.x].cells
+	var ax := ca[a.y * 2]
+	var bx := cb[b.y * 2]
+	var da := ax + ca[a.y * 2 + 1]
+	var db := bx + cb[b.y * 2 + 1]
+	return da < db if da != db else ax < bx
+
+## SectorData.precedes without its final reference tie (callers feed refs in
+## ascending order, so the stable input tie is that same reference order).
+static func _quad_key(metadata: PackedInt32Array, quad: int) -> int:
+	var x := metadata[quad * 3]
+	var y := metadata[quad * 3 + 1]
+	var stack := metadata[quad * 3 + 2]
+	if x < 0 or y < 0 or x >= 8192 or y >= 8192 or stack < 0 or stack >= 32768:
+		return -1
+	return ((((x + y) << 13) | x) << 15) | stack
+
+## Liquid order Vector4i(pass, x + y, x, quad), lexicographic.
+static func _liquid_key(entry: Dictionary) -> int:
+	var order: Vector4i = entry["order"]
+	if order.x < 0 or order.x > 1 or order.y < 0 or order.y >= 16384 \
+			or order.z < 0 or order.z >= 8192 or order.w < 0 or order.w >= 16384:
+		return -1
+	return (((((order.x << 14) | order.y) << 13) | order.z) << 14) | order.w
+
+static func _liquid_precedes(a: Dictionary, b: Dictionary) -> bool:
+	var ao: Vector4i = a["order"]
+	var bo: Vector4i = b["order"]
+	for axis in 4:
+		if ao[axis] != bo[axis]:
+			return ao[axis] < bo[axis]
+	return false
+
+## Static object order: _precedes for phase-less entries is the
+## (draw pass, cell order, chain order) triple.
+static func _object_key(entry: Dictionary) -> int:
+	var o: Vector3i = entry["order"]
+	if entry.has("phase") or o.x < 0 or o.x >= 8 or o.y < 0 or o.y >= (1 << 27) \
+			or o.z < 0 or o.z >= 4096:
+		return -1
+	return (((o.x << 27) | o.y) << 12) | o.z
+
+func _sort_by_keys(g: Generation, values: Array, keys: PackedInt64Array) -> bool:
+	var count := values.size()
+	assert(keys.size() == count and count < (1 << KEY_INDEX_BITS))
+	for i in count:
+		if (i & 255) == 0 and not await _budget(g):
+			return false
+		keys[i] = (keys[i] << KEY_INDEX_BITS) | i
+	keys.sort()
+	var sorted: Array = []
+	sorted.resize(count)
+	var mask := (1 << KEY_INDEX_BITS) - 1
+	for i in count:
+		if (i & 255) == 0 and not await _budget(g):
+			return false
+		sorted[i] = values[keys[i] & mask]
+	for i in count:
+		values[i] = sorted[i]
+	return true
+
+
 func _index_sector(g: Generation, data: SectorData) -> bool:
 	if data.indexed:
 		return true
@@ -567,7 +858,22 @@ func _index_sector(g: Generation, data: SectorData) -> bool:
 			if not await _budget(g):
 				return false
 			order.append((quad << 1) | surface)
-	if not await _sort(g, order, data.precedes):
+	# precedes() breaks its final tie on the reference itself; ascending
+	# input makes the keyed sort's input-order tie identical.
+	order.sort()
+	var keys := PackedInt64Array()
+	keys.resize(order.size())
+	var keyed := order.size() < (1 << KEY_INDEX_BITS)
+	for i in order.size():
+		var ref: int = order[i]
+		keys[i] = _quad_key(data.metadata[ref & 1], ref >> 1)
+		if keys[i] < 0:
+			keyed = false
+			break
+	if keyed:
+		if not await _sort_by_keys(g, order, keys):
+			return false
+	elif not await _sort(g, order, data.precedes):
 		return false
 	var refs := PackedInt32Array(order)
 	var cells := PackedInt32Array()
@@ -629,15 +935,18 @@ func _build_commands(g: Generation) -> void:
 			var hi := data.bounds[cell * 2 + 1]
 			if _intersects_view(AABB(lo, hi - lo), g.planes):
 				visible.append(Vector2i(s, cell))
-	var precedes := func(a: Vector2i, b: Vector2i) -> bool:
-		var ca: PackedInt32Array = g.sectors[a.x].cells
-		var cb: PackedInt32Array = g.sectors[b.x].cells
-		var ax := ca[a.y * 2]
-		var bx := cb[b.y * 2]
-		var da := ax + ca[a.y * 2 + 1]
-		var db := bx + cb[b.y * 2 + 1]
-		return da < db if da != db else ax < bx
-	if not await _sort(g, visible, precedes):
+	var cell_keys := PackedInt64Array()
+	cell_keys.resize(visible.size())
+	var cells_keyed := visible.size() < (1 << KEY_INDEX_BITS)
+	for i in visible.size():
+		cell_keys[i] = _cell_key(g.sectors, visible[i])
+		if cell_keys[i] < 0:
+			cells_keyed = false
+			break
+	if cells_keyed:
+		if not await _sort_by_keys(g, visible, cell_keys):
+			return
+	elif not await _sort(g, visible, _cell_precedes.bind(g.sectors)):
 		return
 	var cursors := PackedInt32Array()
 	cursors.resize(visible.size())
@@ -675,63 +984,257 @@ func _build_commands(g: Generation) -> void:
 		if not pending:
 			break
 		masked = 1 - masked
+	if not await _build_liquids(g):
+		return
 	if not await _build_objects(g):
 		return
 	g.ready = true
 
+## Native reflection and water are complete global passes, after every terrain
+## overlay and before even pass-0 object/model commands. Spatial transparency
+## cannot express this order relative to the far-plane completed floor image.
+func _build_liquids(g: Generation) -> bool:
+	var visible: Array = []
+	for sector in g.sectors.size():
+		var data := g.sectors[sector]
+		for surface in data.liquids.size():
+			var payload: Dictionary = data.liquids[surface]
+			var metadata: PackedInt32Array = payload["metadata"]
+			var arrays: Array = payload["arrays"]
+			var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+			assert(metadata.size() % 3 == 0 and vertices.size() == metadata.size() / 3 * 4)
+			# Whole off-screen water payloads skip per-quad projection; the
+			# box is the payload's own vertices, tested like terrain cells.
+			if not payload.has("bounds") and not vertices.is_empty():
+				var box := AABB(vertices[0], Vector3.ZERO)
+				for vertex in vertices:
+					box = box.expand(vertex)
+				payload["bounds"] = box
+			if payload.has("bounds") and not _intersects_view(payload["bounds"], g.planes):
+				continue
+			for quad in metadata.size() / 3:
+				if not await _budget(g):
+					return false
+				var points := _project_quad(g, vertices, quad * 4)
+				if not points.is_empty():
+					visible.append({"order": Vector4i(0 if payload["reflection"] else 1,
+						metadata[quad * 3] + metadata[quad * 3 + 1], metadata[quad * 3], quad),
+						"payload": payload, "first": quad * 4, "points": points})
+	var liquid_keys := PackedInt64Array()
+	liquid_keys.resize(visible.size())
+	var liquids_keyed := visible.size() < (1 << KEY_INDEX_BITS)
+	for i in visible.size():
+		liquid_keys[i] = _liquid_key(visible[i])
+		if liquid_keys[i] < 0:
+			liquids_keyed = false
+			break
+	if liquids_keyed:
+		if not await _sort_by_keys(g, visible, liquid_keys):
+			return false
+	elif not await _sort(g, visible, _liquid_precedes):
+		return false
+	# Do not merge liquid commands with a preceding terrain command even if
+	# a future material cache shares a RID across those semantic passes.
+	g.last_material = RID()
+	for entry: Dictionary in visible:
+		if not await _budget(g):
+			return false
+		var payload: Dictionary = entry["payload"]
+		var arrays: Array = payload["arrays"]
+		var first: int = entry["first"]
+		var colors: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
+		var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+		RenderingServer.canvas_item_add_triangle_array(_command(g, payload["material"]),
+			QUAD_INDICES, entry["points"], colors.slice(first, first + 4),
+			uvs.slice(first, first + 4))
+		g.animated = true
+	g.last_material = RID()
+	return true
+
+
 
 func _build_objects(g: Generation) -> bool:
 	g.pre_object_items = g.items.size()
-	var order: Array = []
-	for data: Dictionary in g.objects:
-		for shadow: Dictionary in data["shadows"]:
-			if not await _budget(g):
+	var order := _object_order
+	if _object_order_revision != g.revision:
+		order = []
+		for data: Dictionary in g.objects:
+			for shadow: Dictionary in data["shadows"]:
+				if not await _budget(g):
+					return false
+				order.append({"order": shadow["order"], "shadow": shadow, "data": data})
+			for span: Dictionary in data["spans"]:
+				if not await _budget(g):
+					return false
+				order.append({"order": span["order"], "span": span, "data": data})
+		# Static entries carry no dynamic phase: _precedes reduces to the
+		# (draw pass, cell order, chain order) triple with a stable tie.
+		var object_keys := PackedInt64Array()
+		object_keys.resize(order.size())
+		var objects_keyed := order.size() < (1 << KEY_INDEX_BITS)
+		for i in order.size():
+			object_keys[i] = _object_key(order[i])
+			if object_keys[i] < 0:
+				objects_keyed = false
+				break
+		if objects_keyed:
+			if not await _sort_by_keys(g, order, object_keys):
 				return false
-			order.append({"order": shadow["order"], "shadow": shadow})
-		for span: Dictionary in data["spans"]:
-			if not await _budget(g):
-				return false
-			order.append({"order": span["order"], "span": span, "data": data})
-	if not await _sort(g, order, _precedes):
-		return false
+		elif not await _sort(g, order, _precedes):
+			return false
+		_object_order = order
+		_object_order_revision = g.revision
+	# Whole off-screen object sectors skip projection/submission. Their entries
+	# still advance the same cell/gate bookkeeping, so material runs and actor
+	# insertion gaps match a build that culled each entry individually.
+	if g.object_bounds_supported:
+		for data: Dictionary in g.objects:
+			data["floor_visible"] = _object_data_visible(g, data)
+	var last_cell := Vector2i(-1, -1)
+	var last_gated := false
 	for entry: Dictionary in order:
 		if not await _budget(g):
 			return false
+		var entry_order: Vector3i = entry["order"]
+		var cell := Vector2i(entry_order.x, entry_order.y)
+		# A conditional span may share both cell and material with unrelated
+		# geometry. End its run at either edge, even when it is initially hidden.
+		var gated := entry.has("span") and int(entry["span"].get("trigger", 0)) >= 0
+		if gated or last_gated:
+			g.last_material = RID()
+		last_gated = gated
+		if cell != last_cell:
+			# An actor may move into any visited cell without a static rebuild.
+			# Keep its insertion gap even when adjacent cells share a material.
+			g.last_material = RID()
+			last_cell = cell
+		if g.object_bounds_supported and not entry["data"].get("floor_visible", true):
+			continue
 		if entry.has("shadow"):
 			_submit_shadow(g, entry["shadow"], _pack_order(entry["order"]))
 			continue
 		var span: Dictionary = entry["span"]
-		if not span["admitted"]:
-			continue
-		var packed := _pack_order(entry["order"])
-		if not span["shadow"].is_empty():
-			_submit_shadow(g, span["shadow"], packed)
-		var data: Dictionary = entry["data"]
-		var indices: PackedInt32Array = data["idx"]
+		var first_item := g.items.size()
+		if not await _build_object_span(g, entry):
+			return false
+		if gated and g.items.size() > first_item:
+			g.admission_slots.append({"span": span, "start": first_item, "end": g.items.size()})
+	return true
+
+
+## Conservative for the screen-only object tests: one box over every body
+## vertex and shadow corner of the sector, against the margin-shifted SIDE
+## planes only (object culling deliberately ignores depth/near/far).
+func _object_data_visible(g: Generation, data: Dictionary) -> bool:
+	if not data.has("view_bounds"):
 		var vertices: PackedVector3Array = data["pos"]
-		var uvs: PackedVector2Array = data["uv"]
-		var layers: PackedVector2Array = data["uv2"]
-		var colors: PackedColorArray = data["animation"]
-		for index in range(span["start"], span["end"], 6):
-			if not await _budget(g):
-				return false
-			var first := indices[index]
-			var points := _project_quad(g, vertices, first)
-			if points.is_empty():
-				continue
-			var layer := int(layers[first].x)
-			var material: ShaderMaterial = data["materials"].get(layer)
-			if material == null:
-				material = ShaderMaterial.new()
-				material.shader = OBJECT_SHADER
-				material.set_shader_parameter(&"tex", data["texture"])
-				material.set_shader_parameter(&"layer", layer)
-				data["materials"][layer] = material
-			g.animated = g.animated or colors[first].r > 0.0
-			var item := _command(g, material)
-			RenderingServer.canvas_item_add_triangle_array(item,
-				QUAD_INDICES, points, colors.slice(first, first + 4), uvs.slice(first, first + 4))
-			g.order_max[g.items.size() - 1] = maxi(g.order_max[g.items.size() - 1], packed)
+		var box := AABB()
+		var empty := true
+		var points: Array[PackedVector3Array] = [vertices]
+		for shadow: Dictionary in data["shadows"]:
+			points.append(shadow["points"])
+		for span: Dictionary in data["spans"]:
+			if not span["shadow"].is_empty():
+				points.append(span["shadow"]["points"])
+		for list in points:
+			for point in list:
+				box = AABB(point, Vector3.ZERO) if empty else box.expand(point)
+				empty = false
+		data["view_bounds"] = box if not empty else null
+	var bounds: Variant = data["view_bounds"]
+	if bounds == null:
+		return false
+	var box: AABB = bounds
+	var center := box.get_center()
+	var half := box.size * 0.5
+	var view_z := g.camera_transform.basis.z
+	for plane in g.planes:
+		if absf(plane.normal.dot(view_z)) >= 0.5:
+			continue
+		if plane.distance_to(center) > plane.normal.abs().dot(half):
+			return false
+	return true
+
+
+func _build_object_span(g: Generation, entry: Dictionary) -> bool:
+	var span: Dictionary = entry["span"]
+	var packed := _pack_order(entry["order"])
+	if not span["shadow"].is_empty():
+		_submit_shadow(g, span["shadow"], packed)
+	var data: Dictionary = entry["data"]
+	var indices: PackedInt32Array = data["idx"]
+	var vertices: PackedVector3Array = data["pos"]
+	if g.object_bounds_supported:
+		if not await _index_object_span(g, span, indices, vertices):
+			return false
+		# Attached and independent shadows keep their native position before
+		# body culling. Hidden bodies use the same retained coverage as visible ones.
+		if not _object_span_visible(g, span):
+			return true
+	var uvs: PackedVector2Array = data["uv"]
+	var layers: PackedVector2Array = data["uv2"]
+	var colors: PackedColorArray = data["animation"]
+	# Composite tiles in one span keep their authored order. Submit each
+	# contiguous material run once instead of copying a server command per tile.
+	var batch_layer := -1
+	var batch_points := PackedVector2Array()
+	var batch_colors := PackedColorArray()
+	var batch_uvs := PackedVector2Array()
+	var batch_indices := PackedInt32Array()
+	for index in range(span["start"], span["end"], 6):
+		if not await _budget(g):
+			return false
+		var first := indices[index]
+		var points := _project_quad(g, vertices, first)
+		if points.is_empty():
+			continue
+		var layer := int(layers[first].x)
+		if batch_layer != layer and not batch_points.is_empty():
+			_submit_object_batch(g, data, batch_layer, packed,
+				batch_indices, batch_points, batch_colors, batch_uvs)
+			batch_indices.clear()
+			batch_points.clear()
+			batch_colors.clear()
+			batch_uvs.clear()
+		batch_layer = layer
+		g.animated = g.animated or colors[first].r > 0.0
+		var offset := batch_points.size()
+		batch_points.append_array(points)
+		batch_colors.append_array(colors.slice(first, first + 4))
+		batch_uvs.append_array(uvs.slice(first, first + 4))
+		for vertex: int in QUAD_INDICES:
+			batch_indices.append(offset + vertex)
+	if not batch_points.is_empty():
+		_submit_object_batch(g, data, batch_layer, packed,
+			batch_indices, batch_points, batch_colors, batch_uvs)
+	return true
+
+
+func _submit_object_batch(g: Generation, data: Dictionary, layer: int, order: int,
+		indices: PackedInt32Array, points: PackedVector2Array,
+		colors: PackedColorArray, uvs: PackedVector2Array) -> void:
+	var material: ShaderMaterial = data["materials"].get(layer)
+	if material == null:
+		material = ShaderMaterial.new()
+		material.shader = OBJECT_SHADER
+		material.set_shader_parameter(&"tex", data["texture"])
+		material.set_shader_parameter(&"layer", layer)
+		data["materials"][layer] = material
+	var item := _command(g, material)
+	RenderingServer.canvas_item_add_triangle_array(item, indices, points, colors, uvs)
+	g.order_max[g.items.size() - 1] = maxi(g.order_max[g.items.size() - 1], order)
+
+
+## Apply complete current source admission only to this generation's isolated
+## item ranges. Submission/readiness keeps geometry identity separate.
+func _apply_admission(g: Generation) -> bool:
+	if g.admission_revision == _admission_revision:
+		return false
+	for slot: Dictionary in g.admission_slots:
+		var admitted: bool = slot["span"]["admitted"]
+		for index in range(slot["start"], slot["end"]):
+			RenderingServer.canvas_item_set_visible(g.items[index], admitted)
+	g.admission_revision = _admission_revision
 	return true
 
 
@@ -742,31 +1245,55 @@ func _rebuild_actor_order() -> void:
 			_actor_order.append({"order": Vector3i(phase.x, actor["cell"], -actor["sequence"]),
 				"phase": 2 if phase.y < 0 else 1, "support": phase.y,
 				"category": phase.z, "actor": actor})
+	for effect: Dictionary in _native_corpse_fx.values():
+		for phase: Vector3i in effect["phases"]:
+			_actor_order.append({"order": Vector3i(phase.x, effect["cell"], -effect["sequence"]),
+				"phase": 2 if phase.y < 0 else 1, "support": phase.y,
+				"category": phase.z, "actor": effect, "kind": "native_corpse_fx"})
 	_actor_order.sort_custom(_precedes)
 
 
 func _submit_actor_commands(pre_object_items: int) -> void:
 	for rid: RID in _actor_items:
 		RenderingServer.free_rid(rid)
+	for rid: RID in _actor_groups:
+		RenderingServer.free_rid(rid)
+	_actor_groups.clear()
 	_actor_items.clear()
 	_actor_commands.clear()
-	var spread := 0
-	var last_key := -1
+	var group := RID()
+	var last_slot := -1
+	var child_index := 0
 	for entry: Dictionary in _actor_order:
 		var actor: Dictionary = entry["actor"]
+		var key := _pack_order(entry["order"])
+		# One subtree per static insertion gap. Its children preserve the full
+		# native phase/category/placement stream without crossing a later
+		# static item when a cell has arbitrarily many support-grid aliases.
+		var slot := _actor_draw_index(key, pre_object_items)
+		if slot != last_slot:
+			group = RenderingServer.canvas_item_create()
+			RenderingServer.canvas_item_set_parent(group, _displayed.root)
+			RenderingServer.canvas_item_set_draw_index(group, slot)
+			_actor_groups.append(group)
+			last_slot = slot
+			child_index = 0
+		if entry.get("kind", "") == "native_corpse_fx":
+			var item := RenderingServer.canvas_item_create()
+			RenderingServer.canvas_item_set_parent(item, group)
+			RenderingServer.canvas_item_set_draw_index(item, child_index)
+			child_index += 1
+			entry["item"] = item
+			_actor_items[item] = entry
+			_actor_commands.append(entry)
+			continue
 		if actor["shadow_material"] == null:
 			var shadow_material := ShaderMaterial.new()
 			shadow_material.shader = ACTOR_SHADOW_SHADER
 			actor["shadow_material"] = shadow_material
-		var key := _pack_order(entry["order"])
-		spread = spread + 1 if key == last_key else 0
-		last_key = key
-		# The gap between the static item this actor belongs behind and the
-		# next one. Same-key actors keep native chain order: placement
-		# prepends, so the newest draws first (lowest index).
-		var base := _actor_draw_index(key, pre_object_items) + spread * 2
-		var shadow_item := _new_item(actor["shadow_material"], base - 1)
-		var item := _new_item(actor["material"], base)
+		var shadow_item := _new_item(actor["shadow_material"], child_index, group)
+		var item := _new_item(actor["material"], child_index + 1, group)
+		child_index += 2
 		entry["shadow_item"] = shadow_item
 		entry["item"] = item
 		_actor_items[shadow_item] = entry
@@ -787,6 +1314,9 @@ static func _pack_order(order: Vector3i) -> int:
 ## pre_object_items would otherwise advance the cursor past object item 0 and
 ## draw the actor over statics it belongs behind.
 func _actor_draw_index(key: int, pre_object_items: int) -> int:
+	# Static chains precede dynamic phases at the same visited cell. The
+	# actor's negative placement serial orders actors, not static membership.
+	key |= (1 << 14) - 1
 	var lo := pre_object_items
 	var hi := _static_order_max.size()
 	while lo < hi:
@@ -821,6 +1351,17 @@ func _refresh_actor_commands(rect: Rect2) -> bool:
 	for entry: Dictionary in _actor_commands:
 		var actor: Dictionary = entry["actor"]
 		var item: RID = entry["item"]
+		if entry.get("kind", "") == "native_corpse_fx":
+			# Frozen displayed generation projection PLUS that generation's
+			# ordinary root pan. Unlike actor crops, do not cancel the pan.
+			RenderingServer.canvas_item_set_transform(item, Transform2D.IDENTITY)
+			var result: Dictionary = actor["draw"].call(item, actor["effect"],
+				Callable(self, "_project_native_corpse_fx").bind(actor["to_port"]))
+			if result.get("ok") != true:
+				native_corpse_fx_error = str(result.get("error", "native corpse painter did not accept its actual slot"))
+			else:
+				active = true
+			continue
 		var shadow_item: RID = entry["shadow_item"]
 		# Actor crops/shadows are projected with the current camera, unlike
 		# static commands. Cancel the cached canvas's pan for these siblings.
@@ -870,6 +1411,72 @@ func _refresh_actor_commands(rect: Rect2) -> bool:
 
 
 
+## Geometry arrays and span ranges are immutable after set_objects; only raw
+## admission mutates. Keep exact extrema on that span across pan/admission
+## generations, not on a revision-specific sorted-order wrapper. Computing
+## bounds retains the same per-quad yield/cancellation granularity as drawing.
+func _index_object_span(g: Generation, span: Dictionary,
+		indices: PackedInt32Array, vertices: PackedVector3Array) -> bool:
+	if span.has("bounds_min"):
+		return true
+	var lo := vertices[indices[span["start"]]]
+	var hi := lo
+	for index in range(span["start"], span["end"], 6):
+		if not await _budget(g):
+			return false
+		var first := indices[index]
+		for corner in 4:
+			var point := vertices[first + corner]
+			lo = lo.min(point)
+			hi = hi.max(point)
+	# Store min/max directly: rebuilding max as AABB.position + size can round
+	# inward. No partial cache escapes an interrupted/cancelled index operation.
+	span["bounds_min"] = lo
+	span["bounds_max"] = hi
+	return true
+
+
+## This is a conservative SCREEN envelope, never a camera frustum/near/far
+## test: _project_quad intentionally projects geometry at any depth. Under
+## the supported projection, each screen axis is monotone in one camera-local
+## coordinate. Its two world-box support corners bound every span vertex,
+## using the identical g.project multiply/add/divide arithmetic (no composed
+## matrix, centre/half-extent approximation or fitted numerical padding).
+## Strict separation retains touching/degenerate/uncertain envelopes; every
+## surviving quad still goes through the unchanged exact 2D rejection.
+func _object_span_visible(g: Generation, span: Dictionary) -> bool:
+	if not g.object_bounds_supported:
+		return true
+	var lo: Vector3 = span["bounds_min"]
+	var hi: Vector3 = span["bounds_max"]
+	var b := g.inverse_camera.basis
+	var xlo := Vector3(lo.x if b.x.x >= 0.0 else hi.x,
+		lo.y if b.y.x >= 0.0 else hi.y, lo.z if b.z.x >= 0.0 else hi.z)
+	var xhi := Vector3(hi.x if b.x.x >= 0.0 else lo.x,
+		hi.y if b.y.x >= 0.0 else lo.y, hi.z if b.z.x >= 0.0 else lo.z)
+	var ylo := Vector3(lo.x if b.x.y >= 0.0 else hi.x,
+		lo.y if b.y.y >= 0.0 else hi.y, lo.z if b.z.y >= 0.0 else hi.z)
+	var yhi := Vector3(hi.x if b.x.y >= 0.0 else lo.x,
+		hi.y if b.y.y >= 0.0 else lo.y, hi.z if b.z.y >= 0.0 else lo.z)
+	var pxlo := g.project(xlo)
+	var pxhi := g.project(xhi)
+	# Axis-aligned camera support corners coincide: reuse their projections.
+	var pylo := pxlo.y
+	var pyhi := pxhi.y
+	if ylo != xlo:
+		pylo = pxhi.y if ylo == xhi else g.project(ylo).y
+	if yhi != xhi:
+		pyhi = pxlo.y if yhi == xlo else g.project(yhi).y
+	var a := Vector2(pxlo.x, pylo)
+	var z := Vector2(pxhi.x, pyhi)
+	if not a.is_finite() or not z.is_finite():
+		return true
+	return not (maxf(a.x, z.x) < -PAN_MARGIN \
+		or minf(a.x, z.x) > float(g.size.x) + PAN_MARGIN \
+		or maxf(a.y, z.y) < -PAN_MARGIN \
+		or minf(a.y, z.y) > float(g.size.y) + PAN_MARGIN)
+
+
 func _submit_shadow(g: Generation, shadow: Dictionary, order: int) -> void:
 	if g.shadow_material == null:
 		return
@@ -912,11 +1519,11 @@ func _command(g: Generation, material: ShaderMaterial) -> RID:
 	return g.items[-1]
 
 
-## A standalone canvas item at an explicit draw index -- the actor path, whose
-## items outlive static rebuilds and are freed individually.
-func _new_item(material: ShaderMaterial, draw_index: int) -> RID:
+## Actor children stay in their static insertion subtree and are freed
+## individually before its group RID.
+func _new_item(material: ShaderMaterial, draw_index: int, parent: RID) -> RID:
 	var item := RenderingServer.canvas_item_create()
-	RenderingServer.canvas_item_set_parent(item, _displayed.root)
+	RenderingServer.canvas_item_set_parent(item, parent)
 	RenderingServer.canvas_item_set_draw_index(item, draw_index)
 	RenderingServer.canvas_item_set_material(item, material.get_rid())
 	return item
@@ -972,10 +1579,16 @@ func _free_commands() -> void:
 	_cancel_build()
 	for rid: RID in _actor_items:
 		RenderingServer.free_rid(rid)
+	for rid: RID in _actor_groups:
+		RenderingServer.free_rid(rid)
+	_actor_groups.clear()
 	_actor_items.clear()
 	_actor_commands.clear()
 	_actor_order.clear()
 	_actor_order_dirty = true
+	_object_order = []
+	_object_order_revision = -1
+	_motion_anchor = Vector2(NAN, NAN)
 	if _displayed != null:
 		_retired.append(_displayed)
 	_displayed = null
@@ -993,6 +1606,8 @@ func _free_commands() -> void:
 
 
 func _release_output() -> void:
+	if _target != null:
+		_bind_actor_render_parents(RID())
 	_free_commands()
 	if is_instance_valid(_plane):
 		_plane.free()
@@ -1006,6 +1621,10 @@ func _release_output() -> void:
 
 
 func _enter_tree() -> void:
+	# Tree exit retains our child target. Its reactivation dirties sorting just
+	# as creation does, so restore this dependency before the next actual draw.
+	if _target != null:
+		_bind_actor_render_parents(_target.get_viewport_rid())
 	if not RenderingServer.frame_pre_draw.is_connected(sync):
 		RenderingServer.frame_pre_draw.connect(sync)
 	if not RenderingServer.frame_post_draw.is_connected(_on_frame_post_draw):
@@ -1015,6 +1634,7 @@ func _enter_tree() -> void:
 
 
 func _exit_tree() -> void:
+	_bind_actor_render_parents(RID())
 	if RenderingServer.frame_pre_draw.is_connected(sync):
 		RenderingServer.frame_pre_draw.disconnect(sync)
 	if RenderingServer.frame_post_draw.is_connected(_on_frame_post_draw):

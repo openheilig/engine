@@ -201,6 +201,9 @@ static func run(host: Node, argv: Array, before_capture: Callable = Callable()) 
 	var frame_clock := "--drive-clock=frames" in argv
 	const FRAME_MS := 1000.0 / 60.0
 	var t0 := Time.get_ticks_msec()
+	# Timeline times are relative to t0; printing it lets a frame sampler's
+	# engine-relative tick be mapped onto the timeline.
+	print("drive-start-ms=%d" % t0)
 	var frames := 0
 	var last_ms := 0
 	for step: Dictionary in steps:

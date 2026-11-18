@@ -1,16 +1,13 @@
 extends "res://checks/check.gd"
-## item_state_check.gd -- C2 foundation: definition vs instance separation.
-## The container must give every spawned item a unique, never-reused
-## instance id, keep two instances of ONE definition distinct, track
-## ownership/location transitions transactionally (an invalid transfer
-## changes nothing), and roundtrip through the save snapshot (schema v2).
-## Roll/pool semantics are the ITEM gate's -- deliberately absent here.
+## Instance identity, transactional ownership and lossless native payload saves.
 
 func _init() -> void:
 	super()
 	var fails := 0
 
 	var items := ItemInstances.new()
+	_check_native_payloads()
+	_check_native_statistics_revision()
 
 	# --- unique ids; two instances of ONE definition stay distinct ---
 	var a := items.spawn(4748, Vector2i(3232, 2512))
@@ -69,3 +66,148 @@ func _init() -> void:
 
 	print("item_state_check\tOK\tinstances=%d" % items.count())
 	finish(1 if fails > 0 else 0)
+
+func _check_native_payloads() -> void:
+	var inline := PackedByteArray()
+	inline.resize(130)
+	inline.encode_u32(74, 812 | (3 << 16))
+	inline.encode_s16(106, -23)
+	var modifier := inline.duplicate()
+	modifier.encode_s16(106, 41)
+	var records: Array[Dictionary] = []
+	for ref in [51, 52]:
+		records.append({"definition_id": 75, "source_ref": ref,
+			"source_type": 75, "source_flags": 0x400, "source_relation": 7,
+			"native_inline": inline.duplicate(), "native_modifiers": [modifier.duplicate()]})
+	var second_inline := inline.duplicate()
+	second_inline.encode_s16(106, 19)
+	records[1]["native_inline"] = second_inline
+	var items := ItemInstances.new()
+	var a := items.import_record(records[0], ItemInstances.Location.INVENTORY, 7)
+	var b := items.import_record(records[1], ItemInstances.Location.INVENTORY, 7)
+	expect(a > 0 and b > a, "import must allocate distinct monotonic identities")
+	if a <= 0 or b <= 0:
+		return
+	expect(items.transfer(a, ItemInstances.Location.EQUIPPED, 7, 13) == "",
+		"an imported item must equip ordinarily")
+	expect(items.transfer(b, ItemInstances.Location.GROUND, 0, -1, Vector2i(11, 12)) == "",
+		"an imported item must drop ordinarily")
+	var saved: Array = JSON.parse_string(JSON.stringify(items.snapshot()))
+	expect(ItemInstances.validate_snapshot(saved) == "", "JSON payload snapshot must validate")
+	var restored := ItemInstances.from_snapshot(saved)
+	expect(restored != null, "JSON payload snapshot must restore")
+	if restored == null:
+		return
+	expect(restored.instance(a).native_inline.decode_s16(106) == -23
+		and restored.instance(a).native_inline[76] == 3,
+		"negative attribute-selected inline slot must survive equip/save/restart")
+	expect(restored.instance(a).native_modifiers[0].decode_s16(106) == 41,
+		"vector modifier must survive equip/save/restart")
+	expect(restored.instance(b).native_inline.decode_s16(106) == 19
+		and restored.instance(b).cell == Vector2i(11, 12)
+		and restored.instance(a).source_ref != restored.instance(b).source_ref,
+		"same-definition instances must retain independent payload and dropped state")
+	var before := items.snapshot()
+	var watermark := items.next_id()
+	expect(items.import_record(records[0], ItemInstances.Location.INVENTORY, 7) == 0,
+		"duplicate native references must be refused")
+	var malformed := records[1].duplicate(true)
+	malformed["source_ref"] = 53
+	malformed["native_inline"] = inline.slice(0, 129)
+	expect(items.import_record(malformed, ItemInstances.Location.INVENTORY, 7) == 0,
+		"truncated inline payload must be refused")
+	malformed = records[1].duplicate(true)
+	malformed["source_ref"] = 53
+	malformed["native_modifiers"] = [PackedByteArray([1])]
+	expect(items.import_record(malformed, ItemInstances.Location.INVENTORY, 7) == 0,
+		"truncated vector payload must be refused")
+	expect(items.import_record(records[1], ItemInstances.Location.GROUND, 7) == 0,
+		"ground import cannot retain an actor owner")
+	expect(items.transfer(a, ItemInstances.Location.GROUND, 7) != "",
+		"ground transfer cannot retain an actor owner")
+	expect(items.snapshot() == before and items.next_id() == watermark,
+		"refused imports/transfers must preserve items and identity watermark")
+	var invalid := saved.duplicate(true)
+	invalid[1]["source_ref"] = invalid[0]["source_ref"]
+	expect(ItemInstances.validate_snapshot(invalid) != ""
+		and ItemInstances.from_snapshot(invalid) == null,
+		"duplicate snapshot references must reject the entire restore")
+	invalid = saved.duplicate(true)
+	invalid[0]["native_inline"] = "zz"
+	expect(ItemInstances.validate_snapshot(invalid) != "",
+		"malformed payload hex must not decode as absent or zero bonuses")
+	for bad in [
+			{"location": 99}, {"location": ItemInstances.Location.GROUND, "owner_id": 7},
+			{"location": ItemInstances.Location.EQUIPPED, "owner_id": 0},
+			{"slot": -1}, {"native_inline": ""},
+			{"native_modifiers": ["00"]}, {"source_ref": 51.5}]:
+		invalid = saved.duplicate(true)
+		invalid[0].merge(bad, true)
+		expect(ItemInstances.validate_snapshot(invalid) != ""
+			and ItemInstances.from_snapshot(invalid) == null,
+			"malformed snapshot must be refused before constructing any items: %s" % str(bad))
+	invalid = saved.duplicate(true)
+	invalid[1]["instance_id"] = invalid[0]["instance_id"]
+	expect(ItemInstances.validate_snapshot(invalid) != ""
+		and ItemInstances.from_snapshot(invalid) == null,
+		"duplicate instance identities must not overwrite a restored item")
+	expect(items.snapshot() == before, "snapshot refusals must not alter the live registry")
+	var unknown := items.spawn(75, Vector2i.ZERO)
+	expect(items.instance(unknown).native_inline.is_empty()
+		and items.instance(unknown).native_modifiers.is_empty(),
+		"an ungenerated spawn's payload must remain unknown")
+
+func _check_native_statistics_revision() -> void:
+	var items := ItemInstances.new()
+	var revision := items.revision
+	var id := items.spawn(75, Vector2i.ZERO)
+	expect(items.revision > revision, "successful spawn must invalidate item consumers")
+	revision = items.revision
+	expect(items.transfer(id, ItemInstances.Location.EQUIPPED, 7, 13) == ""
+		and items.revision > revision, "successful equip must invalidate item consumers")
+	revision = items.revision
+	var before := items.snapshot()
+	var modifiers: Array[PackedByteArray] = []
+	var inline := PackedByteArray()
+	inline.resize(130)
+	inline.encode_s16(106, -17)
+	expect(items.set_native_statistics(id, PackedByteArray(), modifiers) != "",
+		"unknown statistics must not be accepted as zero bonuses")
+	expect(items.set_native_statistics(id, inline.slice(0, 129), modifiers) != "",
+		"partial inline statistics must be refused")
+	modifiers.append(PackedByteArray([1]))
+	expect(items.set_native_statistics(id, inline, modifiers) != "",
+		"partial vector statistics must be refused")
+	modifiers.clear()
+	expect(items.set_native_statistics(id + 1, inline, modifiers) != "",
+		"statistics of an unknown instance must be refused")
+	expect(items.transfer(id, ItemInstances.Location.EQUIPPED, 0, 13) != "",
+		"failed equip must not invalidate consumers")
+	items.despawn(id + 1)
+	expect(items.revision == revision and items.snapshot() == before,
+		"refused mutations must retain statistics, ownership and revision")
+	var vector := inline.duplicate()
+	vector.encode_s16(106, 33)
+	modifiers.append(vector)
+	expect(items.set_native_statistics(id, inline, modifiers) == ""
+		and items.revision > revision, "actual statistics replacement must invalidate consumers")
+	inline.encode_s16(106, 71)
+	vector.encode_s16(106, 72)
+	expect(items.instance(id).native_inline.decode_s16(106) == -17
+		and items.instance(id).native_modifiers[0].decode_s16(106) == 33,
+		"caller payload edits must not silently mutate installed statistics")
+	var restored := ItemInstances.from_snapshot(JSON.parse_string(JSON.stringify(items.snapshot())))
+	expect(restored != null and restored.instance(id).native_inline.decode_s16(106) == -17
+		and restored.instance(id).slot == 13,
+		"ordinary save/restart must retain changed equipped native statistics")
+	revision = items.revision
+	items.despawn(id)
+	expect(items.revision > revision and items.instance(id) == null,
+		"successful despawn must invalidate item consumers")
+	revision = items.revision
+	var imported := items.import_record({"definition_id": 75, "source_ref": 91,
+		"source_type": 75, "source_flags": 0, "source_relation": 7,
+		"native_inline": inline, "native_modifiers": modifiers},
+		ItemInstances.Location.INVENTORY, 7)
+	expect(imported > id and items.revision > revision,
+		"successful native import must invalidate consumers and retain monotonic identity")

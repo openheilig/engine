@@ -34,15 +34,12 @@ func _init() -> void:
 	var state1: int = s.sim.interior.triggers.state(t1)
 
 	# Roundtrip.
-	var snap := s.snapshot()
-	expect(snap.get("trigger_states") is PackedInt32Array,
-		"snapshot must carry trigger_states")
+	var snap: Dictionary = JSON.parse_string(JSON.stringify(s.snapshot()))
 	var s2 := GameSession.new_game(install, Vector2(3236.5, 2511.5))
 	s2.sim.interior = Interior.new(world, statics,
 		preload("res://formats/triggers.gd").new(install.path_join("world/triggers.pak")))
-	if s2.restore(snap) != "":
-		fails += 1
-		printerr("restore failed")
+	var reason := s2.restore(snap)
+	expect(reason == "", "raw trigger session must restore: %s" % reason)
 	expect(s2.sim.interior.triggers.state(t1) == state1,
 		"chapel trigger state %d did not survive (got %d)"
 			% [state1, s2.sim.interior.triggers.state(t1)])
@@ -52,6 +49,20 @@ func _init() -> void:
 	# And an untouched trigger stays at its authored value in both.
 	expect(s2.sim.interior.triggers.state(5) == s.sim.interior.triggers.state(5),
 		"untouched trigger drifted")
+
+	var before := s2.snapshot()
+	var retained_actor := s2.registry.get_actor(s2.player_id)
+	var retained_items := s2.items
+	for invalid: Variant in [null, [], [0.5]]:
+		var malformed := snap.duplicate(true)
+		malformed["trigger_states"] = invalid
+		expect(s2.restore(malformed) != "" and s2.snapshot() == before
+			and s2.registry.get_actor(s2.player_id) == retained_actor and s2.items == retained_items,
+			"invalid trigger payload refuses without replacing any live owner")
+	var absent := snap.duplicate(true)
+	absent.erase("trigger_states")
+	expect(s2.restore(absent) != "" and s2.snapshot() == before,
+		"missing raw trigger payload cannot silently retain unrelated live state")
 
 	print("trigger_state_check\tOK\tt1=%d" % state1)
 	finish(1 if fails > 0 else 0)

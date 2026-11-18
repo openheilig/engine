@@ -183,19 +183,20 @@ func _init() -> void:
 	expect(Hud.CONSOLE_LEFT == (console["at"] as Vector2i).x
 		and Hud.CONSOLE_RIGHT == (console["at"] as Vector2i).x + cw,
 		"the rail anchors have drifted off the console's %d-wide rect" % cw)
-	# THE DIAL IS 56 WIDE ON SCREEN, not the 128 of its own texture. Setting
-	# size before add_child let the layout snap it back and painted a 128px
-	# night-sky annulus across the console; this reads the live node.
-	var dial: TextureRect = null
-	for c in hud.get_node("Taskbar").get_children():
-		var t := c as TextureRect
-		if t != null and t.texture is ImageTexture:
-			dial = t
-	expect(dial != null, "the day/night dial was not placed")
+	# THE SUNDIAL IS RETAIL'S 112x56 ELLIPSE (sub_85E7392: +-28 quad, x doubled,
+	# centred on 513,710.5), drawn before the console so its window frames it.
+	var taskbar := hud.get_node("Taskbar")
+	var dial: Hud.DayNightDial = taskbar.get_child(0) as Hud.DayNightDial
+	expect(dial != null, "the day/night dial is not the first (lowest) taskbar layer")
 	if dial != null:
-		expect(dial.size == Vector2(Hud.DISC_SIZE, Hud.DISC_SIZE),
-			"the dial renders %s, expected %dx%d" % [
-				dial.size, Hud.DISC_SIZE, Hud.DISC_SIZE])
+		var quad := dial._quad(0.0)
+		var box := Rect2(quad[0], Vector2.ZERO)
+		for p in quad:
+			box = box.expand(p)
+		expect(box.is_equal_approx(Rect2(457.0, 682.5, 112.0, 56.0)),
+			"the dial quad spans %s, expected retail's 112x56 at (457,682.5)" % box)
+		var noon := dial._quad(720 * Hud.DayNightDial.RADIANS_PER_MINUTE)
+		expect(noon[0].is_equal_approx(quad[3]), "half a day must turn the disc by 180 degrees")
 
 	# The console shows text, and retail's own break marker becomes a newline.
 	hud.show_line("Kill the demon,<n>after Shareefa has summoned it.")

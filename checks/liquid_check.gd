@@ -14,17 +14,14 @@ extends "res://checks/check.gd"
 ## So the assertions are about the properties that make the pass sound:
 ##
 ##   1. EVERY name in the table resolves to real frames in texture.pak. A
-##      mistyped stem or a slot that drifted off the end is caught here and
-##      nowhere else, because material_id currently only ever returns 0.
+##      mistyped stem or a slot that drifted off the end is caught here.
 ##   2. The sets are ANIMATIONS, not stills -- more than one frame each.
-##   3. A known all-liquid sea sector still reads as liquid, so the marker this
-##      hangs off (WldxEntry +0x1f high nibble 9/10) has not moved, and it
-##      agrees cell for cell with what Walkable blocks movement on.
-##   4. Building that sector emits one liquid quad per liquid cell.
-##   5. The liquid quad sits ABOVE its own cell's ground and BELOW the next
-##      cell's ground. That ordering is the whole reason the water covers its
-##      bed without punching through the neighbour, and it is a property of two
-##      constants that are edited independently.
+##   3. The high nibble9/10 remains a rendering selector, independent of the
+##      low-class movement predicate (bridge_check covers actual traversal).
+##   4. Building a sector retains one water quad per selected cell, reflection
+##      first, in the shared canvas payload and never a spatial mesh surface.
+##   5. Actual corner geometry, UVs, light and depth alpha reach that payload
+##      unchanged. Global terrain/water/sprite FIFO is a rendered-consumer gate.
 const LiquidScript := preload("res://view/liquid.gd")
 
 ## A sector measured to be 4096/4096 liquid. If the marker ever changes meaning
@@ -125,6 +122,17 @@ func _run() -> void:
 	var got: int = mi.get_meta("liquid_quads", 0)
 	expect(got == want, "sector %s has %d liquid cells but emitted %d liquid quad(s)"
 		% [SEA, want, got])
+	_check_payload(view, SEA, cells, liquid, want)
+	# The actual opening bridge includes liquid-marked deck beneath static art.
+	# Verify that the normal streamed producer uses the same canvas contract.
+	var bridge_sector := Vector2i(50, 39)
+	var bridge_cells := world.entries(bridge_sector.x, bridge_sector.y)
+	var bridge_water := 0
+	for i in Sacred.SECT * Sacred.SECT:
+		if (bridge_cells[i * Sacred.CELL + 31] >> 4) in [9, 10]:
+			bridge_water += 1
+	await view.load_region(bridge_sector.x, bridge_sector.y, 0)
+	_check_payload(view, bridge_sector, bridge_cells, liquid, bridge_water)
 
 	# (4c) THE PER-SECTOR MATERIAL ID (row 1010): keyx record bytes 736/737,
 	# the embedded environment block's +0xF7/+0xF8. Every record must index
@@ -156,3 +164,72 @@ func _run() -> void:
 	print("liquid_check\tframes\t%s" % " ".join(frames))
 	view.free()
 	finish(0)
+
+func _check_payload(view: SectorView, sector: Vector2i, cells: PackedByteArray,
+		liquid: RefCounted, want: int) -> void:
+	var key := sector.y * 100 + sector.x
+	var mi: MeshInstance3D = view._loaded.get(key)
+	if not expect(mi != null, "actual liquid sector must be retained: %s" % sector):
+		return
+	var payloads: Array[Dictionary] = view._floor_view._sectors[key].liquids
+	var water_quads := 0
+	var reflection_quads := 0
+	var seen_water := false
+	for payload: Dictionary in payloads:
+		var reflection: bool = payload["reflection"]
+		expect(not reflection or not seen_water, "reflection payloads must precede water payloads")
+		seen_water = seen_water or not reflection
+		var arrays: Array = payload["arrays"]
+		var metadata: PackedInt32Array = payload["metadata"]
+		var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+		var colors: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
+		var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+		var count := indices.size() / 6
+		expect(metadata.size() == count * 3 and vertices.size() == count * 4
+			and uvs.size() == vertices.size() and colors.size() == vertices.size(),
+			"liquid arrays and absolute cell metadata must have matching quad cardinality")
+		var material: ShaderMaterial = payload["material"]
+		expect(material.get_shader_parameter(&"cycle_ms") == LiquidScript.CYCLE_MS,
+			"whole frame set retains its native 2048ms animation period")
+		for quad in count:
+			var x := metadata[quad * 3]
+			var y := metadata[quad * 3 + 1]
+			var offset := ((y - sector.y * Sacred.SECT) * Sacred.SECT + x - sector.x * Sacred.SECT) * Sacred.CELL
+			var nib := cells[offset + 31] >> 4
+			expect(nib in [9, 10] and metadata[quad * 3 + 2] == 0,
+				"only actual liquid cells contribute one unstacked quad")
+			var id: int = liquid.material_id(view._world, sector.x, sector.y, nib)
+			expect(not reflection or LiquidScript.REFLECTIVE[id], "only reflective records emit reflection")
+			var px := float(x - y) * SectorView.HW
+			var py := -float(x + y + 1) * SectorView.HH
+			var z := float(x + y) * SectorView.DEPTH_STEP
+			var expected := PackedVector3Array([Vector3(px, py + SectorView.HH, z),
+				Vector3(px + SectorView.HW, py, z), Vector3(px, py - SectorView.HH, z),
+				Vector3(px - SectorView.HW, py, z)])
+			for corner in 4:
+				var index := quad * 4 + corner
+				var source_corner: int = [1, 2, 3, 0][corner]
+				var depth := cells.decode_s8(offset + 16 + source_corner)
+				var multiplier: int = -8 if reflection else LiquidScript.ALPHA_MULT[id]
+				var light := float(cells[offset + 20 + source_corner]) / 255.0
+				var alpha := float(clampi(multiplier * depth, 0, 255)) / 255.0
+				expect(vertices[index] == expected[corner], "liquid quad stays flat at the native water table")
+				expect(uvs[index] == Vector2(expected[corner].x, -expected[corner].y) / LiquidScript.TEX_PX,
+					"water/reflection retain seamless screen lattice UVs")
+				expect(colors[index].is_equal_approx(Color(light, light, light, alpha)),
+					"water/reflection retain native light and signed-depth alpha independently")
+		if reflection:
+			reflection_quads += count
+		else:
+			water_quads += count
+	expect(water_quads == want, "shared compositor payload must include every actual liquid cell")
+	var wanted_reflections := 0
+	for i in Sacred.SECT * Sacred.SECT:
+		var nib := cells[i * Sacred.CELL + 31] >> 4
+		if nib in [9, 10]:
+			var id: int = liquid.material_id(view._world, sector.x, sector.y, nib)
+			if LiquidScript.REFLECTIVE[id]:
+				wanted_reflections += 1
+	expect(reflection_quads == wanted_reflections,
+		"only and every actual reflective liquid cell must reach the consumer")

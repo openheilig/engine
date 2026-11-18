@@ -38,6 +38,11 @@ var shadow_ground_height := NAN
 var _shadow_world_origin := Vector3.ZERO
 const NativeActorShadow := preload("res://view/native_actor_shadow.gd")
 const NativeObjectShader: Shader = preload("res://shaders/native_object.gdshader")
+const NativeRecoveryGlowShader: Shader = preload("res://shaders/native_recovery_glow.gdshader")
+var _recovery_meshes: Array[MeshInstance3D] = []
+var _recovery_glow: ShaderMaterial
+var _recovery_glow_enabled := false
+var _recovery_phase := PackedFloat32Array([0.0])
 var actor_type := 0
 var shadow_branch := NativeActorShadow.Branch.UNKNOWN
 var _native_model_scale := Vector3(NAN, NAN, NAN)
@@ -75,8 +80,7 @@ var _placement: SkeletonModifier3D = null
 ## required so the parity dumps and grnwalk, which want geometry only, are
 ## unaffected.
 func _init(models: Sacred.Models, model_name: String = MODEL_NAME,
-		texture_pak: Sacred.Pak = null,
-		hide_materials: PackedStringArray = PackedStringArray(), item_texture: int = -1) -> void:
+		texture_pak: Sacred.Pak = null, item_texture: int = -1) -> void:
 	model_index = models.index_of(model_name)
 	if model_index < 0:
 		push_warning("PlayerView: %s not found in models.pak -- drawing nothing" % model_name)
@@ -85,11 +89,6 @@ func _init(models: Sacred.Models, model_name: String = MODEL_NAME,
 	var mv := ModelView.new()
 	mv.set_texture_pak(texture_pak)
 	mv.item_texture = item_texture
-	# Retail's garment-hiding rule (row 1125): base-body materials the start
-	# outfit covers are never emitted, so a worn boot does not draw over the
-	# body's own `shoes` material. Empty by default -- every caller that does
-	# not dress a set keeps the exact mesh it had.
-	mv.hide_materials = hide_materials
 	if not mv.setup(models, model_index, false):
 		push_warning("PlayerView: %s failed to build -- drawing nothing" % model_name)
 		mv.free()
@@ -150,6 +149,10 @@ func _init(models: Sacred.Models, model_name: String = MODEL_NAME,
 func _style(mesh: MeshInstance3D) -> void:
 	if mesh == null:
 		return
+	if not _recovery_meshes.has(mesh):
+		_recovery_meshes.append(mesh)
+		if _recovery_glow_enabled:
+			mesh.material_overlay = _recovery_glow
 	var native_normal := (NativeActorShadow.CAMERA * _native_projection.inverse()).inverse().transposed()
 	var light := (NativeActorShadow.CAMERA * -Vector3(1, -1, -3).normalized()).normalized()
 	for surface in mesh.get_surface_override_material_count():
@@ -177,6 +180,42 @@ func _style(mesh: MeshInstance3D) -> void:
 		material.set_shader_parameter(&"half_vector", (light + Vector3(0, 0, 1)).normalized())
 		# Source-defined initial white daylight, not a replacement solar clock.
 		material.set_shader_parameter(&"ambient_value", 0.3 if _material_category == 3 else 0.8)
+
+
+## Render-only8106E7A pass over the actual admitted body/worn/socket meshes.
+## material_overlay reuses their geometry, Skin and exact affine GPU palette;
+## no second skeleton, mesh copy, source event, clock advance or saved resource.
+func update_native_recovery_glow(action: int, remaining: float, clock_ms: int) -> bool:
+	var enabled := action == 4 or action == 5 and (int(remaining * 5.0) & 1) != 0
+	if enabled and _recovery_glow == null:
+		var model := node as ModelView
+		if model == null or model._texture_pak == null or not model._texture_pak.is_open():
+			return false
+		var tid := Sacred.TextureFormat.find_model_texture(model._texture_pak, "FX_MULTITEXGLOW01.TGA")
+		if tid < 0:
+			return false
+		var image := Sacred.TextureFormat.decode_texture(model._texture_pak, tid, false)
+		if image == null:
+			return false
+		_recovery_glow = ShaderMaterial.new()
+		_recovery_glow.shader = NativeRecoveryGlowShader
+		_recovery_glow.render_priority = 1
+		_recovery_glow.set_shader_parameter(&"glow_texture", ImageTexture.create_from_image(image))
+	if enabled:
+		# Native x87 multiplies the unsigned millisecond sample by this stored
+		# float constant, then stores the texture translation as float32.
+		_recovery_phase[0] = 0.00005
+		_recovery_phase[0] = float(clock_ms & 0xffffffff) * float(_recovery_phase[0])
+		_recovery_glow.set_shader_parameter(&"uv_scroll", float(_recovery_phase[0]))
+	if enabled != _recovery_glow_enabled:
+		_recovery_glow_enabled = enabled
+		for index in range(_recovery_meshes.size() - 1, -1, -1):
+			var mesh := _recovery_meshes[index]
+			if not is_instance_valid(mesh):
+				_recovery_meshes.remove_at(index)
+				continue
+			mesh.material_overlay = _recovery_glow if enabled else null
+	return true
 
 
 ## Every MeshInstance3D under `n`, styled. A worn piece is a whole ModelView
@@ -261,6 +300,7 @@ func _place_native_transform(cell: Vector2, actor_basis: Basis, height: float) -
 		_placement.rig_scale = 1.0
 		_placement.local_offset = Vector3.ZERO
 		_placement.yaw = 0.0
+		(node as ModelView).bind_native_actor_pose(_placement, actor_basis)
 
 
 ## The caller has selected retail's SHADOWDOT branch and resolved its native
@@ -334,6 +374,12 @@ func update_native_actor(cell: Vector2, heading: Vector2, ground_height: float,
 			push_warning("PlayerView: native blob configuration failed for actor type %d" % actor_type)
 	else:
 		update_blob_shadow_transform(basis, ground_height)
+	if node != null:
+		if selected == NativeActorShadow.Branch.PROJECTED:
+			(node as ModelView).update_projected_shadow(_shadow_world_origin, _native_projection,
+				NativeActorShadow.retail_to_port(), ground_height)
+		else:
+			(node as ModelView).disable_projected_shadow()
 	shadow_branch = selected
 
 ## Hangs an equipped mesh on one of the rig's two hand sockets. `slot` is
@@ -365,22 +411,15 @@ func equip(models: Sacred.Models, mesh_name: String, slot: int,
 	return true
 
 
-## Puts a skinned garment on the rig -- the ARMOUR path, distinct from equip()
-## above because armour shares the wearer's skeleton and a weapon does not.
-## See ModelView.attach_skinned for the measurement that licenses binding by
-## bone name.
-##
-## Returns true if the garment bound. False is the ordinary answer for a piece
-## that is a rigid prop, whose vertex weights do not decode, or that is
-## weighted to a bone this body lacks -- and the caller draws the character
-## without it rather than binding it wrongly.
-func wear(models: Sacred.Models, mesh_name: String, texture: int = -1) -> bool:
-	if node == null or _skeleton == null:
+## The worn-item seam carries the actual definition, realized native payload
+## and wearer definition all the way to ModelView. Names/textures are resolved
+## only after native eligibility and the exact-record armour switch.
+func wear(models: Sacred.Models, items: Sacred.Items, armour: Sacred.Armour,
+		definition: int, native_inline: PackedByteArray, wearer_definition: int) -> bool:
+	if node == null:
 		return false
-	var e := models.index_of(mesh_name)
-	if e < 0:
-		return false
-	var worn_mesh := (node as ModelView).attach_skinned(models, e, texture)
+	var worn_mesh := (node as ModelView).attach_skinned(
+		models, items, armour, definition, native_inline, wearer_definition)
 	if worn_mesh == null:
 		return false
 	_style(worn_mesh)
@@ -400,12 +439,6 @@ func worn_refused() -> int:
 ## How many equipped pieces docked, and how many were refused because this body
 ## names no socket for that hand. A refusal is the honest outcome, not a
 ## failure: see ModelView.SOCKET_HAND for why the hand bone is not a substitute.
-## Dynamic garment-hiding (row 1125, slot-driven): hide the base-body
-## surfaces the tokens name after a garment successfully binds. No-op when
-## the body was not skinned (no Skeleton/Mesh).
-func hide_base_surfaces(tokens: PackedStringArray) -> void:
-	if node is ModelView:
-		(node as ModelView).set_materials_hidden_by_token(tokens, true)
 
 
 func equipped() -> int:
@@ -432,98 +465,19 @@ func set_shown(shown: bool) -> void:
 		node.visible = shown
 
 
-## THE HERO ANIMATES. Binds the clip Sacred.Rigs picks for this body and starts
-## it looping; returns false when the body has no clip, or the clip refuses to
-## bind, and leaves the rig in its rest pose rather than in a broken one.
-##
-## Why this is a call and not something the constructor does: the clip-to-rig
-## binding is measured, not certain (research row 609 -- some clips splay the
-## skeleton they bind to), so a caller must be able to build the hero and NOT
-## animate it. main.gd's `--noanim` is exactly that, and it makes a capture
-## pair differ in one variable, the same shape as `--creatures-noanim`.
-##
-## rig_placement.gd already exists to survive this: it re-applies the placement
-## pose AFTER the AnimationMixer writes, so animating does not undo update().
-func animate(models: Sacred.Models, rigs) -> bool:
-	var mv := node as ModelView
-	if mv == null or rigs == null:
-		return false
-	# THE RESTING CLIP, not the best-scoring one. Sacred.Rigs picks a mesh's
-	# clip by bone geometry, which answers "whose skeleton is this" and says
-	# nothing about what the clip DOES -- and for several bodies the highest
-	# scorer is an attack, so a hero standing in a meadow swung a sword on a
-	# loop. rest_clip() prefers IDLE, then its fidget variant, then WALK, and
-	# falls back to the overall best so a mesh with no resting clip still
-	# animates rather than freezing.
-	var ci: int = rigs.rest_clip(model_index)
-	if ci < 0:
-		return false
-	if not mv.play_clip(models, ci):
-		return false
-	# Seed play_action's state, so the first switch away from rest is a real
-	# switch and a switch back to it is correctly a no-op.
-	_action_clip = ci
-	action = Sacred.Rigs.action_of(models.entry_name(ci))
-	return true
-
-
-## THE CLIP THIS BODY IS PLAYING RIGHT NOW, as an ACTION name ("WALK",
-## "IDLE", ...) or "" before animate() has run. Read-only by convention --
-## play_action() owns it.
+## Render the simulation-owned native controls. Selection/elapsed time belong
+## to ActorMotion; no geometric bank match, displacement test or fitted phase.
+## Explicit diagnostic play_clip/freeze lives on ModelView.
 var action := ""
-## The clip entry `action` resolved to, so a repeat call is a no-op rather
-## than a rebuild. -1 when nothing is playing.
-var _action_clip := -1
 
-
-## Switches this body to its clip for `action` and returns whether it is now
-## playing one. THE MECHANISM ONLY: which action a character should be in is a
-## simulation question and this class never asks it -- the caller passes a
-## name, exactly as it passes a cell to update() and an angle to face().
-##
-## REFUSES RATHER THAN APPROXIMATES, the same contract animate() has. A mesh
-## with no clip for `action` keeps playing whatever it was playing and this
-## returns false, because the alternative -- falling back to some other
-## action -- would make a body that cannot walk silently attack instead.
-##
-## "IDLE" IS THE ONE NAME THAT LADDERS, via rest_clip's IDLE -> FIDLE -> WALK.
-## It reads like the same shortcut would suit every member of REST_ACTIONS and
-## it must not: WALK is in that list because rest_clip may FALL BACK to a walk
-## for a body with no idle, and routing a WALK request through rest_clip made
-## play_action("WALK") return the IDLE clip and answer true. The Seraphim --
-## who resolves no WALK at all -- reported herself as walking on the spot.
-##
-## A repeat call for the action already playing is free: the clip index is
-## compared, not the name, so REST_ACTIONS collapsing onto the same clip
-## costs nothing either.
-##
-## ponytail: a switch rebuilds the Animation from the .GRN every time, because
-## ModelView.play_clip decodes on each call. Walk <-> idle transitions are
-## rare enough (a few per second at worst) that this has not been measured to
-## hitch; if it does, cache the built Animation in the AnimationPlayer's
-## library by clip name instead of removing and re-adding it.
-func play_action(models: Sacred.Models, rigs, action_name: String) -> bool:
+func apply_native_motion(models: Sacred.Models, control: ActorMotion) -> bool:
 	var mv := node as ModelView
-	if mv == null or rigs == null:
+	if mv == null or control == null or control.model_entry != model_index:
 		return false
-	var ci: int = rigs.rest_clip(model_index) if action_name == "IDLE" \
-		else rigs.clip_for_action(model_index, action_name)
-	if ci < 0:
+	if not mv.apply_native_motion(models, control):
 		return false
-	if ci == _action_clip:
-		action = action_name
-		return true
-	if not mv.play_clip(models, ci):
-		return false
-	_action_clip = ci
-	action = action_name
+	action = control.action_name()
 	return true
-
-
-## The clip index Sacred.Rigs picked for this body, and how well it scored.
-## Reported rather than trusted -- see Rigs.score_for.
-func clip_score(rigs) -> float:
-	return rigs.score_for(model_index) if rigs != null else 0.0
 
 
 ## --- Facing ----------------------------------------------------------------

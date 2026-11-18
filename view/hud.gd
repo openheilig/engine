@@ -42,6 +42,15 @@ extends CanvasLayer
 ##
 ## Nothing here reads a simulation type (R10.2): the caller pushes values in.
 
+signal action_requested(action: String)
+signal potion_requested(index: int)
+signal art_requested
+var _potion_rects: Array[TextureRect] = []
+var _potion_buttons: Array[Button] = []
+var _action_buttons: Array[Button] = []
+var _cast_button: Button
+var _hero_button: Button
+
 ## The virtual canvas the whole interface is authored against.
 const UiElements := preload("res://formats/ui_elements.gd")
 
@@ -95,11 +104,9 @@ const PIECES := [
 ## two "orb-looking" elements of that sheet -- it was right about the size and
 ## wrong about the window.
 ##
-## THE INTERIOR IS TRANSPARENT AND STAYS THAT WAY. Retail renders the hero's
-## bust live inside the ring; the port has no render-to-texture for it yet, so
-## the frame is drawn and the middle shows the world through. That is the
-## honest partial: the frame is transcribed, the portrait is missing, and
-## nothing here invents a face.
+## The ring interior is transparent. The hero portrait comes from the original
+## type-to-catalog selector814F74E and the64x74 sprite path858C520 below; this
+## HUD path does not render a live3D bust.
 const PORTRAIT := [
 	{"sheet": "GUI_MAIN_02", "rect": Rect2i(0, 0, 95, 107), "at": Vector2i(932, 15)},
 ]
@@ -139,6 +146,31 @@ const RING_EMPTY := Rect2i(96, 0, 95, 107)
 ## waterline runs between these rows and nowhere near the block's own 0..107.
 const RING_TOP := 10
 const RING_BOTTOM := 102
+
+## THE EXPERIENCE BAR -- the green ten-bead gauge under the portrait ring
+## (rows 1038/1040/1171). Catalog element 67 is the muted empty track, 68 the
+## vivid fill; both live on GUI_MAIN_02 and retail draws them at (942,124),
+## ten beads on a 7px pitch filling left to right. The fraction is the hero's
+## progress through the current level (Progression.xp_threshold), pushed in by
+## the caller like health. The fill is sliced to the lit bead count.
+const XP_TRACK := Rect2i(74, 123, 72, 9)
+const XP_FILL := Rect2i(0, 119, 73, 6)
+const XP_AT := Vector2i(10, 109)     ## relative to the portrait ring anchor
+const XP_BEADS := 10
+const XP_PITCH := 7
+
+## THE HORSE GAUGES -- catalog elements 76..81 (UI_HORSE_VHP/HHP/SHOE). Retail
+## shows the mount's life/stamina gauges and the shoe icon in the portrait
+## column while mounted; on foot the shoe is the mount affordance.
+## ponytail: the exact slot-local offsets are not transcribed (the MERC builder
+## places them through unresolved native globals); these sit aligned under the
+## XP bar in the same column. Upgrade when the MERC slot layout is recovered.
+const HORSE_SHOE_FULL := Rect2i(76, 161, 13, 12)
+const HORSE_SHOE_EMPTY := Rect2i(76, 146, 13, 12)
+const HORSE_VHP_FULL := Rect2i(148, 108, 15, 71)
+const HORSE_HHP_FULL := Rect2i(75, 160, 71, 14)
+const HORSE_HHP_EMPTY := Rect2i(75, 145, 71, 14)
+const HORSE_AT := Vector2i(10, 125)   ## relative to the portrait ring anchor
 
 ## The five potion slots, ids 177..181. They form a shallow arc dipping UP at
 ## the centre, and the centre one sits at x 497 + 15 = 512, which is exactly
@@ -193,10 +225,18 @@ const WING_SHEET := "GUI_MAIN_03"
 const CONSOLE_LEFT := 397         ## the console's left edge -- left rail butts here
 const CONSOLE_RIGHT := 627        ## 397 + 230 -- right rail starts here
 
-## The skill and spell wings, 63x63 each, from gfx id 103 (empty).
+## The skill and spell slot frames, 63x63 each. Retail's spawn frame matches
+## UI_ACTION_BRIGHT (id 104) at both (328,691) and (640,691) -- error 9.8/6.9
+## against 34/32 for the plain UI_ACTION -- so a ready slot is the bright one;
+## an art still regenerating shows UI_ACTION_GRAYED (id 175). The frame is
+## drawn OVER the art icon: its orange rim overlaps the icon's edge in retail.
 ## `x = 394 + 66*(i - n)` and `x = 640 + 66*i` with n the visible slot count,
 ## both at window y 15 -> screen 691.
-const SLOT_EMPTY := {"id": 103, "sheet": "GUI_MAIN_01", "rect": Rect2i(19, 169, 63, 63)}
+const SLOT_READY := {"id": 104, "sheet": "GUI_MAIN_01", "rect": Rect2i(83, 169, 63, 63)}
+const SLOT_GRAYED := {"id": 175, "sheet": "GUI_MAIN_05", "rect": Rect2i(192, 192, 63, 63)}
+## UI_BUTT_MINI_GD (id 111) beside the ring, relative to the ring anchor:
+## retail's spawn frame matches it at (1000,34), mean error 0.86.
+const MINI_PLUS_AT := Vector2i(68, 19)
 
 ## HOW MANY SLOTS ARE DRAWN, and it is the ASSIGNED count rather than a fixed
 ## five. `x = 394 + 66*(i - n)` makes n readable straight off a frame: retail's
@@ -206,19 +246,43 @@ const SLOT_EMPTY := {"id": 103, "sheet": "GUI_MAIN_01", "rect": Rect2i(19, 169, 
 ## a side was eight sprites of 63x63 painted over open terrain, 4% of the whole
 ## screen (row 1015).
 ##
-## ponytail: a constant, not a query against the hero's art list, because
-## nothing in the port assigns arts yet. When it does, this reads from there.
+## ponytail: one selected quickslot per kind; other learned arts stay in the
+## selection panel. Expand the bank layout when multi-slot assignment is added.
 const SLOTS := 1
 const SLOT_Y := 691
 const SLOT_STEP := 66
 const SKILL_X0 := 394 - SLOT_STEP * SLOTS      ## i - n with n = SLOTS
 const SPELL_X0 := 640
 
-## The day/night disc, loaded by NAME in the taskbar's constructor rather than
-## through the gfx table, and drawn as a 56x56 quad.
+## The sundial's two textures, loaded by NAME in the taskbar's constructor
+## (sub_85E148A) rather than through the gfx table.
 const DISC := "GUI_DAYNIGHTDISC"
-const DISC_SIZE := 56
-const DISC_AT := Vector2i(477, 680)
+const DISC_ALPHA := "GUI_DAYNIGHTALPHA"
+const DayNightDial := preload("res://view/day_night_dial.gd")
+var _dial: DayNightDial = null
+const CompassNeedle := preload("res://view/compass_needle.gd")
+var _needle: CompassNeedle = null
+const HudTooltip := preload("res://view/hud_tooltip.gd")
+var _tooltip: HudTooltip = null
+var _piece_rects: Dictionary = {}
+## Control -> global.res help id (cUI_Control+24).
+var _help: Dictionary = {}
+var _levelup_art: TextureRect = null
+var _levelup_glow: TextureRect = null
+var _levelup_button: Button = null
+var _mini_button: Button = null
+var _hovered: Control = null
+var _hover_time := 0.0
+var _glow_clock := 0.0
+var _hp := 0
+var _hp_max := 0
+var _effects_text := ""
+const HudItemRender := preload("res://view/hud_item_render.gd")
+var _weapon_render: HudItemRender = null
+var _weapon_rect: TextureRect = null
+const RetailHelp := preload("res://view/retail_help.gd")
+var _help_layer: CanvasLayer
+var _help_screen: RetailHelp
 
 var found := false
 var drawn := 0                  ## pieces that resolved and were placed
@@ -233,6 +297,17 @@ var _tex_cache: Dictionary = {}
 ## `health` of the band, the grey one filling the drained top.
 var _ring_full: TextureRect = null
 var _ring_empty: TextureRect = null
+var _ring_anchor: Vector2i = PORTRAIT[0]["at"]
+var _health_fraction := 1.0
+var _xp_fraction := 0.0
+var _xp_track: TextureRect = null
+var _xp_fill: TextureRect = null
+var _horse_shoe: TextureRect = null
+var _horse_vhp: TextureRect = null
+var _horse_hhp: TextureRect = null
+var _mounted := false
+## Catalog portrait selected from the current hero type; see set_portrait_type.
+var _portrait_rect: TextureRect = null
 
 
 func _init(tex_pak) -> void:
@@ -247,8 +322,11 @@ func _init(tex_pak) -> void:
 		return
 	var cache: Dictionary = {}
 	_tex_cache = cache
+	# sub_85E7242 draws the day/night dial (sub_85E7392) BEFORE the taskbar's
+	# child controls, so the console art frames it.
+	_disc(tex_pak)
 	for p in PIECES:
-		_blit(tex_pak, cache, p["sheet"], p["rect"], p["at"])
+		_piece_rects[int(p["id"])] = _blit(tex_pak, cache, p["sheet"], p["rect"], p["at"])
 	for w in PORTRAIT:
 		_ring_full = _blit(tex_pak, cache, w["sheet"], w["rect"], w["at"])
 	# The drained half. NOT counted in `drawn` and starts hidden: at full
@@ -261,15 +339,33 @@ func _init(tex_pak) -> void:
 		if _ring_empty != null:
 			_ring_empty.visible = false
 	for a in ART_SLOTS:
-		_blit(tex_pak, cache, ART_SHEET, a["rect"], a["at"])
+		_potion_rects.append(_blit(tex_pak, cache, ART_SHEET, a["rect"], a["at"]))
 	_wings(tex_pak, cache)
+	# The weapon (left) slot's backing disc: retail's spawn frame matches
+	# UI_SPELL_GR_X (id 516) there at mean error 7.6 with the blade masked out.
+	# The equipped weapon's model is drawn over it (view/hud_item_render.gd).
+	_blit(tex_pak, cache, "GUI_SPELL03", Rect2i(192, 192, 63, 63), Vector2i(SKILL_X0, SLOT_Y), false)
+	_weapon_render = HudItemRender.new()
+	_root.add_child(_weapon_render)
+	_weapon_rect = TextureRect.new()
+	_weapon_rect.texture = _weapon_render.get_texture()
+	_weapon_rect.position = Vector2(SKILL_X0, SLOT_Y)
+	_weapon_rect.size = Vector2(HudItemRender.SIZE, HudItemRender.SIZE)
+	_weapon_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(_weapon_rect)
 	for i in SLOTS:
-		_blit(tex_pak, cache, SLOT_EMPTY["sheet"], SLOT_EMPTY["rect"],
-			Vector2i(SKILL_X0 + SLOT_STEP * i, SLOT_Y))
-		_blit(tex_pak, cache, SLOT_EMPTY["sheet"], SLOT_EMPTY["rect"],
-			Vector2i(SPELL_X0 + SLOT_STEP * i, SLOT_Y))
-	_disc(tex_pak)
+		_slot_frames.append(_blit(tex_pak, cache, SLOT_READY["sheet"], SLOT_READY["rect"],
+			Vector2i(SKILL_X0 + SLOT_STEP * i, SLOT_Y)))
+		_slot_frames.append(_blit(tex_pak, cache, SLOT_READY["sheet"], SLOT_READY["rect"],
+			Vector2i(SPELL_X0 + SLOT_STEP * i, SLOT_Y)))
+	_mini_plus = _blit(tex_pak, cache, "GUI_MAIN_01", Rect2i(240, 0, 15, 15),
+		PORTRAIT[0]["at"] + MINI_PLUS_AT, false)
+	# Needle after the taskbar art (sub_85E7556 runs after sub_85FB6D2).
+	_needle = CompassNeedle.new(cache.get("GUI_MAIN_01"))
+	_root.add_child(_needle)
 	_build_text()
+	_build_actions()
+	_portrait_column(tex_pak, cache)
 	found = drawn > 0
 
 
@@ -315,31 +411,43 @@ func _blit(tex_pak, cache: Dictionary, sheet: String, rect: Rect2i, at: Vector2i
 	return tr
 
 
-## The day/night disc is a whole texture rather than a table rect.
+## The sundial: GUI_DAYNIGHTDISC rotated by the time of day under
+## GUI_DAYNIGHTALPHA, both as retail's 112x56 ellipse (view/day_night_dial.gd).
 func _disc(tex_pak) -> void:
-	var id: int = Sacred.TextureFormat.find_model_texture(tex_pak, DISC)
-	if id < 0:
-		missing.append(DISC)
-		return
-	var img := Sacred.decode_texture(tex_pak, id)
-	if img == null:
-		missing.append(DISC)
-		return
-	# RESIZE THE IMAGE, DO NOT ASK THE CONTROL TO SHRINK. `tr.size = 56` loses:
-	# a TextureRect's minimum size comes from its texture and the recalculation
-	# is DEFERRED, so the assignment is clamped straight back up to the
-	# texture's own 128x128 -- which drew the dial as a 128px night-sky annulus
-	# across the whole console, five times its area. Measured, not reasoned:
-	# the live node read size=(128,128) while this file said 56, and it still
-	# did with the assignment moved after add_child. Baking the size into the
-	# image leaves the layout nothing to override.
-	img.resize(DISC_SIZE, DISC_SIZE, Image.INTERPOLATE_BILINEAR)
-	var tr := TextureRect.new()
-	tr.texture = ImageTexture.create_from_image(img)
-	tr.position = Vector2(DISC_AT)
-	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_root.add_child(tr)
+	var textures: Array[Texture2D] = []
+	for name in [DISC, DISC_ALPHA]:
+		var id: int = Sacred.TextureFormat.find_model_texture(tex_pak, name)
+		var img: Image = Sacred.decode_texture(tex_pak, id) if id >= 0 else null
+		if img == null:
+			missing.append(name)
+			return
+		textures.append(ImageTexture.create_from_image(img))
+	_dial = DayNightDial.new(textures[0], textures[1])
+	_root.add_child(_dial)
 	drawn += 1
+
+## Game time of day for the sundial, minutes since midnight.
+func set_day_minutes(minutes: int) -> void:
+	if _dial != null:
+		_dial.set_day_minutes(minutes)
+
+## Compass slots from GameSession.compass_slots(): main-quest needle and
+## side-quest marker.
+func set_compass(slots: Dictionary) -> void:
+	if _needle != null:
+		_needle.set_target(slots.get("main"))
+		_needle.set_marker(slots.get("side"), float(slots.get("side_alpha", 0.0)))
+		_needle.set_waypoint(slots.get("waypoint"))
+
+## The weapon slot's item: equipped weapon definition (<= 0 clears).
+func set_weapon(models: Sacred.Models, tex_pak: Sacred.Pak, items: Sacred.Items,
+		weapons: Sacred.Weapons, definition: int) -> void:
+	if _weapon_render != null:
+		_weapon_render.show_item(models, tex_pak, items, weapons, definition)
+		_weapon_rect.visible = definition > 0
+		_weapon_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		_weapon_rect.position = Vector2(Vector2i(SKILL_X0, SLOT_Y) + _weapon_render.draw_origin)
+		_weapon_rect.size = Vector2(_weapon_render.size)
 
 
 ## The console's text area. Retail's `UI_WND_CONSOLE` is {256, 640, 512, 128};
@@ -374,11 +482,23 @@ func _rescale() -> void:
 	var win := Vector2(get_viewport().get_visible_rect().size)
 	if win.x <= 0.0 or win.y <= 0.0:
 		return
-	var s := minf(win.x / float(CANVAS.x), win.y / float(CANVAS.y))
+	var magnification := get_window().content_scale_factor
+	var s := minf(win.x / float(CANVAS.x), win.y / float(CANVAS.y)) * magnification
 	_root.scale = Vector2(s, s)
-	_root.position = Vector2(
-		(win.x - float(CANVAS.x) * s) * 0.5,
-		(win.y - float(CANVAS.y) * s) * 0.5)
+	_root.position = Vector2((win.x - float(CANVAS.x) * s) * 0.5,
+		(win.y - float(CANVAS.y) * s) * 0.5 if magnification == 1.0 else win.y - float(CANVAS.y) * s)
+	# The portrait column hugs the window's top-right corner (at 4:3 this is
+	# exactly the measured 932,15); the bank stays bottom-centred.
+	var right := 92.0 if magnification == 1.0 else 96.0
+	var ring_at := Vector2((win.x - _root.position.x) / s - right, 15.0 - _root.position.y / s)
+	_ring_anchor = Vector2i(ring_at.round())
+	if _hero_button != null:
+		_hero_button.position = Vector2(_ring_anchor)
+	set_health(_health_fraction)
+	_layout_portrait_column()
+	if _help_screen != null:
+		_help_screen.scale = _root.scale
+		_help_screen.position = _root.position
 
 
 ## The two ornamental rails, tiled from their anchors outward. See WING_LEFT.
@@ -412,6 +532,8 @@ var _ui: UiElements = null
 var _art_elements: Array = []
 var _art_selected := false
 var _slot_rects: Array[TextureRect] = []
+var _slot_frames: Array[TextureRect] = []
+var _mini_plus: TextureRect = null
 
 ## One element table per Hud, built on demand -- main.gd never names the
 ## class, so no second preload site exists.
@@ -421,12 +543,13 @@ func ui_elements(install: String, tex_pak) -> UiElements:
 	return _ui
 
 func set_art_slot(ui: UiElements, elements: Array, fraction: float) -> void:
-	print("articon\thud set_art_slot elements=", elements, " root=", _root != null)
 	if _root == null or ui == null or not ui.found() or elements.is_empty():
 		return
 	if _art_clip != null:
 		_art_clip.queue_free()
 		_art_clip = null
+	for rect: TextureRect in _slot_rects: rect.queue_free()
+	_slot_rects.clear()
 	# The side is retail's own naming, not a choice: any UI_SPELL_ element
 	# marks the spell column.
 	var spell := false
@@ -469,6 +592,21 @@ func _draw_art_slot(at: Vector2i, f: float) -> void:
 	for i in mini(_slot_rects.size(), wanted.size()):
 		var tr: TextureRect = _slot_rects[i]
 		_slice(tr, Rect2i(ui_element_rect(wanted[i][0]).position + (wanted[i][1] as Rect2i).position, (wanted[i][1] as Rect2i).size), at + (wanted[i][2] as Vector2i))
+	var frame: TextureRect = null
+	if _slot_frames.size() >= 2:
+		frame = _slot_frames[1] if at.x == SPELL_X0 else _slot_frames[0]
+	if frame != null:
+		var state: Dictionary = SLOT_READY if f >= 1.0 else SLOT_GRAYED
+		var sheet: Texture2D = _tex_cache.get(state["sheet"])
+		if sheet == null and _tex_pak != null:
+			var probe := _blit(_tex_pak, _tex_cache, state["sheet"], state["rect"], at, false)
+			if probe != null:
+				probe.queue_free()
+			sheet = _tex_cache.get(state["sheet"])
+		if sheet != null:
+			(frame.texture as AtlasTexture).atlas = sheet
+			(frame.texture as AtlasTexture).region = Rect2(state["rect"])
+		_root.move_child(frame, -1)
 
 func ui_element_rect(id: int) -> Rect2i:
 	return _ui.rect(id)
@@ -546,8 +684,9 @@ func set_health(frac: float) -> void:
 	if _ring_full == null:
 		return
 	var f := clampf(frac, 0.0, 1.0)
+	_health_fraction = f
 	var rect: Rect2i = PORTRAIT[0]["rect"]
-	var at: Vector2i = PORTRAIT[0]["at"]
+	var at := _ring_anchor
 	# The waterline, in the block's own rows. f = 1 puts it at the band's top
 	# edge and f = 0 at its bottom, so the slice is never inverted.
 	# The span is one row LONGER than the band so the ends are exact: f = 1 puts
@@ -573,3 +712,287 @@ func _slice(tr: TextureRect, region: Rect2i, at: Vector2i) -> void:
 	(tr.texture as AtlasTexture).region = Rect2(region)
 	tr.position = Vector2(at)
 	tr.size = Vector2(region.size)
+
+## An invisible hit area over retail art: no hover/focus/pressed drawing,
+## retail's buttons swap their own UP/DW art instead.
+func _button(at: Vector2, extent: Vector2, _hint: String) -> Button:
+	var button := Button.new()
+	button.position = at
+	button.size = extent
+	button.flat = true
+	button.focus_mode = Control.FOCUS_NONE
+	for style in [&"normal", &"hover", &"pressed", &"disabled", &"focus", &"hover_pressed"]:
+		button.add_theme_stylebox_override(style, StyleBoxEmpty.new())
+	_root.add_child(button)
+	return button
+
+## Taskbar hit areas over retail's own buttons. The icons say what each one is
+## (UI_BUTT_INV/OPT/MAP/BOOK, ids 88/90/92/94) and retail's help screen names
+## them: Inventory [I], Options [ESC], World map [M], Log book [L],
+## Collect all [A]. No text, counters or extra controls are drawn: retail's
+## taskbar carries none.
+## cUI_Taskbar2::createControls (sub_85E85EE): each button carries its UP and
+## DW (pressed) uv sets and a help id (sub_850E48E) that becomes its tooltip.
+## [action, piece id, hit rect, DW rect on the same sheet, help id]
+const TASKBAR_BUTTONS := [
+	["inventory", 88, Rect2i(399, 705, 33, 33), Rect2i(102, 34, 33, 33), 9907],
+	["pause", 90, Rect2i(434, 729, 33, 33), Rect2i(136, 34, 33, 33), 9908],
+	["map", 92, Rect2i(558, 729, 33, 33), Rect2i(170, 34, 33, 33), 9910],
+	["journal", 94, Rect2i(594, 705, 33, 33), Rect2i(204, 34, 33, 33), 9911],
+	["collect", 135, Rect2i(496, 743, 35, 25), Rect2i(220, 230, 35, 25), 9909],
+]
+## Help-only statics: UI_TB_COMPASS / UI_TB_DAYNIGHT (absolute rects).
+const HELP_STATICS := [[Rect2i(477, 700, 76, 35), 9916], [Rect2i(477, 680, 76, 20), 9915]]
+## The level-up button (taskbar+356): UI_BUTT_GPLUS at window (898,10),
+## screen (898,686); it glows ((sin(6t)+1)*0.3, sub_850DECA) while flag 0x40.
+const LEVELUP_AT := Vector2i(898, 686)
+const LEVELUP_UP := Rect2i(0, 0, 33, 33)
+const LEVELUP_DW := Rect2i(0, 34, 33, 33)
+
+func _build_actions() -> void:
+	for spec: Array in TASKBAR_BUTTONS:
+		var hit: Rect2i = spec[2]
+		var button := _button(Vector2(hit.position), Vector2(hit.size), "")
+		button.pressed.connect(func() -> void: action_requested.emit(spec[0]))
+		var art: TextureRect = _piece_rects.get(int(spec[1]))
+		if art != null:
+			var up: Rect2 = (art.texture as AtlasTexture).region
+			var dw := Rect2(spec[3])
+			button.button_down.connect(func() -> void: (art.texture as AtlasTexture).region = dw)
+			button.button_up.connect(func() -> void: (art.texture as AtlasTexture).region = up)
+		_help[button] = int(spec[4])
+		_action_buttons.append(button)
+	for i in ART_SLOTS.size():
+		var button := _button(Vector2(ART_SLOTS[i]["at"]), Vector2(31, 31), "")
+		button.pressed.connect(func() -> void: potion_requested.emit(i))
+		_potion_buttons.append(button)
+	var select := _button(Vector2(SKILL_X0, SLOT_Y), Vector2(63, 63), "")
+	select.pressed.connect(func() -> void: action_requested.emit("arts"))
+	_help[select] = 9906
+	_cast_button = _button(Vector2(SPELL_X0, SLOT_Y), Vector2(63, 63), "")
+	_cast_button.pressed.connect(func() -> void: action_requested.emit("arts"))
+	_help[_cast_button] = 9912
+	for spec: Array in HELP_STATICS:
+		var area := _button(Vector2((spec[0] as Rect2i).position), Vector2((spec[0] as Rect2i).size), "")
+		area.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_help[area] = int(spec[1])
+	# Level-up button: hidden until the hero has points to spend.
+	_levelup_art = _blit(_tex_pak, _tex_cache, "GUI_MAIN_01", LEVELUP_UP, LEVELUP_AT, false)
+	_levelup_glow = _blit(_tex_pak, _tex_cache, "GUI_MAIN_01", LEVELUP_UP, LEVELUP_AT, false)
+	if _levelup_glow != null:
+		var glow := CanvasItemMaterial.new()
+		glow.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+		_levelup_glow.material = glow
+	_levelup_button = _button(Vector2(LEVELUP_AT), Vector2(LEVELUP_UP.size), "")
+	_levelup_button.pressed.connect(func() -> void: action_requested.emit("character"))
+	if _levelup_art != null:
+		_levelup_button.button_down.connect(func() -> void: _slice(_levelup_art, LEVELUP_DW, LEVELUP_AT))
+		_levelup_button.button_up.connect(func() -> void: _slice(_levelup_art, LEVELUP_UP, LEVELUP_AT))
+	set_levelup(false)
+	# The portrait (cUI_Mercenary slot 0): hovering shows "%s: %4d/%4d" with
+	# resource 9960 and current/maximum health beside it (sub_858D070).
+	_hero_button = _button(Vector2(932, 15), Vector2(92, 107), "")
+	_hero_button.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# The mini button shows the worn-bonus summary (81EB176) at16,16.
+	_mini_button = _button(Vector2(PORTRAIT[0]["at"] + MINI_PLUS_AT), Vector2(16, 16), "")
+	_mini_button.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tooltip = HudTooltip.new()
+	_root.add_child(_tooltip)
+
+## Points to spend -> the level-up button shows and glows.
+func set_levelup(available: bool) -> void:
+	for node: CanvasItem in [_levelup_art, _levelup_glow, _levelup_button]:
+		if node != null:
+			node.visible = available
+
+## Mounts the owned font/resources for tooltips (needs the install path).
+func mount_text(install: String) -> void:
+	if _tooltip != null:
+		_tooltip.mount(install)
+	if _help_layer == null:
+		_help_layer = CanvasLayer.new()
+		_help_layer.layer = 120
+		add_child(_help_layer)
+		_help_screen = RetailHelp.new(install)
+		_help_layer.add_child(_help_screen)
+
+func toggle_help(inventory: bool) -> void:
+	if _help_screen == null: return
+	_help_screen.show_context(inventory)
+	_help_screen.scale = _root.scale
+	_help_screen.position = _root.position
+	_help_screen.visible = not _help_screen.visible
+	if _tooltip != null: _tooltip.visible = false
+
+## Live values the hover tooltips read: health and the bonus-summary lines.
+func set_tooltip_state(hp: int, hp_max: int, effects: String) -> void:
+	_hp = hp
+	_hp_max = hp_max
+	_effects_text = effects
+
+## Every control carrying a help id, with its text (the [H] help screen).
+func help_entries() -> Array:
+	var out := []
+	for control: Control in _help.keys():
+		if control.is_visible_in_tree():
+			out.append({"rect": Rect2(control.position, control.size), "text": _tooltip.text_for(int(_help[control])) if _tooltip != null else ""})
+	return out
+
+func _process(delta: float) -> void:
+	_glow_clock += delta
+	if _levelup_glow != null and _levelup_glow.visible:
+		_levelup_glow.modulate.a = (sin(6.0 * _glow_clock) + 1.0) * 0.3
+	if _tooltip == null:
+		return
+	var pointer := _root.get_local_mouse_position()
+	var hovered: Control = null
+	var candidates: Array = [_mini_button, _hero_button]
+	candidates.append_array(_help.keys())
+	for control: Control in candidates:
+		if control != null and control.is_visible_in_tree() and Rect2(control.position, control.size).has_point(pointer):
+			hovered = control
+			break
+	if hovered != _hovered:
+		_hovered = hovered
+		_hover_time = 0.0
+		_tooltip.visible = false
+	if hovered == null:
+		return
+	_hover_time += delta
+	if _hover_time <= HudTooltip.DELAY and hovered != _mini_button:
+		return
+	var text := ""
+	var at := pointer + Vector2(16, 16)
+	if hovered == _hero_button:
+		text = "%s: %4d/%4d" % [_tooltip.text_for(9960), _hp, _hp_max]
+		at = Vector2(_hero_button.position.x - 64.0, _hero_button.position.y)
+	elif hovered == _mini_button:
+		text = _effects_text
+		at = Vector2(16, 16)
+	else:
+		text = _tooltip.text_for(int(_help[hovered]))
+	if _tooltip.get_index() != _root.get_child_count() - 1:
+		_root.move_child(_tooltip, -1)
+	_tooltip.show_text(text, at)
+
+func set_live_state(state: Dictionary) -> void:
+	var potions: Array = state["potions"]
+	for i in _potion_buttons.size():
+		var count := int(potions[i]["count"])
+		_potion_buttons[i].disabled = count == 0 or int(state["hp"]) <= 0
+		if _potion_rects[i] != null:
+			var rect := Rect2i(129, 65 + i * 32, 31, 31) if count > 0 else POTION_EMPTY
+			_slice(_potion_rects[i], rect, ART_SLOTS[i]["at"])
+	var selected: Dictionary = state.get("art", {})
+	if not selected.is_empty(): set_art_fraction(Regen.fraction(selected["remaining"], selected["total"]))
+
+
+## The portrait column: the selected catalog sprite, the experience bar under
+## it, and the mount gauges/shoe. All art is retail's own catalog pieces; the
+## ring block rect and the measured XP position (942,124) anchor them. None of
+## these count toward `drawn` -- hud_check pins that total to the taskbar set.
+func _portrait_column(tex_pak, cache: Dictionary) -> void:
+	var sheet := "GUI_MAIN_02"
+	_portrait_rect = _blit(tex_pak, cache, sheet, Rect2i(0, 0, 95, 107),
+		PORTRAIT[0]["at"], false)
+	if _portrait_rect != null:
+		_portrait_rect.visible = false
+		# Under the ring frame so the ornament overlays the bust's edges and the
+		# transparent interior shows it -- retail renders the creature here.
+		if _ring_full != null:
+			_root.move_child(_portrait_rect, _ring_full.get_index())
+	_xp_track = _blit(tex_pak, cache, sheet, XP_TRACK, Vector2i.ZERO, false)
+	_xp_fill = _blit(tex_pak, cache, sheet, XP_FILL, Vector2i.ZERO, false)
+	_horse_shoe = _blit(tex_pak, cache, sheet, HORSE_SHOE_FULL, Vector2i.ZERO, false)
+	_horse_vhp = _blit(tex_pak, cache, sheet, HORSE_VHP_FULL, Vector2i.ZERO, false)
+	_horse_hhp = _blit(tex_pak, cache, sheet, HORSE_HHP_FULL, Vector2i.ZERO, false)
+	for tr in [_horse_vhp, _horse_hhp]:
+		if tr != null:
+			tr.visible = false
+	_layout_portrait_column()
+	set_xp_fraction(0.0)
+	set_mounted(false)
+
+
+## Reposition the column against the current ring anchor (it moves under
+## magnification exactly as the ring does).
+func _layout_portrait_column() -> void:
+	var at := _ring_anchor
+	if _portrait_rect != null:
+		_portrait_rect.position = Vector2(at + Vector2i(9, 18))
+	if _mini_plus != null:
+		_mini_plus.position = Vector2(at + MINI_PLUS_AT)
+	if _mini_button != null:
+		_mini_button.position = Vector2(at + MINI_PLUS_AT)
+	if _xp_track != null:
+		_xp_track.position = Vector2(at + XP_AT)
+	if _xp_fill != null:
+		_xp_fill.position = Vector2(at + XP_AT)
+	if _horse_shoe != null:
+		_horse_shoe.position = Vector2(at + HORSE_AT)
+	if _horse_vhp != null:
+		_horse_vhp.position = Vector2(at + HORSE_AT + Vector2i(20, 0))
+	if _horse_hhp != null:
+		_horse_hhp.position = Vector2(at + HORSE_AT + Vector2i(0, 16))
+
+
+## The hero's progress through the current level, 0..1. Retail lights whole
+## beads: round(f * 10) of ten, each on a 7px pitch (row 1171). The fill art is
+## sliced to the lit width; the muted track stays whole underneath.
+func set_xp_fraction(frac: float) -> void:
+	_xp_fraction = clampf(frac, 0.0, 1.0)
+	if _xp_fill == null:
+		return
+	var beads := roundi(_xp_fraction * XP_BEADS)
+	var lit := clampi(beads * XP_PITCH, 0, XP_FILL.size.x)
+	_xp_fill.visible = lit > 0
+	if lit > 0:
+		_slice(_xp_fill, Rect2i(XP_FILL.position.x, XP_FILL.position.y, lit, XP_FILL.size.y),
+			_ring_anchor + XP_AT)
+
+
+## Mount state. On foot the shoe is the mount affordance; mounted, retail shows
+## the mount's life (VHP) and stamina (HHP) gauges beside it. Fractions default
+## full so an unqualified mount record never invents damage.
+func set_mounted(mounted: bool, hp_fraction := 1.0, stamina_fraction := 1.0) -> void:
+	_mounted = mounted
+	if _horse_vhp != null:
+		_horse_vhp.visible = mounted
+	if _horse_hhp != null:
+		_horse_hhp.visible = mounted
+	if _horse_shoe != null:
+		# Retail's on-foot spawn frame shows nothing under the XP bar.
+		_horse_shoe.visible = mounted
+		var shoe := HORSE_SHOE_FULL if mounted and stamina_fraction > 0.0 else HORSE_SHOE_EMPTY
+		_slice(_horse_shoe, shoe, _ring_anchor + HORSE_AT)
+	if mounted and _horse_hhp != null:
+		var h := clampi(roundi(clampf(stamina_fraction, 0.0, 1.0) * HORSE_HHP_FULL.size.x), 0, HORSE_HHP_FULL.size.x)
+		_slice(_horse_hhp, Rect2i(HORSE_HHP_FULL.position.x, HORSE_HHP_FULL.position.y, h, HORSE_HHP_FULL.size.y),
+			_ring_anchor + HORSE_AT + Vector2i(0, 16))
+
+
+## cUI_Mercenary::draw slot (858C520) asks 814F74E for the type's catalog
+## portrait, then draws it at ring+(9,18), 64x74. This path is a sprite, NOT
+## a live 3D bust. Native selector indices address unk_880DC60; UiElements'
+## first sheet record begins 880DC68, making its public id native index+1.
+## All playable hero types, including transformed/alternate hero bodies.
+const HERO_PORTRAITS := {1:1256, 2:1258, 3:1257, 4:1261, 5:1262,
+	6:1260, 7:1260, 8:1439, 9:1438, 132:1256, 133:1261,
+	134:1262, 135:1256, 319:1261, 320:1261, 327:1261}
+
+func set_portrait_type(type: int, install: String) -> void:
+	if _portrait_rect == null:
+		return
+	var id := int(HERO_PORTRAITS.get(type, 0))
+	var ui := ui_elements(install, _tex_pak)
+	_portrait_rect.visible = id != 0 and ui.has(id)
+	if not _portrait_rect.visible:
+		return
+	var atlas := AtlasTexture.new()
+	atlas.atlas = ui.sheet(id, _tex_pak, _tex_cache)
+	atlas.region = Rect2(ui.rect(id))
+	_portrait_rect.texture = atlas
+	_portrait_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_portrait_rect.stretch_mode = TextureRect.STRETCH_SCALE
+	_portrait_rect.size = Vector2(64, 74)
+	_portrait_rect.position = Vector2(_ring_anchor + Vector2i(9, 18))

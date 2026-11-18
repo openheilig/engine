@@ -30,6 +30,19 @@ const MAX_MANIFEST_BYTES := 1024 * 1024
 ## are capped at 64 MiB before any bulk reader allocates their contents.
 const MAX_BIN_BYTES := 64 * 1024 * 1024
 const RUNTIME_DIRS := ["pak", "world", "bin", "scripts", "templates", "movie", "mp3"]
+## Fingerprint memo. Hashing this install is 2.9 GB across 353 files and measured
+## 6.0-6.3 s per boot (2026-11-01), paid by every check that mounts the profile
+## and by every windowed run. A (path, size, mtime) match lets the 53 files at or
+## above the threshold skip the read; the remaining 300 re-hash in ~50 ms, so the
+## cache cannot mask a change in any small file.
+## shortcut: a same-size rewrite inside the same second, with the mtime preserved,
+## is not detected. Set OPENHEILIG_PROFILE_REFRESH=1 (or delete the cache) after
+## changing retail content by hand; upgrade to content-defined hashing if mods
+## ever need sub-second replacement detection.
+const CACHE_ENV := "OPENHEILIG_PROFILE_CACHE"
+const REFRESH_ENV := "OPENHEILIG_PROFILE_REFRESH"
+const CACHE_SCHEMA := 1
+const CACHE_MIN_BYTES := 4 * 1024 * 1024
 const CODE_EXTENSIONS := ["gd", "gdc", "cs", "dll", "so", "dylib", "exe", "pck", "gdextension", "gdnlib", "gdns", "tscn", "scn", "tres", "wasm", "py", "sh", "bat", "com", "jar"]
 
 var _root: String = ""
@@ -37,6 +50,9 @@ var _errors: PackedStringArray = []
 var _packages: Array[Dictionary] = []
 var _files: Dictionary = {}
 var _identity: Dictionary = {}
+var _cache: Dictionary = {}
+var _cache_path := ""
+var _cache_dirty := false
 
 ## Construct completely before Pak.configure_profile() or gameplay readers.
 ## Call through preload("res://formats/mod_manifest.gd").new(install, roots);
@@ -51,6 +67,7 @@ func _init(install_path: String, package_roots: Array = []) -> void:
 	if not DirAccess.dir_exists_absolute(p._root):
 		p._errors.append("install root does not exist: %s" % p._root)
 		return
+	_open_cache()
 	var base_files: Dictionary = {}
 	var dir := DirAccess.open(p._root)
 	if dir == null:
@@ -122,6 +139,7 @@ func _init(install_path: String, package_roots: Array = []) -> void:
 		package_ids.append({"id": package["id"], "version": package["version"]})
 	p._identity = {"schema": SCHEMA, "policy": POLICY,
 		"sha256": JSON.stringify(contract).sha256_text(), "packages": package_ids}
+	_flush_cache()
 
 func ok() -> bool:
 	return _errors.is_empty() and not _identity.is_empty()
@@ -344,6 +362,10 @@ func _add_file(files: Dictionary, logical: String, source: String) -> void:
 		files[logical] = source
 
 func _fingerprint(logical: String, source: String, package: String, version: String) -> Dictionary:
+	var memo := _memoised(source)
+	if not memo.is_empty():
+		return {"path": logical, "source": source, "package": package,
+			"version": version, "size": int(memo["size"]), "sha256": str(memo["sha256"])}
 	var f := FileAccess.open(source, FileAccess.READ)
 	if f == null:
 		_errors.append("cannot hash content: %s" % source)
@@ -365,8 +387,67 @@ func _fingerprint(logical: String, source: String, package: String, version: Str
 		f.close()
 		return {}
 	f.close()
+	var digest := context.finish().hex_encode()
+	if length >= CACHE_MIN_BYTES:
+		_cache[source] = {"size": length, "mtime": FileAccess.get_modified_time(source),
+			"sha256": digest}
+		_cache_dirty = true
 	return {"path": logical, "source": source, "package": package, "version": version,
-		"size": length, "sha256": context.finish().hex_encode()}
+		"size": length, "sha256": digest}
+
+
+## Returns the recorded entry only when the file's size AND mtime still match it.
+func _memoised(source: String) -> Dictionary:
+	if _cache.is_empty() or not _cache.has(source):
+		return {}
+	var entry: Variant = _cache[source]
+	if not entry is Dictionary:
+		return {}
+	var f := FileAccess.open(source, FileAccess.READ)
+	if f == null:
+		return {}
+	var size := f.get_length()
+	f.close()
+	if size != int(entry.get("size", -1)) \
+			or FileAccess.get_modified_time(source) != int(entry.get("mtime", -1)) \
+			or not entry.get("sha256") is String:
+		return {}
+	return entry
+
+
+func _open_cache() -> void:
+	_cache_path = OS.get_environment(CACHE_ENV)
+	if _cache_path.is_empty():
+		_cache_path = "user://profile-cache.json"
+	if OS.get_environment(REFRESH_ENV) == "1":
+		return
+	if not FileAccess.file_exists(_cache_path):
+		return
+	var f := FileAccess.open(_cache_path, FileAccess.READ)
+	if f == null:
+		return
+	var text := f.get_as_text()
+	f.close()
+	var parsed: Variant = JSON.parse_string(text)
+	if not parsed is Dictionary or int(parsed.get("schema", 0)) != CACHE_SCHEMA:
+		return
+	var files: Variant = parsed.get("files")
+	if files is Dictionary:
+		_cache = files
+
+
+func _flush_cache() -> void:
+	if not _cache_dirty or _cache_path.is_empty():
+		return
+	# Checks run in parallel and share one memo, so a truncated write must never
+	# be observable: write a per-process temp file, then rename over the target.
+	var temporary := "%s.%d.tmp" % [_cache_path, OS.get_process_id()]
+	var f := FileAccess.open(temporary, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_string(JSON.stringify({"schema": CACHE_SCHEMA, "files": _cache}))
+	f.close()
+	DirAccess.rename_absolute(temporary, _cache_path)
 
 ## Structural preflight only; retail-bytecode semantic admission remains with
 ## the existing VM/readers. These files are never loaded as Godot resources.

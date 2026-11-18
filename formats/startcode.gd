@@ -1,7 +1,7 @@
 extends RefCounted
 const Pak := preload("res://formats/pak.gd")
-## bin/TYPE_NPC_*/startcode.bin -- the per-class WORLD BOOTSTRAP script: every
-## fixed NPC and object the world starts with, and where it stands.
+## bin/TYPE_NPC_*/startcode.bin -- the per-class WORLD BOOTSTRAP script's
+## fixed NPC/object declarations and authored positions, not executed lifetimes.
 ##
 ## Framing is the same as funkcode.bin (autoresearch row 711, confirmed against
 ## the interpreter's own `movsx eax, WORD PTR [ebx+0x2]` at 0x0826af24): u16
@@ -81,7 +81,7 @@ const NO_CELL := Vector2i(-1, -1)
 const WIDTH := {
 	0x01: STR, 0x02: 4, 0x03: 2, 0x04: VARIANT, 0x05: STR, 0x07: 0, 0x08: 0,
 	0x09: STR, 0x0a: 2, 0x0b: 4, 0x0c: VARIANT, 0x0e: 0, 0x11: 4, 0x12: 0,
-	0x13: 0, 0x14: 0, 0x15: 8, 0x1a: 0, 0x1b: 0, 0x1f: 3, 0x20: 12, 0x23: 0,
+	0x13: 0, 0x14: 0, 0x15: 8, 0x1a: 0, 0x1b: 0, 0x1f: 4, 0x20: 12, 0x23: 0,
 	0x24: 0, 0x25: 0, 0x29: STR, 0x2b: 0, 0x2e: 0, 0x2f: 0, 0x30: 0, 0x31: 0,
 	0x32: 0, 0x36: 4, 0x3c: VARIANT, 0x3f: 0, 0x41: STR, 0x42: 0, 0x43: 0,
 	0x44: 0, 0x45: 0, 0x46: 0, 0x4b: VARIANT, 0x4c: 0, 0x54: 4, 0x60: STR,
@@ -108,8 +108,9 @@ var places: Dictionary[String, Vector2i] = {}
 ## declared in this file.
 var npcs: Array[Dictionary] = []
 
-## One per opcode-8 record: {model:int, cell:Vector2i, layer:int, place:String,
-## trigger:String, kind:String}. `model` is an items.pak index like an NPC's,
+## One per opcode-8 DECLARATION, never an executed birth. Retains the record's
+## source_offset/tags/handle and raw tag32 position for the object producer.
+## `model` is an items.pak index like an NPC's,
 ## but the two populations are DISJOINT: op1 uses 331 ids in 1..6114, op8 uses
 ## 363 in 768..7919, and they share no id (row 833). In startcode.bin 99.35% of
 ## them name a .grn prop -- chests, barrels, doors. The FX handles that make up
@@ -130,6 +131,8 @@ var start_layer := 0
 ## Retained for control-flow-preserving named-variable/dialogue initialization.
 ## Never independently scan all writes and execute guarded ones unconditionally.
 var code := PackedByteArray()
+var opcode_counts: Dictionary[int, int] = {}
+var framed_complete := false
 
 var _unresolved := 0
 
@@ -151,6 +154,7 @@ func _init(dir: String) -> void:
 		if length < 4 or off + length > b.size():
 			push_error("Startcode: bad record length %d at %d" % [length, off])
 			return
+		opcode_counts[opcode] = int(opcode_counts.get(opcode, 0)) + 1
 		if opcode == OP_PLACE or opcode == OP_NPC or opcode == OP_OBJ or opcode == OP_START:
 			var args := _read_args(b, off + 4, off + length)
 			if args.is_empty():
@@ -160,11 +164,12 @@ func _init(dir: String) -> void:
 				OP_START: _read_start(args)
 				_: pending.append({"op": opcode, "args": args, "offset": off})
 		off += length
+	framed_complete = off == b.size()
 	for rec in pending:
 		if rec["op"] == OP_NPC:
 			npcs.append(_read_npc(rec["args"], int(rec["offset"])))
 		else:
-			objects.append(_read_obj(rec["args"]))
+			objects.append(_read_obj(rec["args"], int(rec["offset"])))
 
 
 ## Number of created NPCs and objects whose named position is not declared in
@@ -188,6 +193,9 @@ func _read_args(b: PackedByteArray, from: int, to: int) -> Array:
 			push_error("Startcode: unknown tag 0x%02x at %d" % [tag, p - 1])
 			return []
 		var w: int = WIDTH[tag]
+		# ponytail: do not turn an unbound scoped numeric level into a literal.
+		if tag == 31 and p + 5 <= to and b[p] == 0x9f and b.decode_u32(p + 1) == 0xfeedbeef:
+			return []
 		if w == STR:
 			var e := _end_of_string(b, p, to)
 			if e < 0:
@@ -294,11 +302,20 @@ func _nth_string(args: Array, tag: int, occurrence: int) -> String:
 	return ""
 
 
-func _read_obj(args: Array) -> Dictionary:
+func _read_obj(args: Array, source_offset: int) -> Dictionary:
 	var ids := _ids(args)
 	var pos := _position(args)
+	var raw_position: Variant = null
+	for arg: Array in args:
+		if int(arg[0]) == 0x20:
+			var raw: PackedByteArray = arg[1]
+			raw_position = Vector3i(raw.decode_s32(0), raw.decode_s32(4), raw.decode_s32(8))
 	return {
 		"model": ids[0] if ids.size() > 0 else 0,
+		"handle": _first(args, 0x01),
+		"source_offset": source_offset,
+		"tags": args.duplicate(true),
+		"raw_position": raw_position,
 		"cell": pos[0],
 		"layer": pos[1],
 		"place": pos[2],

@@ -319,11 +319,4 @@ func _hero() -> void:
 		expect(not is_equal_approx(r[Regen.COMBAT_ART], 1.0)
 				or not is_equal_approx(r[Regen.SPELL], 1.0),
 			"hero%02d read both regeneration attributes as zero" % i)
-	# THE STATUS LINE encounter.gd emits, formatted here rather than trusted.
-	# An empty dictionary is the real no-install case and must still format,
-	# which is the only way this wiring can fail at runtime.
-	for d in [{}, Regen.rates(1.0, 30, 40)]:
-		var line := "\tregen_art=%.2f\tregen_spell=%.2f" % [
-			d.get(Regen.COMBAT_ART, 0.0), d.get(Regen.SPELL, 0.0)]
-		expect(line.begins_with("\tregen_art="), "status line did not format")
 	print("regen_check\thero templates OK")

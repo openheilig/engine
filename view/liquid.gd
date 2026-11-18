@@ -82,7 +82,6 @@ const TEX_PX := 128.0
 
 var _pak: Pak
 var _cache: Dictionary = {}   ## material id -> ShaderMaterial (null when unbuildable)
-var _rcache: Dictionary = {}   ## reflection variant, before the liquid surface
 
 
 func _init(texture_pak: Pak) -> void:
@@ -102,26 +101,6 @@ func material_for(id: int, checkpoint: Callable = Callable()) -> ShaderMaterial:
 	if checkpoint.is_valid() and not await checkpoint.call():
 		return null
 	_cache[id] = mat
-	return mat
-
-
-## The reflection variant of a material: an identical ShaderMaterial clone with
-## lower priority so it draws BEFORE the liquid surface. Retail draws the
-## mirrored ambient quad first and the bed over it (row 1012); the lower
-## priority makes the port's transparent queue reproduce that order without a
-## second MeshInstance3D. Cached like material_for, including the null failure.
-func material_for_reflection(id: int, checkpoint: Callable = Callable()) -> ShaderMaterial:
-	if _rcache.has(id):
-		return _rcache[id]
-	var base := await material_for(id, checkpoint)
-	if not _cache.has(id):
-		return null
-	if base == null:
-		_rcache[id] = null
-		return null
-	var mat := base.duplicate() as ShaderMaterial
-	mat.render_priority = -1
-	_rcache[id] = mat
 	return mat
 
 

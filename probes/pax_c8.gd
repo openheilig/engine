@@ -14,22 +14,15 @@ func _init() -> void:
 		return
 	var install := Sacred.find_install()
 	var items := Sacred.Items.new(Sacred.Pak.new(install.path_join("pak/items.pak")))
-	var pax := Sacred.Pax.new("%s/Hero00.pax" % DIR)
-	var b := pax.section(0xC8)
+	var hero := Sacred.Hero.new("%s/Hero00.pax" % DIR, items)
+	if not hero.found:
+		push_error("pax_c8: %s" % hero.error)
+		quit(1)
+		return
 	var ids: Dictionary[int, int] = {}
-	var o := 4
-	while o + 8 <= b.size():
-		if b.decode_u32(o + 4) != 0xFEEDF00D:
-			break
-		var t := b.decode_u32(o)
+	for record: Dictionary in hero.items():
+		var t := int(record["definition_id"])
 		ids[t] = ids.get(t, 0) + 1
-		# walk to the next FEEDF00D rather than assuming 398
-		var nxt := o + 12
-		while nxt + 4 <= b.size() and b.decode_u32(nxt) != 0xFEEDF00D:
-			nxt += 1
-		o = nxt - 4
-		if nxt + 4 > b.size():
-			break
 	var hit := 0
 	var lo := 1 << 30
 	var hi := 0
