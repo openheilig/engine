@@ -1,0 +1,76 @@
+# Development source snapshot — 2026-11-18
+
+This is a source update, not a release, a retail-parity certificate, or a bundled game.
+The engine requires your legally obtained Sacred Gold installation. Retail assets,
+converted media, saves, captures, traces and analysis databases are not included.
+
+## Running
+
+Godot 4.7, Linux and Forward+/Vulkan are the exercised environment. From this
+checkout, import the authored project and launch with an explicit owned install:
+
+```sh
+godot --headless --editor --path . --import
+sh run.sh --install=/path/to/owned/sacred
+```
+
+There is no dependency installation or asset download in these commands. Derived
+caches and engine-owned saves live under Godot's `user://`, not the source tree.
+Other operating systems/rendering backends are not qualified by the Linux checks.
+
+## Current playable reach
+
+- Bounded Seraphim opening: movement, ordinary NPC approach/dialogue, quest
+  progression, source-driven encounters, combat, generated loot and equipment.
+- Engine-owned schema-17 Save and fresh-process Load/Continue, with candidate
+  validation before replacing live state and atomic save-file replacement.
+- Older art rows without recovery timers are rebuilt on restore. Their missing
+  cooldowns restart ready; this does not reconstruct an unknown historical timer.
+- Retail-backed main menu, loading screens, taskbar, portraits, help, journal,
+  compass, world map and held TAB/middle-mouse local overview.
+- Owned-instance backpack grid and class equipment panel using the existing
+  equip/unequip/drop commands. Retail artwork is read on demand from the install.
+- Sector streaming, source-keyed texture caches, shared model decoders/textures/
+  clips, bounded rig construction and off-screen pose culling.
+
+The custom OpenHeilig menu-art experiments were discarded and are not included.
+
+## Verification and reproduction
+
+The maintained headless batch has 135 passing checks and two explicit expected
+refusals for additional owned fixtures. The graphical UI, script-presentation and
+recovery-glow checks also pass. These are component/integration results, not
+exhaustive campaign coverage or a native reference comparison.
+
+Supply a writable artifact directory outside both checkout and owned install:
+
+```sh
+sh run.sh --checks --install=/path/to/owned/sacred \
+  --output-root=/path/to/private/check-runs --profile=headless --jobs=6
+sh run.sh --checks --install=/path/to/owned/sacred \
+  --output-root=/path/to/private/graphical-runs \
+  --only=ui_windows_graphical_check,script_presentation_check,native_recovery_glow_check --jobs=1
+```
+
+Graphical checks require the installed graphical runner prerequisites and use
+Dummy audio. They do not prove audible playback. The full graphical set also
+requires a separately owned hero-death input; it is not supplied in this repo.
+See `checks/README.md` and individual check headers for each input contract.
+
+## Known limits
+
+- Performance remains above the target frame budget in parts of traversal;
+  sector entry and some simulation work can stall. Deferred rigs may appear a
+  few frames after entry. Frame sampling now separates wall-clock intervals
+  from capped engine deltas and reports memory/process provenance.
+- Backpack positions are recomputed rather than persisted. Complete grid
+  capacity/rearrangement, tabs, sockets, gold and clicked-slot behavior remain open.
+- World-map annotations, menu audio/effects, character selection, additional
+  campaign/class behavior and Irritation visuals/behavior remain incomplete.
+- Multiplayer, retail world-save interchange and executable mods are not supported.
+- No check count or local screenshot establishes 1:1 retail frames, chronology,
+  audio, RNG order or complete-game equivalence. See `parity-ledger.md`.
+
+Private workflow plans and capture infrastructure are not prerequisites for
+running this authored source. Older planning documents describe historical work
+and must not be interpreted as current acceptance evidence.

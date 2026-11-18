@@ -10,6 +10,89 @@ godot --headless --path . --script res://checks/<name>.gd
 
 Every one states its own question and command line in its header comment.
 
+## Focused, visible verification
+
+Use the scoped runner for maintained verification, rather than trusting exit0
+alone. It requires an explicit owned install and a private artifact root outside
+both the checkout and install. This selected batch does not qualify the suite:
+
+```sh
+sh /path/to/engine/run.sh --checks \
+  --install=/path/to/owned/lgp-install --output-root=/private/check-runs \
+  --only=native_recovery_glow_check,compose_check,game_session_check --jobs=2
+CHECKS_TEST_TMPDIR=/private/check-test-tmp \
+  python3 -m unittest discover -s /path/to/engine/tools -p test_checks_runner.py
+```
+
+Create an explicit writable test scratch directory outside the source checkout
+and owned install; `CHECKS_TEST_TMPDIR` (or explicit `TMPDIR`) is required.
+Controls refuse implicit/system `/tmp` scratch and clean only their own unique
+child directories. The runner respects `GODOT` or explicit `--godot=EXECUTABLE`;
+ordinary launch retains the same environment-selected executable.
+
+`--only` accepts exact `_check` stems (repeatable or comma-separated), not
+substring matches; unknown/duplicate names and names outside `--profile` refuse.
+Profiles are `all`, `headless`, `graphical`, and `protocol` (authored
+`scenario_checkpoint_check` and `quaternion_control_check`). With no selection,
+`--checks` still selects **every** check, including known failures. The three
+graphical consumers (`script_presentation_check`, `hero_death_check`, and
+`native_recovery_glow_check`) use Forward+/Vulkan and qualified atomic
+`xvfb-run -d`, with explicit Dummy audio; there is no unsafe `-a` or
+dummy-headless graphics fallback. Dummy audio is recorded in the scope and
+does not qualify playback; isolated graphical component checks do not need a
+desktop ALSA device. Unexpected audio errors are still failures. Full selection
+requires the actual current absolute encounter snapshot passed after `--`, as
+`-- --hero-death-input=/private/current-before-death-snapshot.json`, described
+below. The runner checks its existence; the real consumer admits its
+contract and owned-install compatibility. It does not synthesize a fixture.
+
+`START` and `DONE`/`FAIL` report every process and its log. Each fresh `checks-*`
+run contains `summary.json`, per-check `process.log` (complete combined stdout
+and stderr), `result.json`, and private HOME/XDG/TMPDIR/output directories.
+JSON records exact commands, selected/not-selected scope, source hashes
+(including dirty authored source), executable hash/version, install path,
+exit code, diagnostics, timeout and observed duration. Selected checks alone
+contribute verdicts: excluded checks are not PASS. Nothing asserts an ordinary
+player-route, native parity, or replacement full-suite qualification.
+
+Defaults are strict: **SCRIPT ERROR/ERROR fails even at exit0**. For an
+intentional negative input, explicitly repeat
+`--expect-diagnostic='NAME_check=ERROR: exact diagnostic line'` once per expected
+occurrence. The policy belongs only to that selected check and must match the
+whole stripped diagnostic line; a missing/extra occurrence or any other error
+fails. SCRIPT ERROR assertions cannot be admitted as expected refusals. An
+expected refusal remains visible as `EXPECTED_REFUSAL`, not PASS; nonzero exits
+and timeouts always fail. There is no automatic policy or known-failure
+exclusion. A successful classified run can exit0 but its summary separately
+counts expected refusals.
+
+`--timeout=300` is the default per-check deadline. `--jobs=1` is the default;
+bounded `--jobs=2` through8 runs only headless checks concurrently, each with
+isolated user scratch. Graphical checks remain serial within the run and own
+atomic Xvfb displays across runs. Timeout termination targets only the child's
+owned process group. **All consumer arguments must follow `--`**; options before
+it are parsed strictly, so a typo such as `--onyl` refuses before any process or
+artifact creation, rather than silently running the suite. For example,
+`-- --pe-exe=/path/to/owned/Sacred.exe` forwards that raw consumer argument.
+The explicit install cannot be overridden through forwarded arguments. Known
+Main/Drive output flags must use private relative or `user://` paths, never
+absolute external paths, `res://`, or parent traversal. Relative paths resolve
+in that check's owned working directory. A forwarded Drive/shot request with no
+explicit output receives a private per-check `--drive-out`, not Drive's shared
+legacy `/tmp` default. Ordinary scenario captures retain their separate runner.
+
+
+**Historical bounded qualification, 2026-10-10:**102 component scripts complete:
+99 headless and3 actual Forward+/Vulkan consumers;27 Python scenario regressions
+pass. This is component/source qualification, not native frame/audio/C5 parity.
+The headline/fade/cinematic framebuffer check requires Xvfb and the shipping
+renderer; `run.sh --checks` launches that check graphically rather than claiming
+dummy-headless pixels as proof. The actual CLI paused-help/continuation surfaces
+are separate private acceptance captures, not implied by the component total.
+Twenty-two intentional negative-input diagnostics are retained and classified;
+exit0 with unexpected script errors is a failed qualification.
+
+
 ~~**All 43 pass, and every one needs nothing but the retail install** —
 measured by running the loop below end to end on 2026-08-25.~~
 **STALE since before 2026-09-01:** `clip_layout_check` is RED on master —
@@ -43,9 +126,110 @@ inspected wolf idle/walk/run poses. A whole-scene score cannot substitute for
 these checks: the default benchmark contains no wolf.
 
 The obsolete family/rectangle `interior_swap_check` and
-`footprint_bind_check` were removed with that renderer. `door_transition_check`
-now invokes the production door handler, including raw-zero preservation
-while stationary, instead of duplicating its algorithm; its targeted run passes.
+`footprint_bind_check` were removed with that renderer.
+~~`door_transition_check` qualified the production door handler.~~
+**2026-10-06 correction:** that handler still synchronously teleported from a
+rectangle/nearest-floor guess. It and its implementation-only check are removed.
+`navigation_command_check` rejects pre-tick door/stair displacement; support
+and boundary checks exercise actual collision-swept travel, resolved facing,
+same-cell/fractional arrival, rejected goals and direct/live contact parity.
+`actor_admission_check` catches an unprivileged actor crossing a native class2
+blocker while retaining actual class0 movement. Native privilege/effect and
+coordinate-override branches remain unqualified. Nonfocus support controls
+use admitted authored door/STEP cells, distinguish relation-only ordinal
+retention, verify actual exterior draw phases and snapshot identity, and keep
+focus raw trigger state unchanged.
+
+Ordinary KiTalk consumers in `talk_command_check` and `dialogue_check` cover
+stored integer XY (not float32 cell-adapter truncation), retained raw final
+targets, primary handoff before secondary travel, and movement failure versus
+explicit supersession. The session consumer uses the installed novice binding;
+the arithmetic traversal control mounts an open admission grid. Pending talk
+and queued/active dialogue ownership must survive JSON restore. These controls
+do not establish native A* tie ordering, the exact approach trajectory, or
+source-frame/elapsed cadence parity; they never fit an endpoint or shrink the
+body-table radius.
+The ordinary clear-ray consumer checks actual Sim displacement before/after
+the near-cell path branch and a blocked adjacent corner that must retain
+obstacle routing. The authored creation and departed-cell history consumers
+catch their distinct integer-position mistakes; elapsed replay preserves the
+exact path cursor and residues across JSON restore. These checks do not
+substitute for the unchanged native timeline or strict full-frame comparison.
+`player_input_release_check` moves the installed hero on actual support, holds
+and releases real Input state, then requires a new short-click destination to
+physically arrive under repeated Main hardware reconciliation. It retains the
+held negative and released winddown; the complete consumer fails before the
+live-intent guard and passes after it. Earlier incomplete owner fixtures are
+not causal evidence.
+`dialogue_pause_input_check` consumes the installed acknowledgement, pauses the
+actual input owner, releases behind the menu and activates Continue. Its real
+JSON save/restore retains source pause/FIFO and rejects stale acknowledgement;
+hardware-up reconciliation cannot clear a currently held or visible source
+dialogue. Neither isolated control qualifies ordinary cold process Load.
+
+`game_session_check` roundtrips the actual native float recovery timer and
+rejects missing, nonnumeric, negative or nonfinite timers without replacing
+live owners. Constructor defaults are not an all-integer save schema.
+`hero_death_check` is a graphical Main consumer: pass
+`--hero-death-input=/private/current-before-death-snapshot.json`. It requires an
+actual current encounter capture and its owned retail install; no fixture or
+asset is bundled. The check activates normal Continue after cold admission,
+observes source recovery, then checks next-tick support/cutaway, once-only
+gold/history and cold/repeated-death continuation. `run.sh --checks` routes it
+through Xvfb/Forward+, not dummy-headless presentation.
+The recovery consumer waits for the real armed robber's native retirement
+before its cold candidate, so a container missing saved equipment revision
+history cannot pass merely because every corpse is still live. Pickup controls
+use actual carried retail instances, session drop and source LOS/class-remap
+owners; source-ref0 geometry/debug items are not pickup fixtures.
+`actor_fx_pick_check` builds the existing shared model/FX painter entries and
+requires the real model rectangle to survive a preceding corpse-FX command.
+Target picking selects packet kind before accessing model/capture fields;
+corpse FX remain in the painter stream but are not creature interaction boxes.
+`ambient_callback_check` executes both installed sector50,38 FillSector records
+and verifies that a pre-bound consumer draws from the current committed stream
+after each population boundary. It fails if the session replaces the ambient
+owner or leaves a consumer on an old RNG state.
+`native_recovery_glow_check` exercises the real ModelCanvas on Forward+/Vulkan:
+zero-alpha RGB adds once; overlapping channels add in encoded space and clamp;
+nonuniform UVs repeat; nearer geometry occludes; retirement restores the base.
+Native partial-alpha body pixels retain encoded MIX/coverage, including cutout
+pixels with additive RGB and alpha0. The test reaches the paired GPU conversion
+and mesh-instance target tag, not merely a standalone overlay pointer.
+`run.sh --checks` runs it graphically. Current qualification is single-sample;
+native raster/equal-depth/per-write integer rounding remain separate limits.
+
+
+
+
+
+**2026-10-07, historical:** the integrated explicit-LGP/Gold RUS2.28 PE run returns
+**95 pass, 0 fail**. The earlier94-pass/1-fail contact run crossed an actual
+class2 obstruction; the contact fixture now uses an admitted contiguous
+approach while retaining its physical displacement/direction assertions.
+Real graphical input keeps blocked-destination refusal separate from admitted
+short-release travel, requires direct physical motion, then checks release
+quiescence. FIFO/raw-admission/current-color lifetime,1280-frame pan/reverse and
+full-per-quad culling controls require Forward+/Vulkan and remain separate from
+the headless total. None certifies frozen native C1/C2 or full-frame parity.
+
+**2026-10-09, latest:**101 component checks complete with exit0 and no unexpected
+script/assertion/runtime errors. Four checks intentionally retain refused-input
+diagnostics; the suite is not qualified by hiding all stderr. The native novice
+check now uses installed quest1's real creation/Goto route and saves on both
+sides of the doorway. Native wear checks cover actual default headwear,
+definition/descriptor aliases, wrong bodies, unknown payloads and missing bones;
+the two standalone composition roots are freed after their controls.
+The graphical dense six-pixel pan/reverse fixture now passes1280/1280 frames,
+with at most two owned generations. Independent per-tile submission compares
+whole compositor/display frames against batched A/B/A opaque/alpha ordering.
+`sector_scheduler_check` exercises the actual installed six-NPC Enter body,
+disk restore, unchanged count/ID watermark on same-sector load, genuine
+leave/re-entry, unsupported-hook refusal and malformed lifecycle rejection
+without live-state replacement. The actual rendered CLI load/walk keeps13
+actors and all12 NPC views. Native C1/C2, ordinary save/load UI and the complete
+approved C5 reward/equipment continuation remain unqualified.
+
 
 This file used to say that `pax_check` was the exception, needing a
 third-party `$SACRED_CHARS` corpus and exiting 1 without one. That stopped

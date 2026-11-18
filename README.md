@@ -8,11 +8,14 @@ this repository. Without a legally obtained copy of the game it does nothing.
 
 ## Status
 
-Public **development snapshot**, not a released game and not a completed
-0.0.1. The approved release target is the
-[playable Seraphim retail slice](docs/milestone-0.0.1.md): start → walk →
-talk/quest → real combat → loot/equip → save → restart/load → continue,
-with retail-matched presentation and consequences along that bounded route.
+Public **development snapshot**, not a released game or a retail-parity
+certificate. The source now supports a bounded Seraphim journey through
+movement, dialogue/quest progression, combat, generated loot, equipment,
+engine-owned Save and fresh-process Load/Continue.
+
+See [current development status](docs/development-status.md) for the supported
+entrypoints, recent verification and known limitations. Older milestone and
+planning documents are historical; they do not certify the current tree.
 
 Current code is substantially newer than the original world viewer, but
 components, ordinary controls and retail acceptance are different claims:
@@ -21,34 +24,26 @@ components, ordinary controls and retail acceptance are different claims:
 |---|---|---|
 | Retail resources/world | Runtime readers, sector streaming, terrain/statics, interiors and native-style floor composition | Complete scene breadth, actor visibility and strict full-frame parity |
 | Models | Granny meshes/poses/animation, equipment rendering, all eight class body mappings including native Vampiress day body | Complete action/equipment/form selection, opening chronology or all class tutorials |
-| Movement | Click/drag commands, fixed-tick simulation, actor registry, path windows and camera follow | Complete Gold admission and continuous retail-equivalent travel |
+| Movement | Click/direct-held commands, elapsed-time native integer movement, actor registry, path windows and camera follow | Complete Gold admission and frozen native C1 chronology |
 | Character/session | Template-derived HP, item instances, progression commands and content-bound state owner | Complete authoritative equipment/stat/action state |
-| Combat | Recovered hit/damage kernels, two-sided demonstration brains and reward/loot APIs | Native quest causality, full damage channels, retail ranges/cadence/arts and ordinary encounter coverage |
-| Inventory | `I` opens a text listing; ownership/transfer APIs exist | Retail grid, ordinary pickup/equip/use controls and correct listing filters |
-| Scripts/dialogue | Expanded VM, selected-class bootstrap, real dialogue/choice components and queued-talk helper | Ordinary talk input, durable task/sector lifecycle and the complete Seraphim conversation→quest route |
-| Persistence | CLI engine-owned JSON save/load with exact content identity and dialogue state | Ordinary save/load UI and complete restart/continue correctness |
-| HUD/audio | Retail sheet taskbar, health/art updates, sector/fight music and script-sound paths | Complete actionable HUD, portrait/journal/compass, audio-event parity |
-| Movies | Explicit CLI playback and display/audio probe using user-local conversion | Normal menu/script/world-return integration or full cinematic coverage |
+| Combat | Ordinary six-robber quest9 melee/death/reward/natural-generation route, with once-only source callbacks | Native cadence/arts, strict presentation and full encounter coverage |
+| Inventory | Owned-instance backpack grid, class equipment panel, equip/unequip/drop and model previews | Persisted grid positions, complete tabs/socket/gold controls and exact clicked-slot assignment |
+| Scripts/dialogue | Installed tutorial/NPC callbacks, ordinary actor-pick/talk approach, source FIFO and durable acknowledgement presentation | Complete campaign/task lifecycle, quest encounters and full native chronology |
+| Persistence | Schema17 engine JSON; ordinary Save/Exit, fresh Load/Continue and transactional refusal paths | Retail save interchange and native continuation equality |
+| HUD/audio | Retail-backed taskbar, portraits, journal/compass, world/overview maps, recovery indicators, music and script speech | Complete presentation/annotation coverage and audible native chronology |
+| Menus/movies | Retail-backed main-menu and loading-screen presentation, campaign/load/options flows and explicit movie playback | Complete character-selection/cinematic coverage, menu audio and all retail effects |
 | Mods/cache | Data-only whole-file profiles, exact identity, early mounting and source-keyed derived texture caches | Record merges, media replacements, executable mods or hot reload |
 
-Fresh production verification on 2026-10-05 reached the 1024×768
-Forward+/Vulkan Seraphim world, accepted a movement click and opened the `I`
-panel. The actual frame still obscured the hero and showed a text-only empty
-inventory. This run used Dummy audio with retail sound muted, so it proves no
-audible playback. Source inspection also found unwired ordinary talk/pickup,
-demonstration combat inputs and incomplete composite save continuation.
+Recent maintained verification: **135 headless checks passed**, with two
+explicit fixture-dependent expected refusals; graphical UI, script
+presentation and recovery-glow checks also passed. These are bounded local
+results, not a promise that every supported class/campaign or every graphical
+fixture passes. The private artifacts and owned retail input are not included.
 
-A fresh source checkout imported and passed **87/87 component checks** with
-explicit LGP install and optional Windows Gold UI-table fixture on 2026-10-05.
-An actual intro-media probe produced two changing frames, mixer peak 0.537200
-and a clean skip return. Neither establishes the missing gameplay journey.
-
-The [milestone contract](docs/milestone-0.0.1.md) records these blockers and
-the acceptance gates. No passing check count, improved start-scene ratchet or
-isolated model render is a claim of 1:1 gameplay. Full campaigns, other-class
-qualification, multiplayer and retail world-save interchange are outside
-0.0.1. See [tooling and verification](docs/tooling.md) before treating a
-research harness as a release gate.
+Performance remains unfinished: sector entry and some simulation updates can
+stall; deferred non-corpse rigs may appear a few frames after sector entry.
+See [provisional presentation limits](docs/parity-ledger.md). No passing check
+count is a claim of 1:1 gameplay or a release-quality frame-time budget.
 
 ## Start here
 
@@ -72,9 +67,12 @@ godot --path . -- --install=/path/to/sacred
 ```
 
 `run.sh` wraps this. Pass `--install` explicitly on a fresh checkout; later
-runs may use `Sacred.find_install()`'s remembered path. `./run.sh --checks`
-runs the existing component gates under a timeout and prints `PASS=n FAIL=n`;
-some require additional private retail fixtures. `--layers` runs
+runs may use `Sacred.find_install()`'s remembered path. Component verification
+requires `./run.sh --checks --install=/owned/install --output-root=/private/check-runs`;
+optional `--only=EXACT_check[,EXACT_check]` selects a focused scope. It retains
+complete private logs/JSON, streams START/DONE/FAIL and rejects unexpected
+diagnostics even at exit0. Consumer-specific fixture flags follow `--`.
+Some checks require additional owned fixtures. `--layers` runs
 `parity/verify.gd`; `--flags` lists parsed flags. See the tooling document
 for corpus requirements and the limits of each gate.
 
@@ -90,22 +88,75 @@ with an error instead of silently substituting another class. All eight class
 body mappings now include the Vampiress's native day body, `VLADY_D.GRN`
 (class/type 6). `VLADY_N.GRN` is her second form, not a ninth selectable class.
 This does not establish day/night transformations or completed tutorials.
-Selected-class dialogue now bootstraps, but ordinary talk and completed
-in-world quest/dialogue journeys remain unqualified.
-Encounter statistics and combat arts use that same selected template (or
-`--hero=<pax>` import), and encounter scripts use the selected campaign tree.
-The fixed demonstration quest is still not a complete campaign quest scheduler.
+Selected-class dialogue bootstraps. The bounded Seraphim tutorial → novice
+acknowledgement → quest9 transition now runs through ordinary UI and unchanged
+frozen inputs; campaign breadth and native full-frame chronology remain unqualified.
+`--fight=N` is now refused. The obsolete quest74 arithmetic encounter,
+invented attack range/cooldown, constant damage and guaranteed-first loot path
+are removed. A normal New Game run completes the unchanged21-input tutorial/
+novice opening, fights all six original `tot1` robbers, naturally generates,
+acquires and equips real instances, then uses visible Save and Exit controls.
+The actual process exits0. Its final state is291XP/5000gold with the hero alive
+at1HP, all six victims retired and both generated equips retained. Quest9
+correctly remains running after six callbacks; no seventh call or completion
+is fabricated. Fresh ordinary Load/Continue, real held/released travel and a
+second same-slot Load/Continue preserve those consequences without duplicates.
+This is bounded interaction/state evidence, not native full-frame/audio parity.
+Wrong-profile/class/schema and malformed item-owner files refuse through the
+ordinary Load control, preserving every live owner and complete paused state.
+Sector NPC/wildlife births use canonical source ownership and derived profiles.
+Release reconciliation reads live direct intent, not the last movement phase,
+so a released held walk cannot continually cancel its next destination, talk
+or attack. Native float32 press-age can still select destination rather than
+direct mode; qualification must observe that branch without forcing the clock.
+
 
 `--save=<file.json>` and `--load=<file.json>` use engine-owned session saves,
-not retail `gameNN.pak` files. Schema-4 saves carry the hero class, progression,
-items, trigger states, dialogue/NPC bindings and exact content-profile identity.
+not retail `gameNN.pak` files. Schema17 saves carry hero class, progression,
+realized item payloads, trigger/dialogue/NPC state, support identity, native
+movement, sampled/requested controls, source references and once-only lethal
+ledgers, corpse/FX lifetimes and recovery generations, sector lifecycle and
+source command lifetime. Native recovery's `action104` is a finite nonnegative
+float timer; restore rejects missing or malformed timers without replacing
+live owners.
+Ordinary startup and cold Load keep input/source time paused until the existing
+world compositor has presented a complete floor frame and restored live FX are
+admitted to that frame. Source recovery retains its admitted actor support
+through the next simulation tick and applies the source-gated destination
+cutaway; its derived profile is computed from the same committed full flags.
+Retired actors keep their complete source identity and profile/equipment history.
+Restore stages that saved revision history on a temporary item container before
+validating retired profiles; it never substitutes revision0 or mutates live
+owners to make a candidate pass.
+Recovery action4 now draws the actual posed body/gear with the mounted native
+glow texture; action5 uses its source-defined alternating timer bands and
+action0 removes the pass. The actor-local overlay reuses the same mesh/Skin/
+affine palette and persists no render resources or extra clock. Actual normal
+mid-glow Load preserves the complete paused source packet before Continue.
+Private model targets now bracket transparent drawing with encoded/linear GPU
+conversion. Recovery adds encoded RGB while preserving body coverage alpha;
+same-channel, saturation, partial-alpha and cutout controls exercise that path.
+Current graphical verification uses Forward+/Vulkan. Other rendering backends
+are not qualified by those results. Cold recovery checks and ordinary route
+observations do not establish native
+recovery-glow, complete generated-item appearance or full-frame/audio equality.
+Consumed dialogue stores owned resource/callback identities, not rendered UI;
+restoring a paused acknowledgement rebuilds its choices without replaying the
+opening procedure or rewards. Fragment saves use schema8.
+Motion clocks and replay elapsed intervals preserve exact float64 bits.
+Older snapshots without those required fields refuse rather than guessing.
 Launch with the matching `--class` and the same selected mod packages/content
 when loading. Class/profile mismatches refuse before live state is replaced.
 Older identity-less saves are refused rather than guessed into new numeric
 definitions. For example, use `--class=type_npc_zwerg` for saving and loading
 a Dwarf, and retain the same `--mod` selection.
-Composite continuation is not yet qualified: durable tasks/combat clocks,
-actor-ID gaps and malformed-state transactionality remain release blockers.
+The session owns both the current sector and canonical visited-sector history:
+loading its current sector is not a new `Enter` event. Two fresh rendered CLI
+load/walk runs preserve13 actors, all12 NPC views, next actor ID14 and119HP.
+Ordinary click walking continues. The earlier13→19 duplication is repaired;
+its six NPCs came from `Enter`, not `Init`. A genuine leave/re-entry still runs
+`Enter`. This bounded component witness is separate from the current ordinary
+six-victim/natural-equipment Save/Exit/Load/Continue evidence and native C5 equality.
 
 Repeat `--mod=<directory>` to select data-only packages. A package's `mod.json`
 declares an ID/version, exact-version dependencies, and logical runtime files:
@@ -135,11 +186,11 @@ same-size byte changes produce a new identity. This conservative startup I/O
 has not been qualified as a performance guarantee. Mounted inputs must remain
 unchanged for the session; changing content requires restart, not hot reload.
 
-Windowed startup shows a live verification status while one owned worker
-hashes private file inputs. The main thread mounts the result only after
-joining; no gameplay reads a partially resolved profile. Closing during
-verification joins the worker before teardown. Headless batch startup remains
-synchronous so existing `--quit-after` frame contracts are preserved.
+Windowed startup presents a retail-backed loading screen while an owned worker
+hashes inputs. The main thread joins it before mounting the result; closing
+during verification also joins the worker. Gameplay stays paused until the
+initial world frame and restored effects are ready. Headless batch startup
+remains synchronous.
 
 Decoded terrain textures are cached under `user://tex-cache/v2/`. Entries are
 keyed by the source texture bytes and cache/decoder version, so replacing an
@@ -170,7 +221,7 @@ drive.gd       --drive=/--shots=: scripted input and timed captures
 debug_overlay.gd  the F3 developer overlay (owns a _process, so not a view/ file)
 movie_player.gd  media lifecycle controller (owns a _process; not in view/)
 formats/       the runtime readers, one file per retail format
-world/         the fixed-tick simulation: actors, movement, walkability, replay
+world/         elapsed-time simulation: actors, native movement/motion, walkability, replay
 view/          rendering: sector streaming, Granny models, player, cursor
 parity/        verify.gd and grnwalk.gd -- what the Python side is diffed against
 checks/        single-purpose gates, all sharing check.gd
@@ -187,7 +238,7 @@ shaders/       encoded floor composition, spatial objects, actors and liquids
 | `debug_overlay.gd` | The developer overlay: resolution, framerate, camera and mouse cell, player, sim tick, sector residency, draw calls and memory. **F3** toggles it; `--overlay` starts it shown so a `--shot=`/`--drive` capture can carry it. Hidden by default, so a run that never presses F3 photographs exactly what it photographed before. Not in `view/` — it owns a `_process`. |
 | `movie_player.gd` | The asynchronous conversion/playback/return controller. Owns its per-frame lifecycle outside the passive `view/` layer. |
 | `drive.gd` | `--drive=`/`--shots=`: plays a timeline of scripted input and captures at stated milliseconds. Speaks the retail autopilot's own `ms verb args` grammar, so one script drives both engines. Refuses `--shots=` at anything but 1024×768 — the only size retail can be captured at. Front-ended by `tools/drive/session.sh`. |
-| `world/` | Simulation: `sim.gd` fixed-tick loop, actor registry and state, movement, path windows, walkability, interiors, record/replay. |
+| `world/` | Simulation: one elapsed-time update per `sim.gd::advance()`, actor registry/state, native integer movement and authored motion controls, path windows, walkability, interiors and exact record/replay. |
 | `view/` | Rendering and passive presentation: streaming, Granny/player/cursor views, rig placement and the inventory panel. |
 | `parity/` | [`verify.gd` and `grnwalk.gd`](parity/) — the two scripts the Python side diffs against. |
 | `checks/` | [Single-purpose gates](checks/), all sharing `check.gd`. Each answers one question against the retail data. |
@@ -237,5 +288,5 @@ Sacred or Sacred Gold.
 ## Legal
 
 Sacred and Sacred Gold are the property of their respective rights holders.
-This project is an unaffiliated, clean-room reimplementation of the engine
-that reads data the user already owns. No game data is included here.
+This project is an unaffiliated reimplementation that reads data the user
+already owns. No game data is included here.
