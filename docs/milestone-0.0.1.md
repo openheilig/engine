@@ -144,6 +144,23 @@ chronology, full-frame presentation, audible/event parity, complete support/
 trigger coverage and final repeat/package admission. Correct oracle plumbing
 and recovered native causality do not authorize `v0.0.1` or a 1:1 claim.
 
+### C0–C1 held-input witness
+
+The ordinary Bronze route now reaches the ready opening with no hero
+animation control and reaches the frozen chapel-exit position and exterior
+support. The four original checkpoint pairs are presented and comparable,
+but strict qualification still fails. Independent native repeats with the
+same authored input deadlines do not reproduce the exact approach or exit
+position every time; the frozen capture lacks its per-update clock sequence.
+Neither a later repeat nor a nearest-position frame replaces it.
+
+The exterior population also has a distinct source difference. The LGP
+view coordinator `80DB27C` initializes the resident nine-sector window,
+then enters newly resident sectors and exits removed sectors in slot order.
+The native opening enters the southern neighbor before the hero crosses
+into it. `GameSession.enter_sector` currently executes only the hero's
+current sector; rendering neighboring terrain does not execute its hooks.
+
 ## GitHub tracking
 
 [Milestone 0.0.1](https://github.com/openheilig/engine/milestone/1) remains open.
