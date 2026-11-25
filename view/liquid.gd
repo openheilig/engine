@@ -28,6 +28,7 @@ extends RefCounted
 
 const Pak := preload("res://formats/pak.gd")
 const LIQUID_SHADER: Shader = preload("res://shaders/liquid.gdshader")
+const REFLECTION_SHADER: Shader = preload("res://shaders/liquid_reflection.gdshader")
 
 ## Per-record fields, from the initialiser described above.
 ##   stem        the TGA family; B_WATER holds three slots (0, 1, 13), which is
@@ -74,6 +75,7 @@ var _reflection_uvs := _build_uvs(2)
 
 var _pak: Pak
 var _cache: Dictionary = {}   ## material id -> ShaderMaterial (null when unbuildable)
+var _reflections: Dictionary[int, ShaderMaterial] = {}
 
 
 func _init(texture_pak: Pak) -> void:
@@ -113,6 +115,22 @@ func material_for(id: int, checkpoint: Callable = Callable()) -> ShaderMaterial:
 		return null
 	_cache[id] = mat
 	return mat
+
+
+func reflection_for(id: int, checkpoint: Callable) -> ShaderMaterial:
+	if _reflections.has(id):
+		return _reflections[id]
+	var surface := await material_for(id, checkpoint)
+	if surface == null:
+		return null
+	# Retain the existing texture selection until the native binding is
+	# verified. Share the decoded layers; only the blend equation changes.
+	var material := ShaderMaterial.new()
+	material.shader = REFLECTION_SHADER
+	material.set_shader_parameter(&"frames", surface.get_shader_parameter(&"frames"))
+	material.set_shader_parameter(&"frame_count", surface.get_shader_parameter(&"frame_count"))
+	_reflections[id] = material
+	return material
 
 
 func _build(id: int, checkpoint: Callable) -> ShaderMaterial:

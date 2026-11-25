@@ -926,8 +926,12 @@ func _build_sector(gx: int, gy: int, job: Dictionary) -> MeshInstance3D:
 				return null
 			if (set[4] as PackedInt32Array).is_empty():
 				continue
-			var material: ShaderMaterial = await _liquid.material_for(
-				set[0], _build_checkpoint.bind(job))
+			var checkpoint := _build_checkpoint.bind(job)
+			var material: ShaderMaterial
+			if reflection:
+				material = await _liquid.reflection_for(set[0], checkpoint)
+			else:
+				material = await _liquid.material_for(set[0], checkpoint)
 			if not await _build_checkpoint(job):
 				return null
 			if material == null:

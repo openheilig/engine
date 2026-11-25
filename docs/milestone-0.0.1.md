@@ -208,6 +208,13 @@ exit position, support, HP and motion matched. The strict comparison
 still refused: 55,305 opening and 229,257 chapel-exit pixels differed,
 and the intermediate novice positions did not match the frozen run.
 
+Liquid reflections now add RGB before the ordinary alpha-blended water
+pass, matching LGP `80E3F34`/`83B4232`. The Forward+/Vulkan compositor
+check verifies that zero texture alpha does not suppress reflection RGB,
+and that both static objects and actors still draw above the liquid.
+The reflection texture binding and ambient-light inputs are not yet
+matched frame-for-frame.
+
 Private PCM captures now cover both engines. The owned menu and woodland
 ambience tracks were identified in both mixes; the steady reference windows
 agree in gain to about 0.001 and correlate above 0.99. The native mix used

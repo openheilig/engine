@@ -5,6 +5,7 @@ const Floor := preload("res://view/floor_view.gd")
 const Capture := preload("res://view/model_canvas.gd")
 const Model := preload("res://view/model_view.gd")
 const LiquidShader := preload("res://shaders/liquid.gdshader")
+const ReflectionShader := preload("res://shaders/liquid_reflection.gdshader")
 var floor_view: Node3D
 var camera: Camera3D
 
@@ -47,19 +48,19 @@ func _run() -> void:
 	var phases: Array[Vector3i] = [Vector3i(0, -1, 0)]
 	floor_view.set_actor(actor, capture, 1, 1, phases)
 	await _frames()
-	_check_scene(Color(0.25, 0.5625, 0.3125), "cross-sector reflection/water FIFO")
+	_check_scene(Color(0.175, 0.525, 0.35), "cross-sector additive reflection/water FIFO")
 	for x: float in [20.0, -20.0, 270.0, 0.0]:
 		camera.position.x = x
 		await _frames()
 		if x != 270.0:
-			_check_scene(Color(0.25, 0.5625, 0.3125), "cached/rebuilt pan %s" % x)
+			_check_scene(Color(0.175, 0.525, 0.35), "cached/rebuilt pan %s" % x)
 	floor_view.remove_sector(1)
 	await _frames()
-	_check_scene(Color(0.5, 0.25, 0.75), "sector retirement retains first material")
+	_check_scene(Color(0.225, 0.05, 0.7), "sector retirement retains first material")
 	_set_sector(1, 1, Color.GREEN)
 	floor_view.set_objects(1, _object(Vector3i(3, 2, 0), Vector2(24, 0), Color.BLUE))
 	await _frames()
-	_check_scene(Color(0.25, 0.5625, 0.3125), "sector reload restores global water order")
+	_check_scene(Color(0.175, 0.525, 0.35), "sector reload restores global water order")
 	# Native timer buckets change the retained water draw, not its geometry.
 	var animation := ShaderMaterial.new()
 	animation.shader = LiquidShader
@@ -110,15 +111,16 @@ func _frames() -> void:
 
 func _set_sector(key: int, cell_x: int, color: Color) -> void:
 	var reflected := ShaderMaterial.new()
-	reflected.shader = LiquidShader
-	reflected.set_shader_parameter(&"frames", _textures([Color.RED]))
+	reflected.shader = ReflectionShader
+	# A native ONE/ONE pass adds source RGB even with zero source alpha.
+	reflected.set_shader_parameter(&"frames", _textures([Color(1, 0, 0, 0)]))
 	reflected.set_shader_parameter(&"frame_count", 1.0)
 	var water := ShaderMaterial.new()
 	water.shader = LiquidShader
 	water.set_shader_parameter(&"frames", _textures([color]))
 	water.set_shader_parameter(&"frame_count", 1.0)
-	var payload: Array[Dictionary] = [_liquid(reflected, true, cell_x, 0.5), _liquid(water, false, cell_x, 0.5)]
-	floor_view.set_sector(key, _textures([Color.WHITE]), _quad(512, Vector2.ZERO, -10), [],
+	var payload: Array[Dictionary] = [_liquid(reflected, true, cell_x, 0.25), _liquid(water, false, cell_x, 0.5)]
+	floor_view.set_sector(key, _textures([Color(1.0, 0.2, 0.1, 0.4)]), _quad(512, Vector2.ZERO, -10), [],
 		PackedInt32Array([cell_x, 0, 0]), PackedInt32Array(), payload)
 
 func _liquid(material: ShaderMaterial, reflection: bool, cell_x: int, alpha: float) -> Dictionary:
