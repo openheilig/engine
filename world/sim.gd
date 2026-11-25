@@ -348,6 +348,9 @@ func _track_destination(tracked: ActorState) -> Dictionary:
 ## arithmetic, but only held/local travel uses the near-target admission scan.
 func _step_actor(a: ActorState, dt: float) -> void:
 	a.ticks_simulated += 1
+	if int(a.native_runtime.get("secondary", 0)) == 7:
+		a.movement_phase = 0
+		return
 	if a.native_pursuit.moving():
 		_step_pursuit(a, dt)
 		return

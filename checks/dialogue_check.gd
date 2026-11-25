@@ -282,6 +282,19 @@ func _before_movement_handoff(session: GameSession, target_id: int) -> void:
 		"before-movement handoff queues actual NPC dialogue without spending secondary travel")
 	expect(session.snapshot()["script_lifetime"]["talk"]["target_id"] == target_id,
 		"dialogue enqueue cannot prematurely complete primary/secondary talk ownership")
+	expect(hero.native_motion.queued == 177 and hero.native_motion.queued_repetitions == 10000,
+		"ordinary novice handoff installs the hero's long-running native TALK control")
+	var opened: Dictionary = session.dialogue_runtime.open(request["handle"])
+	if expect(opened.get("ok", false), "real novice owns the handed-off conversation"):
+		session._after_talk_tick()
+		session.sim.tick_once(session.registry, hero.cell, 0.25)
+		session.sim.tick_once(session.registry, hero.cell, 0.016)
+		expect(hero.native_motion.sample_active == 177 and hero.native_movement.world_position == before,
+			"visible conversation samples TALK after its blend without moving the hero")
+		session.dialogue_runtime.close()
+		session._after_talk_tick()
+		expect(hero.native_motion.queued == 2 and hero.native_runtime["secondary"] == 0,
+			"retiring the actual presentation releases TALK and requests ordinary idle")
 	session.sim.walk = original_walk
 	session.sim.path_window = original_path
 	session.sim.focus_actor_id = original_focus

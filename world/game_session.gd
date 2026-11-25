@@ -236,6 +236,8 @@ func cancel_talk() -> void:
 		if not str(_dialogue_requests[i]["handle"]).is_empty():
 			_dialogue_requests.remove_at(i)
 	if _talk != null and _talk.pending():
+		_end_talk_control(registry.get_actor(_talk.hero_id))
+		_end_talk_control(registry.get_actor(_talk.target_id))
 		_talk.cancel()
 		_stop_talk_movement()
 	_sync_talk_action()
@@ -268,6 +270,8 @@ func _before_talk_tick(actor_id: int) -> void:
 	match result["outcome"]:
 		"open":
 			_stop_talk_movement()
+			_begin_talk_control(hero)
+			_begin_talk_control(actor)
 			var index := int(entry["dialogue"])
 			enqueue_dialogue(str(dialogue_runtime.definitions[index]["name"]), actor.id, handle)
 		"approach":
@@ -282,8 +286,33 @@ func _before_talk_tick(actor_id: int) -> void:
 			error = str(result["error"])
 			_stop_talk_movement()
 		"cancelled", "completed":
+			_end_talk_control(hero)
+			_end_talk_control(actor)
 			_stop_talk_movement()
 	_sync_talk_action()
+
+func _begin_talk_control(actor: ActorState) -> void:
+	if actor.native_motion == null or actor.native_runtime.is_empty():
+		return
+	var reason := actor.native_motion.enter_native_talk(actor.native_type,
+		float(actor.native_runtime["multiplier713"]))
+	if not reason.is_empty():
+		error = reason
+		return
+	actor.native_runtime["secondary"] = 7
+	actor.native_runtime["state336"] = 7
+	actor.native_runtime["state338"] = 1
+
+func _end_talk_control(actor: ActorState) -> void:
+	if actor == null or int(actor.native_runtime.get("secondary", 0)) != 7:
+		return
+	actor.native_runtime["secondary"] = 0
+	actor.native_runtime["state336"] = 0
+	actor.native_runtime["state338"] = 1
+	if actor.native_motion != null:
+		var reason := actor.native_motion.enter_native_idle()
+		if not reason.is_empty():
+			error = reason
 
 func _talk_destination(actor_id: int) -> Dictionary:
 	if _talk == null or not _talk.pending() or actor_id != _talk.hero_id:
@@ -329,6 +358,9 @@ func _after_talk_tick() -> void:
 	var active: bool = dialogue_runtime != null and dialogue_runtime.owner_id == _talk.target_id \
 		and not dialogue_runtime.active_definition.is_empty()
 	_talk.dialogue_tick(queued, active)
+	if _talk.secondary in ["talk_completed", "failed"]:
+		_end_talk_control(registry.get_actor(_talk.hero_id))
+		_end_talk_control(registry.get_actor(_talk.target_id))
 
 ## Composite restore validates FIFO/presentation ownership before replacing
 ## any live owner. Called after the Talk shape validator has admitted state.

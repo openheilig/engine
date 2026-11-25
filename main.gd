@@ -444,6 +444,7 @@ var _sector_env := {}                                ## the current sector's env
 ## A0: retail's cMSS equivalent -- one looping stream, swapped on the same
 ## sector-change condition _update_sector_env already implements. Id 0
 ## inherits (retail's own guard), a resolved-but-missing file warns once.
+const MENU_MUSIC := 6700
 var _music_player: AudioStreamPlayer
 var _music_now := 0
 var _music_noaudio := false                          ## audio unavailable
@@ -1464,6 +1465,7 @@ func _build_persistence_panel() -> void:
 func _open_main_menu() -> void:
 	_main_menu = MainMenu.new(_install_ref, _tex_pak_ref)
 	add_child(_main_menu)
+	_play_music(MENU_MUSIC)
 	for gap: String in _main_menu.missing:
 		push_warning("main menu: unresolved %s" % gap)
 	_main_menu.campaign_requested.connect(func(campaign: String) -> void:
@@ -5641,11 +5643,12 @@ func _play_music(id: int) -> void:
 		return
 	stream.loop = true
 	_music_player.stream = stream
-	# The one volume branch retail makes: ATMO* on the ambience fader.
-	_music_player.volume_db = -10.0 if Sacred.SoundNames.is_atmo(id, _install_ref) else -6.0
+	var atmo := Sacred.SoundNames.is_atmo(id, _install_ref)
+	# Native menu stream uses only the configured music fader (LGP 84E78C0).
+	_music_player.volume_db = 0.0 if id == MENU_MUSIC else (-10.0 if atmo else -6.0)
 	_music_player.play()
 	print("music\tid=%d\tfile=%s\tatmo=%s\tplaying=%s"
-		% [id, rel, Sacred.SoundNames.is_atmo(id, _install_ref), _music_player.playing])
+		% [id, rel, atmo, _music_player.playing])
 
 
 ## S1: retail runs the sector's own procedure as the player's cell crosses

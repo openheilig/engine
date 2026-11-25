@@ -13,10 +13,17 @@ var qualification := "Godot glyph raster bounds stand in for native subpixel CBo
 var _ts: TextServer
 var _rid: RID
 var _glyphs: Dictionary = {}
+const METRICS_DIR := "user://retail-font-metrics"
+const CODEPOINTS := 0x110000
+var _legacy_glyphs: Dictionary[int, Vector2i] = {}
+var _legacy_kerning: Dictionary[int, int] = {}
 
 func mount(path: String) -> bool:
 	_glyphs.clear()
 	error = ""
+	_legacy_glyphs.clear()
+	_legacy_kerning.clear()
+	qualification = "Godot glyph bounds; legacy FreeType metrics and raster equivalence unqualified"
 	font = FontFile.new()
 	font.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
 	font.hinting = TextServer.HINTING_NORMAL
@@ -62,10 +69,54 @@ func mount(path: String) -> bool:
 	if height <= 0:
 		error = "owned font line height is invalid"
 		return false
+	if not _mount_legacy_metrics(path):
+		return false
 	space = height >> 2
 	_ts = TextServerManager.get_primary_interface()
 	_rid = font.get_rids()[0]
 	return true
+
+func _mount_legacy_metrics(face_path: String) -> bool:
+	if not DirAccess.dir_exists_absolute(METRICS_DIR):
+		return true
+	var key := FileAccess.get_sha256(face_path)
+	var path := METRICS_DIR.path_join(key + ".json")
+	if not FileAccess.file_exists(path):
+		return true
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null or file.get_length() > 262144:
+		error = "legacy font metrics cache is unreadable or oversized"
+		return false
+	var data: Variant = JSON.parse_string(file.get_as_text())
+	error = "invalid legacy font metrics cache: " + path
+	if not data is Dictionary or data.get("schema") != 1 or not _bounded_integer(data.get("height"), 1, 256) \
+			or not data.get("glyphs") is Dictionary or not data.get("kerning") is Dictionary:
+		return false
+	var glyphs: Dictionary = data["glyphs"]
+	var kerning: Dictionary = data["kerning"]
+	if glyphs.is_empty() or glyphs.size() > 4096 or kerning.size() > 8192:
+		return false
+	for code: String in glyphs:
+		var row: Variant = glyphs[code]
+		if not code.is_valid_int() or not _bounded_integer(int(code), 0, CODEPOINTS - 1) \
+				or not row is Array or row.size() != 2 \
+				or not _bounded_integer(row[0], 0, 256) or not _bounded_integer(row[1], 0, 256):
+			return false
+		_legacy_glyphs[int(code)] = Vector2i(int(row[0]), int(row[1]))
+	for code: String in kerning:
+		var pair := int(code)
+		if not code.is_valid_int() or pair < 0 or pair >= CODEPOINTS * CODEPOINTS \
+				or not _legacy_glyphs.has(pair / CODEPOINTS) or not _legacy_glyphs.has(pair % CODEPOINTS) \
+				or not _bounded_integer(kerning[code], -256, 256):
+			return false
+		_legacy_kerning[pair] = int(kerning[code])
+	height = int(data["height"])
+	qualification = "owned legacy FreeType metrics cache; raster equivalence unqualified"
+	error = ""
+	return true
+
+static func _bounded_integer(value: Variant, low: int, high: int) -> bool:
+	return (value is int or value is float) and value >= low and value <= high and float(int(value)) == float(value)
 
 func _u16(bytes: PackedByteArray, at: int) -> int:
 	return (int(bytes[at]) << 8) | int(bytes[at + 1])
@@ -97,6 +148,12 @@ func glyph(character: String) -> Dictionary:
 func advance(character: String, following: String, word_measure: bool = false) -> int:
 	if character == " ":
 		return space
+	var code := character.unicode_at(0)
+	if _legacy_glyphs.has(code):
+		var entry: Vector2i = _legacy_glyphs[code]
+		if following.is_empty() or following == " " or (following == "\n" and not word_measure):
+			return entry.x
+		return entry.y + 1 + _legacy_kerning.get(code * CODEPOINTS + following.unicode_at(0), 0)
 	var first := glyph(character)
 	if following.is_empty() or following == " " or (following == "\n" and not word_measure):
 		return int(first["width"])

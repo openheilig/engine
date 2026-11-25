@@ -206,6 +206,21 @@ func finish_native_death_control(identity: int) -> bool:
 ## It does not queue idle while HP is zero or manufacture a reset animation.
 func release_native_death_control() -> void:
 	native_death_type = 0
+## TALK secondary7 installs a control, rather than selecting a rendered pose.
+## LGP 82EF858 substate0 uses 177 or the body's ordinary idle descriptor.
+func enter_native_talk(creature_type: int, actor_multiplier: float) -> String:
+	if _models == null or native_death_type != 0 or not is_finite(actor_multiplier) \
+			or actor_multiplier <= 0.0:
+		return "native TALK requires a live actor control and valid multiplier"
+	var motion := 177 if not _clip(177).is_empty() else select(0)
+	if motion == 0:
+		return error
+	if motion != 177 or creature_type not in [315, 689, 690]:
+		multiplier = _f32(actor_multiplier)
+		clear_request()
+		_blend(motion, 0.25, 1.0)
+	return ""
+
 
 ## Native secondary0 (816300C/8197C8A) after actual recovery releases death.
 ## Commands retain the pose composed before this transition; no second advance.

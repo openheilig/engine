@@ -24,6 +24,11 @@ Other operating systems/rendering backends are not qualified by the Linux checks
   progression, source-driven encounters, combat, generated loot and equipment.
 - Campaign-menu starts place the hero at the authored cell center before
   converting to native world coordinates, not at the cell origin.
+- Ordinary conversation installs the actor's TALK control on handoff and
+  releases it when the modal closes.
+- The title screen plays the owned menu track through the music fader.
+  Traversal streams sectors intersecting the padded viewport without the extra
+  outer row and column.
 - Engine-owned schema-17 Save and fresh-process Load/Continue, with candidate
   validation before replacing live state and atomic save-file replacement.
 - Older art rows without recovery timers are rebuilt on restore. Their missing
@@ -70,8 +75,11 @@ See `checks/README.md` and individual check headers for each input contract.
 - World-map annotations, menu audio/effects, character selection, additional
   campaign/class behavior and Irritation visuals/behavior remain incomplete.
 - Multiplayer, retail world-save interchange and executable mods are not supported.
-- Tooltip and dialogue text measurement excludes Godot’s glyph-atlas padding.
-  Native line breaking and glyph rasterization are not yet matched.
+- For the LGP reference, use the
+  [owned legacy FreeType metrics cache](https://github.com/openheilig/tools/tree/main/formats#lgp-dialogue-metrics)
+  to match dialogue measurement and hit geometry. Without it, layout uses
+  Godot glyph bounds with atlas padding removed. Neither path claims native
+  glyph rasterization or full-frame equality.
 - No check count or local screenshot establishes 1:1 retail frames, chronology,
   audio, RNG order or complete-game equivalence. See `parity-ledger.md`.
 

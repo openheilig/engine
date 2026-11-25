@@ -571,8 +571,8 @@ func _wanted_sectors() -> Dictionary[int, bool]:
 	var lo := (box.position / SECT).floor()
 	var hi := (box.end / SECT).ceil()
 	var out: Dictionary[int, bool] = {}
-	for gy in range(maxi(int(lo.y), 0), mini(int(hi.y) + 1, _world.size.y)):
-		for gx in range(maxi(int(lo.x), 0), mini(int(hi.x) + 1, _world.size.x)):
+	for gy in range(maxi(int(lo.y), 0), mini(int(hi.y), _world.size.y)):
+		for gx in range(maxi(int(lo.x), 0), mini(int(hi.x), _world.size.x)):
 			if _world.has_sector(gx, gy):
 				out[gy * 100 + gx] = true
 	return out
