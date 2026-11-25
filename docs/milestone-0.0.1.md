@@ -171,16 +171,23 @@ rounding phase. A separate diagnostic bounded that phase using the original
 capture times; it reproduced the frozen exit position, support and motion
 but not the full frame. The strict realtime gate refuses that diagnostic.
 
-Multiple ordinary runs presented all four checkpoints and matched the
-frozen exit position, support, HP and motion. The latest run reached that
-same state but refused the exit image: the new floor generation was still
-building. The floor now skips obsolete camera-only publications without
-admitting a stale frame or increasing retained generations.
+The sector streamer and floor compositor now share unused per-frame build
+time without admitting a stale image or increasing retained generations.
+The latest ordinary run presented all four checkpoints and matched the
+frozen exit position, support, HP and idle motion. The first settled
+matching exit frame preceded the capture deadline by about four seconds.
 
 The admitted exit images still differ in animated water and surrounding
 actors. With identical inputs and exit position, a native-to-native repeat
 differed by 133,058 pixels. The port's population draws use its saved local
 PRNG; they do not reproduce the unrecorded native random stream.
+
+A separate guarded native repeat captured 1,600 consecutive frame clock
+samples and the executable's three `srand` calls. All 258,969 observed game
+draws after the campaign reseed matched libc `rand`; the earlier bootstrap
+span did not. The same executable, settings and input prefix ended one
+native X cell farther east than the frozen exit. This is a second diagnostic
+witness, not a replacement oracle or a recovered frozen seed.
 
 Private PCM captures now cover both engines. The owned menu and woodland
 ambience tracks were identified in both mixes; the steady reference windows

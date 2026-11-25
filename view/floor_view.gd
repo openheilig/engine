@@ -99,6 +99,7 @@ const BUILD_SLICE_USEC := 3000
 ## the same per-frame allowance SectorView uses while settling.
 const SETTLE_SLICE_USEC := 40000
 var settle_mode := false
+var stream_budget_credit_usec := 0
 var _deadline := 0
 var _revision := 0
 var _epoch := 0
@@ -323,6 +324,10 @@ func configure(camera: Camera3D, shadow_texture: Texture2D) -> void:
 	if is_inside_tree() and not RenderingServer.frame_pre_draw.is_connected(sync):
 		RenderingServer.frame_pre_draw.connect(sync)
 
+func available_stream_budget() -> int:
+	return BUILD_SLICE_USEC if not _dirty and _build == null and _retired.is_empty() else 0
+
+
 
 ## Replaces a sector atomically. Metadata has (absolute x, y, stack) per quad;
 ## stack 0 is ground. Arrays contain four N,E,S,W vertices per quad, with scalar
@@ -437,6 +442,9 @@ func sync() -> void:
 	var complete_before_draw := _displayed != null \
 		and not _can_reuse(_displayed, transform, projection, rect, viewport_rid, anchor)
 	var slice_usec := SETTLE_SLICE_USEC if settle_mode else BUILD_SLICE_USEC
+	if _dirty or stream_budget_credit_usec < 0:
+		slice_usec = maxi(0, slice_usec + stream_budget_credit_usec)
+	stream_budget_credit_usec = 0
 	var retirement_usec := 500
 	if _displayed != null and _camera.projection == Camera3D.PROJECTION_ORTHOGONAL \
 			and projection == _displayed.projection and rect == _displayed.rect \

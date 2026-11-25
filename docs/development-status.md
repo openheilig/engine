@@ -36,6 +36,8 @@ Other operating systems/rendering backends are not qualified by the Linux checks
   far corner sectors that cannot contribute to the presented frame.
 - When new sector data arrives, the floor keeps the last covered frame
   instead of publishing a camera-only prefetch of the old data.
+- Sector streaming and floor composition lend each other unused build
+  time within the existing per-frame allocation.
 - Ground input in followed view truncates the native inverse projection
   before selecting a cell, including clicks on shared cell edges.
 - Gameplay runs the native resident-sector Init/Enter/Exit hooks separately

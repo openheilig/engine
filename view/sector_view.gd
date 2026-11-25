@@ -524,12 +524,19 @@ func _stream_sectors() -> void:
 	if _slice_frame == frame:
 		return
 	_slice_frame = frame
-	_slice_deadline = Time.get_ticks_usec() + (SETTLE_SLICE_USEC if _settle_mode else BUILD_SLICE_USEC)
+	var started := Time.get_ticks_usec()
+	var streaming := not _build_job.is_empty() or not _pending.is_empty()
+	var shared := _floor_view.available_stream_budget() if streaming and not _settle_mode else 0
+	var allowance := SETTLE_SLICE_USEC if _settle_mode else BUILD_SLICE_USEC
+	_slice_deadline = started + allowance + shared
 	if not _build_job.is_empty():
 		_build_continue.emit()
 	while _build_job.is_empty() and not _pending.is_empty() \
 			and Time.get_ticks_usec() < _slice_deadline:
 		_add_sector(_pending.pop_front())
+	# The consumer gets the remainder, not an additional slice.
+	_floor_view.stream_budget_credit_usec = maxi(-shared, allowance + started - Time.get_ticks_usec()) \
+		if not _settle_mode and not _region_loading else 0
 
 
 func _build_checkpoint(job: Dictionary) -> bool:
