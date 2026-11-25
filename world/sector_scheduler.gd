@@ -40,38 +40,3 @@ static func run_proc(vec: Sacred.Vectoren, code: PackedByteArray, name: String,
 	return {"ok": ok, "ran": ok, "refused_op": vm.refused_op if not ok else -1,
 		"offset": int(proc["offset"]), "length": int(proc["length"])}
 
-
-## Sector entry, retail's two-phase shape (the log shows BOTH for one
-## entry): initSector runs the Init procedure once per session's first
-## entry, then enterSector runs Enter on every entry -- both feed the same
-## cast. The caller owns which phases have already run.
-static func enter_sector(vec: Sacred.Vectoren, code: PackedByteArray,
-		gx: int, gy: int, first_time: bool, cast: QuestCast, vm: ScriptVM,
-		before_enter: Callable = Callable()) -> Dictionary:
-	# One entry is one preflight boundary. Enter refusal cannot leave Init's
-	# world declarations committed without a visited-sector identity.
-	var selected: Array[Dictionary] = []
-	var phases: Array[String] = ["Enter"]
-	if first_time:
-		phases.push_front("Init")
-	var ran := false
-	for phase: String in phases:
-		var proc: Dictionary = vec.procedure(proc_name(gx, gy, phase))
-		if proc.is_empty():
-			continue
-		var offset := int(proc["offset"])
-		var length := int(proc["length"])
-		if offset < 0 or length < 0 or offset + length > code.size():
-			return {"ok": false, "ran": false, "refused_op": -1}
-		var records := vm.decode(code, offset, length)
-		if records.is_empty() and length != 0:
-			return {"ok": false, "ran": false, "refused_op": -1}
-		selected.append_array(records)
-		ran = true
-	var prepared := vm.prepare_records(selected, cast, SKIP_OPS)
-	if not prepared["ok"]:
-		return {"ok": false, "ran": false, "refused_op": vm.refused_op}
-	if before_enter.is_valid() and not bool(before_enter.call()):
-		return {"ok": false, "ran": false, "refused_op": -1}
-	var ok := vm.run_prepared(prepared["records"], cast)
-	return {"ok": ok, "ran": ran and ok, "refused_op": vm.refused_op if not ok else -1}

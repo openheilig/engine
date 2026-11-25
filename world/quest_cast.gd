@@ -81,10 +81,9 @@ var hero_definition := ""
 var _trigger_admission: Array[Dictionary] = []
 
 var source_sector := NO_CELL
-var ambient_departure := NO_CELL
 var ambient_placed: Array[Dictionary] = []
 ## Sector execution creates native bodies at the CreateNPC record, after the
-## combined Init/Enter admission. Ordinary quest/bootstrap declaration phases
+## resident-sector preflight. Ordinary quest/bootstrap declaration phases
 ## retain their existing explicit materialization boundary.
 var source_live_births := false
 var fill_error := ""
@@ -779,7 +778,7 @@ func play_sound(name: String) -> bool:
 func begin_script_validation() -> void:
 	if _fill_admission.is_empty():
 		_fill_admission.append({"scratch": source_spawn_values, "environment": {},
-			"state": session.ambient_admission(ambient_departure) if session != null else null,
+			"state": session.ambient.copy() if session != null else null,
 			"actors": session.registry.count() if session != null else 0})
 		if source_live_births and session != null:
 			var admission: Dictionary = _fill_admission[-1]

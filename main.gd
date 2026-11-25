@@ -5727,12 +5727,7 @@ func _play_music(id: int) -> void:
 		% [id, rel, atmo, _music_player.playing])
 
 
-## S1: retail runs the sector's own procedure as the player's cell crosses
-## a sector boundary (cInterpretSQW::initSector/enterSector ->
-## WorkFunktion "Sector%02d%03d<Init|Enter>"). Init runs once per session
-## on first entry; Enter on every entry. Placed NPCs become registry
-## actors at their authored cells (rig views for runtime spawns are W2's
-## remainder); CreateObj FX and SpawnValues are VM-level skips (E2 gates).
+## World simulation owns native resident-sector hooks, independent of drawing.
 func _run_sector_scripts(s: Vector2i) -> void:
 	if _session == null:
 		return
@@ -5743,12 +5738,12 @@ func _run_sector_scripts(s: Vector2i) -> void:
 		if _sector_vec.found:
 			_sector_funkcode = FileAccess.get_file_as_bytes(
 				Sacred.Pak.resolve(dir.path_join("funkcode.bin")))
-	var r := _session.enter_sector(s, _sector_vec, _sector_funkcode)
+	var r := _session.enter_sector(s, _sector_vec, _sector_funkcode, _world)
 	if not r["ok"]:
 		push_error(str(r["error"]))
 		get_tree().quit(1)
 		return
-	if not r["entered"] or not r["ran"]:
+	if not r["entered"] or (not r["ran"] and r["placed"].is_empty()):
 		return
 	var materialization_error := _session.materialize_source_actors(9)
 	if materialization_error != "":

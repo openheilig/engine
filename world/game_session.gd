@@ -718,10 +718,6 @@ func prepare_ambient(args: Array, sector: Vector2i, scratch: Vector3i,
 	result["rng_state"] = staged.rng_state
 	return result
 
-func ambient_admission(departure: Vector2i = Vector2i(-1, -1)) -> RefCounted:
-	var staged: RefCounted = ambient.copy()
-	_exit_ambient_sector(departure, staged)
-	return staged
 
 func fill_ambient(args: Array, sector: Vector2i, scratch: Vector3i = Vector3i.ZERO,
 		admitted: Dictionary = {}) -> Dictionary:
@@ -863,71 +859,119 @@ func _exit_ambient_sector(sector: Vector2i, staged: RefCounted = null) -> void:
 		_rebuild_ambient_actor_ids()
 
 
-## A restored current sector is not a new entry. Genuine boundary crossings
-## still run Enter; Init runs only on first visit. Failed staged hooks commit
-## neither the current sector nor first-entry history.
-func enter_sector(sector: Vector2i, vec: Sacred.Vectoren, code: PackedByteArray) -> Dictionary:
+## 80DB27C: initialize the newly resident slots first, then interleave
+## new-window Enter and old-window Exit in native slot order.
+func enter_sector(sector: Vector2i, vec: Sacred.Vectoren, code: PackedByteArray,
+		world: Sacred.World = null) -> Dictionary:
 	if sector.x < 0 or sector.y < 0 or sector.x >= 100 or sector.y >= 100:
 		return {"ok": false, "error": "sector coordinate is outside the world grid"}
 	if vec == null or not vec.found:
 		return {"ok": false, "error": "selected-class sector procedures are unavailable"}
-	if sector == _sector_current:
+	var previous := _resident_sectors(_sector_current, world)
+	var current := _resident_sectors(sector, world)
+	for i in previous.size():
+		if not _sector_visited.has(previous[i]):
+			previous[i] = Vector2i(-1, -1)
+	if sector == _sector_current and previous == current:
 		return {"ok": true, "entered": false, "ran": false, "placed": []}
-	# Entry capacity/source admission precedes even derived hero refresh.
-	var exit_cast := QuestCast.new()
-	exit_cast.bind_runtime(self)
-	exit_cast.source_sector = _sector_current
-	var exit_vm := ScriptVM.new()
-	var exit_ready: Dictionary = {"ok": true, "records": []}
-	if _sector_current != Vector2i(-1, -1):
-		var procedure := vec.procedure(Sacred.SectorScheduler.proc_name(_sector_current.x, _sector_current.y, "Exit"))
-		if not procedure.is_empty():
-			exit_ready = exit_vm.prepare(code, int(procedure["offset"]), int(procedure["length"]), exit_cast, Sacred.SectorScheduler.SKIP_OPS)
-		if not exit_ready["ok"]:
-			return {"ok": false, "error": "source sector Exit refused opcode%d" % exit_vm.refused_op}
-		for record: Dictionary in exit_ready["records"]:
-			if int(record["op"]) != ScriptVM.OP_NOP and not Sacred.SectorScheduler.SKIP_OPS.has(int(record["op"])):
-				return {"ok": false, "error": "source Exit effect ordering is not supported for opcode%d" % int(record["op"])}
 	var first := not _sector_visited.has(sector)
-	# Sector hooks share the durable declaration/handle/workloop owner. A new
-	# NON_UNIQUE execution appends a new lifetime, never reuses its byte offset.
+	var phases: Array[Dictionary] = []
+	for coordinate: Vector2i in current:
+		if coordinate.x >= 0 and not _sector_visited.has(coordinate):
+			phases.append({"sector": coordinate, "name": "Init"})
+	for i in current.size():
+		if current[i].x >= 0 and not previous.has(current[i]):
+			phases.append({"sector": current[i], "name": "Enter"})
+		if previous[i].x >= 0 and not current.has(previous[i]):
+			phases.append({"sector": previous[i], "name": "Exit"})
 	var cast := quest_log
 	var first_creation := cast.cast.size()
 	var previous_sector := cast.source_sector
-	var previous_departure := cast.ambient_departure
 	var previous_birth_mode := cast.source_live_births
 	var previous_spawn_values := cast.source_spawn_values
-	cast.source_sector = sector
-	cast.ambient_departure = _sector_current
 	cast.source_live_births = true
-	cast.source_spawn_values = Vector3i.ZERO
 	cast.ambient_placed.clear()
 	cast.fill_error = ""
 	var vm := ScriptVM.new()
-	var before_enter := func() -> bool:
-		var hero_error := refresh_hero_movement()
-		if hero_error != "":
-			cast.fill_error = hero_error
-			return false
-		if not exit_vm.run_prepared(exit_ready["records"], exit_cast):
-			return false
-		_exit_ambient_sector(_sector_current)
-		return true
-	var result := Sacred.SectorScheduler.enter_sector(vec, code, sector.x, sector.y, first, cast, vm, before_enter)
-	var hook_error := cast.fill_error
+	var result := _run_sector_phases(phases, vec, code, cast, vm)
 	cast.source_sector = previous_sector
-	cast.ambient_departure = previous_departure
 	cast.source_live_births = previous_birth_mode
 	cast.source_spawn_values = previous_spawn_values
 	if not result["ok"]:
 		cast.ambient_placed.clear()
-		return {"ok": false, "error": "sector %s hook refused opcode %d: %s" % [sector, vm.refused_op, hook_error]}
-	cast.ambient_placed.append_array(_restore_ambient_sector(sector))
+		return result
 	_sector_current = sector
-	_sector_visited[sector] = true
+	for coordinate: Vector2i in current:
+		if coordinate.x >= 0:
+			_sector_visited[coordinate] = true
 	var placed := cast.placed(first_creation)
 	cast.ambient_placed.clear()
 	return {"ok": true, "entered": true, "ran": result["ran"], "first": first, "placed": placed}
+
+
+const RESIDENT_OFFSETS := [Vector2i(-1, -1), Vector2i(0, -1), Vector2i(1, -1),
+	Vector2i(1, 0), Vector2i(1, 1), Vector2i(0, 1), Vector2i(-1, 1),
+	Vector2i(-1, 0), Vector2i.ZERO]
+
+
+static func _resident_sectors(center: Vector2i, world: Sacred.World) -> Array[Vector2i]:
+	if world == null:
+		return [center]
+	var slots: Array[Vector2i] = []
+	for offset: Vector2i in RESIDENT_OFFSETS:
+		var at := center + offset
+		slots.append(at if center.x >= 0 and at.x >= 0 and at.y >= 0 and at.x < 100 and at.y < 100 \
+			and world.has_sector(at.x, at.y) else Vector2i(-1, -1))
+	return slots
+
+
+func _run_sector_phases(phases: Array[Dictionary], vec: Sacred.Vectoren, code: PackedByteArray,
+		cast: QuestCast, vm: ScriptVM) -> Dictionary:
+	cast.begin_script_validation()
+	var ran := false
+	for phase: Dictionary in phases:
+		var coordinate: Vector2i = phase["sector"]
+		var name: String = phase["name"]
+		cast.source_sector = coordinate
+		cast._fill_admission[-1]["scratch"] = Vector3i.ZERO
+		var proc := vec.procedure(Sacred.SectorScheduler.proc_name(coordinate.x, coordinate.y, name))
+		var records: Array = []
+		var admitted := true
+		if not proc.is_empty():
+			var plan := vm.prepare(code, int(proc["offset"]), int(proc["length"]), cast,
+				Sacred.SectorScheduler.SKIP_OPS)
+			admitted = plan["ok"]
+			records = plan["records"]
+			ran = true
+		if name == "Exit" and admitted:
+			for record: Dictionary in records:
+				if int(record["op"]) != ScriptVM.OP_NOP and not Sacred.SectorScheduler.SKIP_OPS.has(int(record["op"])):
+					vm.refused_op = int(record["op"])
+					admitted = false
+					break
+			if admitted:
+				_exit_ambient_sector(coordinate, cast._fill_admission[-1]["state"])
+		if not admitted:
+			cast.end_script_validation()
+			return {"ok": false, "error": "source sector %s %s refused opcode %d: %s" \
+				% [coordinate, name, vm.refused_op, cast.fill_error]}
+		phase["records"] = records
+	cast.end_script_validation()
+	var hero_error := refresh_hero_movement()
+	if hero_error != "":
+		return {"ok": false, "error": hero_error}
+	for phase: Dictionary in phases:
+		var coordinate: Vector2i = phase["sector"]
+		cast.source_sector = coordinate
+		cast.source_spawn_values = Vector3i.ZERO
+		if not vm.run_prepared(phase["records"], cast):
+			return {"ok": false, "error": "source sector %s %s failed opcode %d: %s" \
+				% [coordinate, phase["name"], vm.refused_op, cast.fill_error]}
+		if phase["name"] == "Exit":
+			_exit_ambient_sector(coordinate)
+		elif phase["name"] == "Enter":
+			cast.ambient_placed.append_array(_restore_ambient_sector(coordinate))
+	return {"ok": true, "ran": ran}
 
 
 func _sector_snapshot() -> Dictionary:

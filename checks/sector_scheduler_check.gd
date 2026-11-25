@@ -48,10 +48,45 @@ func _init() -> void:
 			"placement %s outside sector 50,39" % c)
 
 	_restart_lifecycle(install, vec, code)
+	_resident_lifecycle(install, vec, code)
 
 	print("sector_scheduler_check\tOK\tplaced=%d\tnoviz=%d" % [placed.size(), noviz])
 	finish()
 
+
+func _resident_lifecycle(install: String, vec: Sacred.Vectoren, code: PackedByteArray) -> void:
+	var session := _session(install)
+	var world := Sacred.World.new(install.path_join("world"))
+	var entered := session.enter_sector(Vector2i(50, 39), vec, code, world)
+	if not expect(entered["ok"], "the initial native neighborhood is admitted: %s" % entered.get("error", "")):
+		return
+	var southern: Array[int] = []
+	for placement: Dictionary in entered["placed"]:
+		var actor := session.registry.get_actor(int(placement["actor_id"]))
+		if actor != null and actor.native_type in [649, 560, 520, 644, 654] \
+				and actor.sector_key() == 4050:
+			southern.append(actor.native_reference)
+	expect(southern.size() >= 5, "resident (50,40) already owns its authored exit-scene population")
+	var saved := session.snapshot()
+	var cold := _session(install)
+	if not expect(cold.restore(JSON.parse_string(JSON.stringify(saved))) == "",
+			"native resident hooks survive cold session restore"):
+		return
+	var continued := cold.enter_sector(Vector2i(50, 39), vec, code, world)
+	expect(continued["ok"] and not continued["entered"] and cold.snapshot() == saved,
+		"restoring the current native sector window does not replay its births")
+	var moved := cold.enter_sector(Vector2i(50, 40), vec, code, world)
+	if not expect(moved["ok"], "a move across the resident window is admitted: %s" % moved.get("error", "")):
+		return
+	expect(moved["entered"] and cold.snapshot()["sector_lifecycle"]["current"] == [50, 40],
+		"the hero's center-sector transition is recorded separately from individual births")
+	var southern_enter := vec.procedure("Sector50040Enter")
+	var start := int(southern_enter["offset"])
+	var end := start + int(southern_enter["length"])
+	for placement: Dictionary in moved["placed"]:
+		if not str(placement["handle"]).begins_with("ambient:"):
+			var offset := int(placement["creation"]["source_offset"])
+			expect(offset < start or offset >= end, "an overlapping sector must not rerun authored Enter")
 
 ## Loading an already occupied sector is not a new boundary crossing.
 ## World creates and binds the source bodies; no view-side spawn/repair helper.

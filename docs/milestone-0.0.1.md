@@ -154,12 +154,13 @@ same authored input deadlines do not reproduce the exact approach or exit
 position every time; the frozen capture lacks its per-update clock sequence.
 Neither a later repeat nor a nearest-position frame replaces it.
 
-The exterior population also has a distinct source difference. The LGP
-view coordinator `80DB27C` initializes the resident nine-sector window,
-then enters newly resident sectors and exits removed sectors in slot order.
-The native opening enters the southern neighbor before the hero crosses
-into it. `GameSession.enter_sector` currently executes only the hero's
-current sector; rendering neighboring terrain does not execute its hooks.
+The exterior now executes the resident-sector hooks, not just the center
+sector's. Like LGP `80DB27C`, it initializes the nine slots before entering
+newly resident sectors and exiting removed ones in slot order. The southern
+neighbor's population is present before the hero crosses into it. The
+resident window survives restore without replaying those births. One frozen
+route attempt still refused the exit frame: the young release issued a new
+destination that crossed the center-sector boundary inside the shot window.
 
 ## GitHub tracking
 
