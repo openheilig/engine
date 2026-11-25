@@ -162,6 +162,13 @@ resident window survives restore without replaying those births. One frozen
 route attempt still refused the exit frame: the young release issued a new
 destination that crossed the center-sector boundary inside the shot window.
 
+An isolated playback capture recorded non-silent PCM from the engine with
+menu, ambience, and ordinary scripted speech events. The retail process
+logged music requests but produced no samples on the isolated monitor,
+including with its OpenAL Pulse backend requested. The frozen route
+did not retain a mixed-audio recording. These runs establish engine output,
+not retail audio parity.
+
 ## GitHub tracking
 
 [Milestone 0.0.1](https://github.com/openheilig/engine/milestone/1) remains open.
