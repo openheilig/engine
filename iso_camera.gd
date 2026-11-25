@@ -62,10 +62,10 @@ signal steer_released()
 
 ## LGP 0x080C6348 / Gold ENG 0x006172C0 / RUS 0x00617640:
 ## destination while press age <=0.5, direct steering afterward. LGP's
-## independent moving-actor poll 0x080B9816 can submit direct mode after0.4.
-## These are source branches, not a measured end-to-end gesture latency.
+## independent moving-actor poll 0x080B9816 emits only on its UI update cadence.
 const DIRECT_PRESS_SECONDS := 0.5
 const MOVING_POLL_SECONDS := 0.4
+const POINTER_POLL_SECONDS := 0.1
 var movement_active := false
 ## Composition resolves object interaction before a ground gesture is armed.
 var primary_interaction: Callable
@@ -79,6 +79,8 @@ var _press_clock := 0.0
 var _last_moving_poll := 0.0
 var _clock_injected := false
 var _press_float := PackedFloat32Array([0.0])
+var _poll_elapsed := PackedFloat32Array([0.0])
+var _last_poll_frame_clock := 0.0
 
 func set_input_clock(clock: float) -> void:
 	assert(is_finite(clock), "source input clock must be finite")
@@ -150,16 +152,16 @@ func _process(delta: float) -> void:
 		else Input.get_vector(PAN_LEFT, PAN_RIGHT, PAN_DOWN, PAN_UP)
 	if dir != Vector2.ZERO:
 		_move(dir * pan_speed * delta / zoom_scale())
-	_input_clock = _input_clock + delta if _clock_injected else _read_input_clock()
-	if not _drag_active:
-		_last_moving_poll = _input_clock
-		return
-	if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
-		_release_pointer()
-		return
-	if not movement_active:
-		_last_moving_poll = _input_clock
-	_poll_pointer()
+	var now := _input_clock + delta if _clock_injected else _read_input_clock()
+	_poll_elapsed[0] += delta if _clock_injected or _last_poll_frame_clock == 0.0 else now - _last_poll_frame_clock
+	_last_poll_frame_clock = now
+	_input_clock = now
+	if _poll_elapsed[0] > POINTER_POLL_SECONDS:
+		_poll_elapsed[0] = 0.0
+		if not _drag_active or not movement_active:
+			_last_moving_poll = now
+		elif now - _last_moving_poll > MOVING_POLL_SECONDS:
+			_steer_pointer()
 
 
 ## The cell the current left-drag last re-targeted, so holding the button still
@@ -168,12 +170,11 @@ func _process(delta: float) -> void:
 var _drag_cell := Vector2i(-1, -1)
 var _drag_active := false
 var _drag_pointer := Vector2.ZERO
-var _drag_age := 0.0
 var _drag_direct := false
 
 
-## Ordinary short presses retain a destination; held presses become direct
-## pointer-relative steering. Both poll without requiring mouse-motion events.
+## Press and pointer events pick a command by press age. Independent polls
+## only refresh moving actors; an idle hold never invents a new destination.
 ## Release ends direct steering, but must not cancel a short-click destination.
 ##
 ## Panning the camera on left-drag, which this did before, was already DEAD in
@@ -189,8 +190,8 @@ func _unhandled_input(e: InputEvent) -> void:
 		_move(Vector2(-e.relative.x, e.relative.y) * (size / 1000.0))
 	elif e is InputEventMouseMotion and e.button_mask & MOUSE_BUTTON_MASK_LEFT and _drag_active:
 		_drag_pointer = e.position
-		if not _drag_direct:
-			_retarget_walk(_drag_pointer)
+		_input_clock = _read_input_clock()
+		_dispatch_pointer()
 		get_viewport().set_input_as_handled()
 	elif e is InputEventMouseButton:
 		if not e.pressed:
@@ -209,13 +210,12 @@ func _unhandled_input(e: InputEvent) -> void:
 			_input_clock = _read_input_clock()
 			_press_float[0] = _input_clock
 			_press_clock = _press_float[0]
-			_last_moving_poll = _input_clock
-			_drag_age = _input_clock - _press_clock
 			_drag_direct = false
 			_drag_pointer = e.position
 			_retarget_walk(_drag_pointer)
 			get_viewport().set_input_as_handled()
-			_poll_pointer()
+			if _input_clock - _press_clock > DIRECT_PRESS_SECONDS:
+				_steer_pointer()
 
 
 func _retarget_walk(pointer: Vector2) -> void:
@@ -225,16 +225,19 @@ func _retarget_walk(pointer: Vector2) -> void:
 		move_click.emit(cell)
 
 
-func _poll_pointer() -> void:
-	_drag_age = _input_clock - _press_clock
-	if _drag_age > DIRECT_PRESS_SECONDS \
-			or movement_active and _input_clock - _last_moving_poll > MOVING_POLL_SECONDS:
-		_drag_direct = true
-		move_steer.emit(native_steering_heading(
-			_drag_pointer, get_viewport().get_visible_rect().size, Vector2.ZERO))
+func _dispatch_pointer() -> void:
+	if _input_clock - _press_clock > DIRECT_PRESS_SECONDS:
+		_steer_pointer()
 	else:
 		_drag_direct = false
 		_retarget_walk(_drag_pointer)
+
+
+func _steer_pointer() -> void:
+	_drag_direct = true
+	_drag_cell = Vector2i(-1, -1)
+	move_steer.emit(native_steering_heading(
+		_drag_pointer, get_viewport().get_visible_rect().size, Vector2.ZERO))
 
 func _release_pointer(suppress_destination: bool = false) -> void:
 	if not _drag_active:

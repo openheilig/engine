@@ -95,7 +95,7 @@ static func _validate_motion_fields(state: Variant) -> String:
 		return "saved native motion fields differ"
 	for key: String in ActorMotion.INTEGER_FIELDS:
 		var maximum := 12 if key == "weapon_mode" else (2 if key == "mode" else 2147483647)
-		if not _integer(state[key], 1 if key in ["mode", "active", "sample_active"] else 0, maximum):
+		if not _integer(state[key], 1 if key == "mode" else 0, maximum):
 			return "invalid saved native motion " + key
 	for key: String in ActorMotion.FLOAT_FIELDS:
 		var value := Common.float64_value(state[key])
@@ -240,6 +240,11 @@ static func restore(snap: Dictionary, session: Dictionary) -> String:
 		reason = actor.restore_native(a["native_source"])
 		if reason != "":
 			return reason
+		if actor.native_motion != null and actor.native_motion.active == 0 \
+				and (actor.id != snap["player_id"] or actor.native_type != 1 \
+				or actor.native_movement.state252 != 10 or actor.native_movement.substate254 != 2 \
+				or actor.native_runtime.get("state336") != 7 or actor.native_runtime.get("state338") != 1):
+			return "saved deferred native idle lacks its startup dialogue owner"
 		if actor.native_pursuit.request_counter > int(snap["tick"]):
 			return "saved pursuit refresh counter exceeds simulation clock"
 		if actor.native_pursuit.live_reference != 0 and actor.native_pursuit.support != actor.support_ref:

@@ -1888,9 +1888,9 @@ def motion_error(m):
     if any(not bounded_int(m[key], 0, 2**31 - 1) for key in integer_fields):
         return "invalid native integer control"
     for key, low, high in (("model_entry", 0, 2**31 - 1), ("weapon_mode", 0, 12),
-                           ("mode", 1, 2), ("active", 1, 2**31 - 1),
+                           ("mode", 1, 2), ("active", 0, 2**31 - 1),
                            ("queued", 0, 2**31 - 1), ("generation", 0, 2**31 - 1),
-                           ("sample_active", 1, 2**31 - 1), ("sample_queued", 0, 2**31 - 1),
+                           ("sample_active", 0, 2**31 - 1), ("sample_queued", 0, 2**31 - 1),
                            ("sample_generation", 0, 2**31 - 1)):
         if not bounded_int(m[key], low, high):
             return f"invalid native motion {key}"
@@ -1905,7 +1905,13 @@ def motion_error(m):
         values[key] = struct.unpack("<d", bytes.fromhex(value))[0]
         if not number(values[key]) or values[key] < 0 and key not in {"active_start", "queued_start"}:
             return f"invalid native control {key}"
-    if values["game_speed"] <= 0 or values["multiplier"] <= 0 or values["active_rate"] <= 0 \
+    absent = m["active"] == 0
+    if absent and (any(m[key] != 0 for key in (
+            "active_identity", "active_repetitions", "control_serial", "generation", "queued",
+            "request_motion", "native_death_type", "sample_active")) or any(values[key] != 0 for key in (
+                "active_rate", "active_start", "active_time", "active_evaluated"))):
+        return "unconstructed native control contains a live animation"
+    if values["game_speed"] <= 0 or values["multiplier"] <= 0 or (not absent and values["active_rate"] <= 0) \
             or values["blend_left"] > values["blend_duration"]:
         return "invalid native control rate/blend"
     if (m["queued"] == 0 and any(values[k] != 0 for k in (
@@ -1913,7 +1919,7 @@ def motion_error(m):
             or (m["queued"] != 0 and (values["queued_rate"] <= 0
                                      or values["blend_duration"] <= 0 or values["blend_left"] <= 0)):
         return "inconsistent native dual-control lifecycle"
-    if m["active_repetitions"] < 1 or m["active_identity"] < 1 \
+    if (not absent and (m["active_repetitions"] < 1 or m["active_identity"] < 1)) \
             or any(m[key] > m["control_serial"] for key in (
                 "active_identity", "queued_identity", "request_identity")) \
             or m["queued"] == 0 and (m["queued_repetitions"] != 0 or m["queued_identity"] != 0) \
@@ -1928,6 +1934,8 @@ def motion_error(m):
             or m["sample_queued"] == 0 and (
                 values["sample_weight"] != 0 or values["sample_queued_time"] != 0):
         return "inconsistent retained sampled control"
+    if m["sample_active"] == 0 and (values["sample_active_time"] != 0 or m["sample_queued"] != 0):
+        return "unsampled native control contains an evaluated pose"
     return ""
 
 
@@ -2052,7 +2060,7 @@ def item_error(item, actor_ids, ids, refs):
 
 
 
-def actor_error(actor, tick, retired=False):
+def actor_error(actor, tick, retired=False, hero_id=0):
     fields = {"id", "record_id", "cell_x", "cell_y", "facing_x", "facing_y",
               "hp", "hp_max", "flags", "ticks", "support_layer", "support_ref",
               "native_type", "native_flags", "heading_x", "heading_y",
@@ -2080,6 +2088,10 @@ def actor_error(actor, tick, retired=False):
            for k in ("cell_x", "cell_y", "facing_x", "facing_y", "heading_x", "heading_y")):
         return "invalid actor pose/heading"
     movement = actor["native_movement"]
+    if actor["native_motion"] is not None and actor["native_motion"]["active"] == 0 and (
+            actor["id"] != hero_id or actor["native_type"] != 1
+            or movement["state252"] != 10 or movement["substate254"] != 2):
+        return "saved deferred native idle lacks its startup dialogue owner"
     if actor["ticks"] > tick or movement["last_update"] > tick:
         return "actor update counter exceeds simulation clock"
     if movement["positioned"] and [actor["cell_x"], actor["cell_y"]] != [
@@ -2201,7 +2213,7 @@ def validate_state(state):
     actor_ids = set()
     player = None
     for actor in session["actors"]:
-        why = actor_error(actor, session["tick"])
+        why = actor_error(actor, session["tick"], hero_id=session["player_id"])
         if why:
             return why
         if actor["id"] in actor_ids or actor["id"] >= state["next_actor_id"]:

@@ -1655,12 +1655,13 @@ func play_clip(models: Sacred.Models, clip_entry: int, falsify: String = "") -> 
 ## Godot samples authored T/R tracks; SS uses the proven nine-element affine
 ## path below. Each control has its own time even when aliases share an entry.
 func apply_native_motion(models: Sacred.Models, control: ActorMotion) -> bool:
-	if _skeleton == null or control == null or not control.error.is_empty() \
-			or control.sample_active_entry() < 0:
+	if _skeleton == null or control == null or not control.error.is_empty():
 		return false
-	var first := build_animation(models, control.sample_active_entry())
-	if first["animation"] == null or int(first["tracks"]) == 0:
-		return false
+	var first := _no_clip
+	if control.sample_active != 0:
+		first = build_animation(models, control.sample_active_entry())
+		if first["animation"] == null or int(first["tracks"]) == 0:
+			return false
 	var second := _no_clip
 	if control.sample_queued != 0:
 		second = build_animation(models, control.sample_queued_entry())
@@ -1675,11 +1676,11 @@ func apply_native_motion(models: Sacred.Models, control: ActorMotion) -> bool:
 	_native_queued_time = control.sample_queued_time
 	_native_weight = control.sample_weight
 	_anim_frozen = false
-	_built_anim = first["animation"]
-	anim_length = _built_anim.length
-	anim_bound = int(first["bound"])
-	anim_tracks = int(first["tracks"])
-	anim_unbound_names = first["unbound_names"]
+	_built_anim = first.get("animation")
+	anim_length = _built_anim.length if _built_anim != null else 0.0
+	anim_bound = int(first.get("bound", 0))
+	anim_tracks = int(first.get("tracks", 0))
+	anim_unbound_names = first.get("unbound_names", PackedStringArray())
 	_affine_required = true
 	if _native_positions.size() != _skeleton.get_bone_count():
 		_native_positions.resize(_skeleton.get_bone_count())
@@ -1690,9 +1691,9 @@ func apply_native_motion(models: Sacred.Models, control: ActorMotion) -> bool:
 
 
 func _sample_native_pose() -> void:
-	var animation: Animation = _native_active["animation"]
+	var animation: Animation = _native_active.get("animation")
 	var secondary: Animation = _native_queued.get("animation")
-	var tracks: Dictionary = _native_active["affine_tracks"]
+	var tracks: Dictionary = _native_active.get("affine_tracks", _no_clip)
 	var secondary_tracks: Dictionary = _native_queued["affine_tracks"] if secondary != null else tracks
 	for bone in _skeleton.get_bone_count():
 		if _skeleton.get_bone_parent(bone) < 0:
@@ -1952,7 +1953,7 @@ func is_playing() -> bool:
 ## ONLY sanctioned clock read: capture-side, never drives gameplay.
 func anim_time() -> float:
 	if _native_control != null:
-		return _native_active_time
+		return _native_active_time if _built_anim != null else NAN
 	if _anim_player == null or _anim_player.current_animation.is_empty():
 		return NAN
 	return _anim_player.current_animation_position

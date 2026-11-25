@@ -179,6 +179,12 @@ func _seraphim_acknowledgement(install: String) -> void:
 		and runtime.definitions[runtime.definition_index("Hilfetext")]["actor_id"] == session.player_id,
 		"producer clears hero dialogue while retaining both real definition back-references")
 	var paused := session.snapshot()
+	var invalid := paused.duplicate(true)
+	for actor: Dictionary in invalid["actors"]:
+		if int(actor["id"]) == session.player_id:
+			actor["native_movement"]["state252"] = 0
+	expect(session.restore(invalid).contains("deferred native idle") and session.snapshot() == paused,
+		"an unconstructed motion control outside startup is rejected without replacing the session")
 	var paused_error := session.restore(JSON.parse_string(JSON.stringify(paused)))
 	var resumed := runtime.result()
 	if not expect(paused_error == "" and not session.game_active \
@@ -186,12 +192,15 @@ func _seraphim_acknowledgement(install: String) -> void:
 			and resumed["choices"] == help["choices"] and resumed["texts"] == help["texts"],
 			"paused help restore retains its real resume acknowledgement: %s" % paused_error):
 		return
+	expect(session.registry.get_actor(session.player_id).native_motion.active == 0,
+		"paused Help restores the original absence of an animation control")
 	expect(not runtime.choose(1, help["revision"]).get("ok", false),
 		"restore invalidates the old presentation callback revision")
 	help = runtime.result()
 	var triggers_before: int = host.base_triggers.size()
 	expect(runtime.choose(1, help["revision"]).get("ok", false) and session.game_active,
 		"second acknowledgement runs TT_KEINEMEHR and resumes the clock")
+	session.after_tick()
 	expect(host.base_triggers.size() < triggers_before,
 		"real installed base-trigger records are deleted, not acknowledged by a no-op")
 	var after_help: Dictionary = session.snapshot()

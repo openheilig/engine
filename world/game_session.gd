@@ -149,6 +149,14 @@ func _bind_sim_hooks() -> void:
 
 func enqueue_dialogue(definition: String, owner: int, handle: String) -> void:
 	if handle.is_empty():
+		var hero := registry.get_actor(owner)
+		if owner == player_id and sim != null and sim.tick == 0 and hero != null and hero.native_type == 1 \
+				and hero.native_motion != null and hero.native_motion.defer_initial_idle():
+			hero.native_movement.state252 = 10
+			hero.native_movement.substate254 = 2
+			hero.native_runtime["secondary"] = 7
+			hero.native_runtime["state336"] = 7
+			hero.native_runtime["state338"] = 1
 		for i in range(_dialogue_requests.size() - 1, -1, -1):
 			if int(_dialogue_requests[i]["owner_id"]) == owner and str(_dialogue_requests[i]["handle"]).is_empty():
 				_dialogue_requests.remove_at(i)
@@ -1822,6 +1830,16 @@ func open_container(container: Dictionary) -> String:
 	return ""
 
 
+func _self_dialogue_pending() -> bool:
+	if dialogue_runtime != null and dialogue_runtime.owner_id == player_id \
+			and dialogue_runtime.active_handle.is_empty() and not dialogue_runtime.active_definition.is_empty():
+		return true
+	for request: Dictionary in _dialogue_requests:
+		if request["owner_id"] == player_id and str(request["handle"]).is_empty():
+			return true
+	return false
+
+
 ## The composition root calls this after each sim advance. Consumes the
 ## pending pickup when the hero has arrived at the item's cell.
 func after_tick() -> void:
@@ -1830,6 +1848,10 @@ func after_tick() -> void:
 		ambient.advance(sim.tick, sim.last_elapsed, game_active, source_hero != null and source_hero.hp > 0)
 	_after_talk_tick()
 	if game_active:
+		if source_hero != null and source_hero.native_motion != null \
+				and source_hero.native_motion.active == 0 and not _self_dialogue_pending():
+			_end_talk_control(source_hero)
+			_sync_talk_action()
 		_after_source_tick()
 		if native_encounter_quest >= 0:
 			var creation_error := materialize_source_actors(native_encounter_quest)

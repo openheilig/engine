@@ -97,6 +97,9 @@ func _init() -> void:
 	if not expect(dream["ok"], "%s refuses: %s" % [DREAM, dream["error"]]):
 		finish()
 		return
+	var hero := session.registry.get_actor(session.player_id)
+	expect(hero.native_motion.active == 0 and hero.native_motion.sample_active == 0,
+		"the installed opening self-dialogue has no constructed hero animation control")
 	var cleared: Dictionary = runtime.choose(0, int(dream["revision"]))
 	if not expect(cleared["ok"], "%s OK refuses: %s" % [DREAM, cleared["error"]]):
 		finish()
@@ -105,6 +108,19 @@ func _init() -> void:
 			and cleared["texts"].is_empty(), "%s does not clear after OK" % DREAM):
 		finish()
 		return
+	session.after_tick()
+	expect(hero.native_motion.active == 0, "queued Help keeps the startup control unconstructed")
+	var help_request := session.take_dialogue_request()
+	var help := runtime.open_definition(help_request["definition"], help_request["owner_id"])
+	if not expect(help["ok"] and not session.game_active, "installed Help owns the pause"):
+		finish()
+		return
+	var resumed := runtime.choose(1, help["revision"])
+	session.sim.tick_once(session.registry, hero.cell)
+	session.after_tick()
+	session.sim.tick_once(session.registry, hero.cell)
+	expect(resumed["ok"] and hero.native_motion.sample_active == 2 \
+		and hero.native_runtime["secondary"] == 0, "the actual resume choice releases startup and samples idle")
 
 	# --- the Novice's request accepts into quest 9 ---
 	var book_before: int = session.quest_log.lines.size()

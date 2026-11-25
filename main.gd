@@ -189,7 +189,7 @@ func _animate_hero(models: Sacred.Models) -> void:
 		return
 	_anim_models = models
 	var ok := _player_view.apply_native_motion(models, actor.native_motion)
-	print("hero_anim\tmodel=%s\tmotion=%d\tclip=%d\tplaying=%s" % [
+	print("hero_anim\tmodel=%s\tmotion=%d\tclip=%d\tadmitted=%s" % [
 		_player_model, actor.native_motion.active, actor.native_motion.active_entry(), ok])
 
 
@@ -465,6 +465,8 @@ var _crowd_arg := ""
 
 
 var _boot_baseline_ms := 0
+var _native_frame_ms := 0
+var _live_elapsed := false
 var _settle_stats: Dictionary = {"frames": 0}
 ## RP1 measurement scaffolding. Off by default so a delivered build prints
 ## nothing extra; pass --boot-phases to reproduce the baseline numbers.
@@ -496,6 +498,8 @@ func _ready() -> void:
 		return
 
 	var argv := OS.get_cmdline_user_args() + OS.get_cmdline_args()
+	_native_frame_ms = Time.get_ticks_msec()
+	_live_elapsed = DisplayServer.get_name() != "headless" and "--fixed-fps" not in OS.get_cmdline_args()
 	_boot_phases = "--boot-phases" in argv
 	_trace_hero = "--trace-hero" in argv
 	for arg in argv:
@@ -2378,6 +2382,13 @@ func _show_world_cursor(shown: bool) -> void:
 
 
 func _process(delta: float) -> void:
+	var elapsed := delta
+	if _live_elapsed:
+		# LGP 83D0214 advances once per distinct millisecond sample, not
+		# with the renderer's smoothed process delta.
+		var now := Time.get_ticks_msec()
+		elapsed = (now - _native_frame_ms) * 0.001
+		_native_frame_ms = now
 	# Keep the OS cursor for platform windows; the visible gameplay cursor is
 	# drawn into the viewport, including dialogue and the taskbar.
 	_show_world_cursor(_startup_ready and _show_hud and not _ui_paused)
@@ -2427,14 +2438,15 @@ func _process(delta: float) -> void:
 		_view.stream(delta)
 	_update_working_hud(delta)
 	_update_quest_markers(delta)
-	if not _ui_paused and not _inventory_open() and not _probe_active and not _replay_active \
-			and (_session == null or _session.game_active):
-		_advance_sim(delta, _focus_cell())
+	if elapsed > 0.0 and not _ui_paused and not _inventory_open() and not _probe_active \
+			and not _replay_active and (_session == null or _session.game_active):
+		_advance_sim(elapsed, _focus_cell())
 	# Arrival pickups consume after the tick that moved the hero, so the
 	# same frame's view sees the item already in inventory.
 	if _session != null and not _ui_paused and not _inventory_open():
 		var had_pending := _session.pending_pickup_id != GameSession.NO_PICKUP
-		_session.after_tick()
+		if elapsed > 0.0 or not _session.game_active:
+			_session.after_tick()
 		_update_player_preferences(delta)
 		var corpse_problem := _advance_native_corpse_consumers(_sim.last_elapsed)
 		if corpse_problem != "":
@@ -2446,7 +2458,7 @@ func _process(delta: float) -> void:
 		_drain_script_effects()
 		_drain_dialogue_requests()
 	if _script_presentation != null:
-		var simulation_delta := delta if not _ui_paused and not _inventory_open() \
+		var simulation_delta := elapsed if not _ui_paused and not _inventory_open() \
 			and (_session == null or _session.game_active) else 0.0
 		_script_presentation.advance(delta, simulation_delta, not _ui_paused and not _inventory_open() \
 			and (_dialogue_view == null or not _dialogue_view.visible))
@@ -2578,6 +2590,9 @@ func _advance_sim(dt: float, focus: Vector2) -> int:
 	var intent := Vector2.ZERO
 	var route_cell := PathWindow.NO_GOAL
 	var player := _registry.get_actor(_player_id)
+	if _held_move_active and player != null and player.local_command_direct and player.heading != Vector2.ZERO:
+		# EiMove evaluates its held target against the actor's current position.
+		player.native_movement.local_target = _cam.native_local_target(player.cell)
 	if recording and player != null:
 		intent = Vector2.ZERO if _supported_route else _scripted_intent(pre_tick)
 		player.heading = intent
@@ -2668,6 +2683,7 @@ func _on_move_click(goal: Vector2i) -> void:
 		return
 	if goal.x < 0 or goal.y < 0 or goal.x >= int(_cam.cell_limit.x) or goal.y >= int(_cam.cell_limit.y):
 		return
+	_held_move_active = false
 	# S0: commands enter through the session. When no session exists (probe/
 	# record-replay/fixed-region modes), the direct sim write remains -- those
 	# modes are self-contained harnesses, not the production path.

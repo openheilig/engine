@@ -392,7 +392,7 @@ func _step_actor(a: ActorState, dt: float) -> void:
 			# Script headings supply intent, not a pointer-distance speed.
 			target = a.cell + a.heading.normalized() * float(movement.rate) * Movement.WORLD_TO_CELL
 		movement.step(a, target, direct, dt, walk, tick)
-		if not direct and movement.world_position == Movement.cell_to_world(target):
+		if (direct and not movement.command_accepted) or (not direct and movement.world_position == Movement.cell_to_world(target)):
 			a.heading = Vector2.ZERO
 			movement.local_target = Vector2(INF, INF)
 	else:

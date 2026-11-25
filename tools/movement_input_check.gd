@@ -17,6 +17,7 @@ class MovementHost extends Node:
 		if actor.heading != Vector2.ZERO and actor.cell != before:
 			direct_moved = true
 		app._cam.follow_world(actor.native_movement.world_position)
+		app._cam.movement_active = actor.movement_phase in [1, 2]
 
 func _init() -> void:
 	super()
@@ -69,7 +70,7 @@ func _exercise() -> void:
 	expect(actor.cell != initial and app._sim.path_window.has_goal(),
 		"short click release retains destination travel instead of cancelling")
 	result = await Drive.run(host,
-		["--drive=0 hold 640 400; 700 release", "--drive-clock=frames", output])
+		["--drive=0 hold 640 400; 550 move 642 400; 750 release", "--drive-clock=frames", output])
 	expect(result["ok"], "ordinary long hold timeline completes")
 	expect(host.direct_moved, "held direct steering produces actual collision-swept movement")
 	expect(not app._sim.path_window.has_goal() and actor.heading == Vector2.ZERO,
@@ -79,6 +80,66 @@ func _exercise() -> void:
 		["--drive=250 key iso_left 1", "--drive-clock=frames", output])
 	expect(result["ok"] and actor.cell == released,
 		"released direct movement remains physically quiescent")
+	host.remove_child(app._cam)
+	app._cam.free()
+	_check_held_producers()
 	host.queue_free()
 	app.free()
 	finish()
+
+
+func _check_held_producers() -> void:
+	var camera := IsoCamera.new()
+	root.add_child(camera)
+	camera.set_process(false)
+	var goals: Array[Vector2i] = []
+	var headings: Array[Vector2] = []
+	camera.move_click.connect(func(cell: Vector2i) -> void: goals.append(cell))
+	camera.move_steer.connect(func(heading: Vector2) -> void: headings.append(heading))
+	camera.set_input_clock(20.0)
+	var press := InputEventMouseButton.new()
+	press.button_index = MOUSE_BUTTON_LEFT
+	press.position = Vector2(640, 400)
+	press.pressed = true
+	Input.parse_input_event(press)
+	Input.flush_buffered_events()
+	var pressed := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
+	expect(pressed and goals.size() == 1 and headings.is_empty(),
+		"ordinary press on the ground submits a point")
+	camera._process(0.6)
+	expect(headings.is_empty(),
+		"an aged press alone does not produce a periodic command for an idle actor")
+	var motion := InputEventMouseMotion.new()
+	motion.button_mask = MOUSE_BUTTON_MASK_LEFT
+	motion.position = Vector2(628, 410)
+	motion.relative = motion.position - press.position
+	Input.parse_input_event(motion)
+	Input.flush_buffered_events()
+	expect(goals.size() == 1 and headings.size() == 1,
+		"aged mouse motion submits direct mode at the input event, not a point")
+	var released := press.duplicate() as InputEventMouseButton
+	released.pressed = false
+	Input.parse_input_event(released)
+	Input.flush_buffered_events()
+	goals.clear()
+	headings.clear()
+	# Keep the press stamp in the future after rounding while the poll matures.
+	camera.set_input_clock(1000000033.0)
+	camera._process(0.12)
+	camera.movement_active = true
+	Input.parse_input_event(press.duplicate())
+	Input.flush_buffered_events()
+	for i in 3:
+		camera._process(0.101)
+	expect(goals.size() == 1 and headings.is_empty(), "moving poll waits for its independent window")
+	camera._process(0.101)
+	var clock := camera.input_clock_snapshot()
+	expect(goals.size() == 1 and headings.size() == 1 and clock["clock"] < clock["press_clock"],
+		"a moving poll submits direct mode even when the float32 press stamp is in the future")
+	camera.movement_active = false
+	camera._process(0.12)
+	expect(goals.size() == 1 and headings.size() == 1,
+		"losing movement while held does not generate a point or a direct refresh")
+	Input.parse_input_event(released.duplicate())
+	Input.flush_buffered_events()
+	camera.queue_free()

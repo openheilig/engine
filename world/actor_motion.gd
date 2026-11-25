@@ -80,6 +80,20 @@ func configure(models: RefCounted, body: int, hand_mode: int, preference: int,
 	_sample_initial()
 	return error
 
+## The first self-dialogue uses secondary7/5, which opens the UI without
+## constructing a control. Only an untouched initial idle can be deferred.
+func defer_initial_idle() -> bool:
+	if control_serial != 1 or elapsed != 0.0 or active_identity != 1 or pending_control():
+		return false
+	active = 0
+	active_rate = 0.0
+	active_repetitions = 0
+	active_identity = 0
+	control_serial = 0
+	generation = 0
+	_sample_initial()
+	return true
+
 func _clip(motion: int) -> Dictionary:
 	if not _clips.has(motion):
 		_clips[motion] = _models.native_motion_metadata(model_entry, motion)
@@ -608,7 +622,14 @@ func validate_snapshot(state: Variant) -> String:
 			or state["native_death_type"] != 0 and (state["queued"] != 0 \
 				or state["request_motion"] != 0):
 		return "saved native corpse control ownership differs"
-	if int(state["active_repetitions"]) < 1 or int(state["active_identity"]) < 1 \
+	var absent: bool = state["active"] == 0
+	if absent and (state["active_identity"] != 0 or state["active_repetitions"] != 0 \
+			or state["control_serial"] != 0 or state["generation"] != 0 \
+			or state["queued"] != 0 or state["request_motion"] != 0 or state["native_death_type"] != 0 \
+			or state["sample_active"] != 0 or values["active_rate"] != 0.0 \
+			or values["active_start"] != 0.0 or values["active_time"] != 0.0 or values["active_evaluated"] != 0.0):
+		return "unconstructed native control contains a live animation"
+	if (not absent and (state["active_repetitions"] < 1 or state["active_identity"] < 1)) \
 			or int(state["active_identity"]) > int(state["control_serial"]) \
 			or int(state["queued_identity"]) > int(state["control_serial"]) \
 			or int(state["request_identity"]) > int(state["control_serial"]):
@@ -625,16 +646,16 @@ func validate_snapshot(state: Variant) -> String:
 		return "saved native queued request differs"
 	for key: String in ["active", "queued", "sample_active", "sample_queued"]:
 		var motion := int(state[key])
-		if (key in ["active", "sample_active"] and motion == 0) \
-				or motion != 0 and _clip(motion).is_empty():
+		if motion != 0 and _clip(motion).is_empty():
 			return "saved native motion has an unavailable authored reference"
 	if values["sample_weight"] > 1.0 or state["sample_queued"] == 0 \
 			and (values["sample_weight"] != 0.0 or values["sample_queued_time"] != 0.0):
 		return "saved sampled control lifecycle differs"
-	if values["sample_active_time"] > float(_clip(int(state["sample_active"]))["duration"]) \
+	if (state["sample_active"] == 0 and (values["sample_active_time"] != 0.0 or state["sample_queued"] != 0)) \
+			or (state["sample_active"] != 0 and values["sample_active_time"] > float(_clip(int(state["sample_active"]))["duration"])) \
 			or state["sample_queued"] != 0 and values["sample_queued_time"] > float(_clip(int(state["sample_queued"]))["duration"]):
 		return "saved sampled phase exceeds its authored duration"
-	if values["multiplier"] <= 0.0 or values["active_rate"] <= 0.0 \
+	if values["multiplier"] <= 0.0 or (not absent and values["active_rate"] <= 0.0) \
 			or values["blend_left"] > values["blend_duration"]:
 		return "invalid saved native control rate or blend"
 	if state["queued"] == 0 and (values["blend_duration"] != 0.0 or values["blend_left"] != 0.0 \

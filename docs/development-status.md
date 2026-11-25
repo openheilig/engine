@@ -24,6 +24,8 @@ Other operating systems/rendering backends are not qualified by the Linux checks
   progression, source-driven encounters, combat, generated loot and equipment.
 - Campaign-menu starts place the hero at the authored cell center before
   converting to native world coordinates, not at the cell origin.
+- The Seraphim opening samples its rest pose until the startup self-dialogue
+  releases the first idle control. A save made during Help preserves that state.
 - Ordinary conversation installs the actor's TALK control on handoff and
   releases it when the modal closes. Checkpoints label the sampled TALK pose
   separately from IDLE.
@@ -31,6 +33,9 @@ Other operating systems/rendering backends are not qualified by the Linux checks
   daytime ambience, and mono script speech uses equal-power stereo centering.
 - Following the hero uses the native integer camera origin. Traversal streams
   sectors intersecting the padded viewport, without the extra outer row/column.
+- Live simulation uses consecutive integer millisecond stamps. Pointer events
+  choose their mode by press age; the independent moving poll cannot turn a
+  stationary hold into a new destination.
 - Actor rendering projects the simulation's original integer coordinates
   for placement, orientation, and support height.
 - The dialogue atlas preserves the original bitmap colors in zero-alpha
