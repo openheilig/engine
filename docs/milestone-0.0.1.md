@@ -189,6 +189,25 @@ span did not. The same executable, settings and input prefix ended one
 native X cell farther east than the frozen exit. This is a second diagnostic
 witness, not a replacement oracle or a recovered frozen seed.
 
+A separate native capture joined 1,619 consecutive presented frames to
+both the scene clock and a cumulative RNG draw count. It matched the frozen
+exit state but differed by 136,790 pixels there. All 244,001 observed
+campaign draws through its last checkpoint matched libc `rand`; that
+capture cannot recover the frozen run's seed or elapsed samples.
+Replaying the two measured timestep sequences through the movement
+integrator reproduced every sampled novice-approach position in each
+run (17 native, 13 port), including their different stopping points.
+
+The opening comparison now carries the mouse coordinate left by the
+native setup click into the port's gameplay viewport. Taskbar hints use
+the retail's control-centered placement and font size. A real rendered
+Log book hover confirms it appears above the button, not at the pointer.
+That checks the hint's placement and size, not exact glyph pixels.
+The post-fix ordinary run presented all four checkpoints; opening and
+exit position, support, HP and motion matched. The strict comparison
+still refused: 55,305 opening and 229,257 chapel-exit pixels differed,
+and the intermediate novice positions did not match the frozen run.
+
 Private PCM captures now cover both engines. The owned menu and woodland
 ambience tracks were identified in both mixes; the steady reference windows
 agree in gain to about 0.001 and correlate above 0.99. The native mix used

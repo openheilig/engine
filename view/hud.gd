@@ -765,7 +765,7 @@ func set_levelup(available: bool) -> void:
 ## Mounts the owned font/resources for tooltips (needs the install path).
 func mount_text(install: String) -> void:
 	if _tooltip != null:
-		_tooltip.mount(install)
+		_tooltip.mount(install, HudTooltip.TASKBAR_FONT)
 	if _help_layer == null:
 		_help_layer = CanvasLayer.new()
 		_help_layer.layer = 120
@@ -819,7 +819,7 @@ func _process(delta: float) -> void:
 	if _hover_time <= HudTooltip.DELAY and hovered != _mini_button:
 		return
 	var text := ""
-	var at := pointer + Vector2(16, 16)
+	var at: Vector2
 	if hovered == _hero_button:
 		text = "%s: %4d/%4d" % [_tooltip.text_for(9960), _hp, _hp_max]
 		at = Vector2(_hero_button.position.x - 64.0, _hero_button.position.y)
@@ -828,9 +828,11 @@ func _process(delta: float) -> void:
 		at = Vector2(16, 16)
 	else:
 		text = _tooltip.text_for(int(_help[hovered]))
+		# LGP 85E7C18: horizontal control center, 20 px above its top.
+		at = hovered.position + Vector2(floorf(hovered.size.x * 0.5), -20.0)
 	if _tooltip.get_index() != _root.get_child_count() - 1:
 		_root.move_child(_tooltip, -1)
-	_tooltip.show_text(text, at)
+	_tooltip.show_text(text, at, hovered != _hero_button and hovered != _mini_button)
 
 func set_live_state(state: Dictionary) -> void:
 	var potions: Array = state["potions"]

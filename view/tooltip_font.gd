@@ -13,6 +13,7 @@ var qualification := "Godot glyph raster bounds stand in for native subpixel CBo
 var _ts: TextServer
 var _rid: RID
 var _glyphs: Dictionary = {}
+var _pixels := NOMINAL
 const METRICS_DIR := "user://retail-font-metrics"
 const CODEPOINTS := 0x110000
 var _legacy_glyphs: Dictionary[int, Vector2i] = {}
@@ -21,7 +22,8 @@ var _legacy_texture: ImageTexture
 var _legacy_uvs: Dictionary[int, Rect2] = {}
 var _legacy_quad_height := 0
 
-func mount(path: String) -> bool:
+func mount(path: String, pixel_size: int = NOMINAL) -> bool:
+	_pixels = pixel_size
 	_glyphs.clear()
 	error = ""
 	_legacy_glyphs.clear()
@@ -70,11 +72,12 @@ func mount(path: String) -> bool:
 	var face_height := _s16(hhea, 4) - _s16(hhea, 6) + _s16(hhea, 8)
 	# FT size metrics height rounds to a pixel grid; native C(26.6) then
 	# returns that integral height. No ascent+descent or screenshot tuning.
-	height = int(floor(float(face_height * NOMINAL) / units + 0.5))
+	height = int(floor(float(face_height * _pixels) / units + 0.5))
 	if height <= 0:
 		error = "owned font line height is invalid"
 		return false
-	if not _mount_legacy_metrics(path):
+	# The legacy atlas is generated at the dialogue size only.
+	if _pixels == NOMINAL and not _mount_legacy_metrics(path):
 		return false
 	space = height >> 2
 	_ts = TextServerManager.get_primary_interface()
@@ -171,14 +174,14 @@ func _u32(bytes: PackedByteArray, at: int) -> int:
 func glyph(character: String) -> Dictionary:
 	if _glyphs.has(character):
 		return _glyphs[character]
-	var index := _ts.font_get_glyph_index(_rid, NOMINAL, character.unicode_at(0), 0)
-	_ts.font_render_glyph(_rid, Vector2i(NOMINAL, 0), index)
-	var dimensions := _ts.font_get_glyph_size(_rid, Vector2i(NOMINAL, 0), index)
-	var offset := _ts.font_get_glyph_offset(_rid, Vector2i(NOMINAL, 0), index)
+	var index := _ts.font_get_glyph_index(_rid, _pixels, character.unicode_at(0), 0)
+	_ts.font_render_glyph(_rid, Vector2i(_pixels, 0), index)
+	var dimensions := _ts.font_get_glyph_size(_rid, Vector2i(_pixels, 0), index)
+	var offset := _ts.font_get_glyph_offset(_rid, Vector2i(_pixels, 0), index)
 	# TextServerAdvanced's grayscale bitmap quad includes one filtering pixel
 	# on each side at 1x oversampling. The right edge is not the ink bound.
 	var xmax := int(ceil(offset.x + dimensions.x)) - int(dimensions.x > 0)
-	var advance := int(ceil(_ts.font_get_glyph_advance(_rid, NOMINAL, index).x))
+	var advance := int(ceil(_ts.font_get_glyph_advance(_rid, _pixels, index).x))
 	var strength := int(floor(0.008 * height + 0.5)) # native roundf(b)
 	var value := {"index": index, "width": xmax + strength + 2,
 		"advance": maxi(xmax, advance) + strength}
@@ -200,7 +203,7 @@ func advance(character: String, following: String, word_measure: bool = false) -
 	var next := glyph(following)
 	# Godot ed1daf0bf TextServerAdvanced returns FT_Vector's signed26.6
 	# kerning unchanged. Native C(q)=(q+63)>>6 converts it to pixel spacing.
-	var raw_kerning := _ts.font_get_kerning(_rid, NOMINAL,
+	var raw_kerning := _ts.font_get_kerning(_rid, _pixels,
 		Vector2i(int(first["index"]), int(next["index"]))).x
 	var correction := (int(raw_kerning) + 63) >> 6
 	return int(first["advance"]) + 1 + correction
@@ -331,7 +334,7 @@ func layout(text: String, available: int, wrap: bool, justify: bool = false,
 func draw(canvas: CanvasItem, layout_result: Dictionary, origin: Vector2, available: int,
 		icon_draw: Callable) -> void:
 	var y := origin.y
-	var ascent := font.get_ascent(NOMINAL)
+	var ascent := font.get_ascent(_pixels)
 	for line: Dictionary in layout_result["lines"]:
 		var items: Array = line["tokens"]
 		var gap := float(space)
@@ -355,7 +358,7 @@ func draw(canvas: CanvasItem, layout_result: Dictionary, origin: Vector2, availa
 							Rect2(x, y, _legacy_glyphs[code].x, _legacy_quad_height),
 							source, item["color"], false, false)
 				else:
-					canvas.draw_char(font, Vector2(x, y + ascent), character, NOMINAL, item["color"])
+					canvas.draw_char(font, Vector2(x, y + ascent), character, _pixels, item["color"])
 				var following := str(item.get("following", str(items[i + 1]["char"]) if i + 1 < items.size() else ""))
 				x += advance(character, following)
 		y += height
