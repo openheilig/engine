@@ -221,10 +221,26 @@ func _invalidations() -> void:
 	_expect(not floor_view.is_settled(), "unsubmitted actor order remains fail-closed")
 	await process_frame
 	await RenderingServer.frame_post_draw
+	var presented: RefCounted = floor_view._displayed
+	if floor_view._build == null:
+		# Start a real camera-only prefetch, paused before its first command.
+		floor_view._deadline = Time.get_ticks_usec()
+		floor_view._start_build(root.get_visible_rect(), camera.get_camera_transform(),
+			camera.get_camera_projection(), root.get_viewport_rid(), camera.unproject_position(Vector3.ZERO))
 	floor_view.set_sector(1, _texture(Color.WHITE),
 		_quad(Vector2(-2048, -128), Vector2(2048, 128), -11), [],
 		PackedInt32Array([1, 0, 0]), PackedInt32Array())
 	_expect(not floor_view.is_settled(), "new sector data cannot reuse stale complete pixels")
+	var next_revision: int = floor_view._revision
+	var deadline := Time.get_ticks_msec() + 10000
+	while Time.get_ticks_msec() < deadline:
+		await process_frame
+		await RenderingServer.frame_post_draw
+		var visible: RefCounted = floor_view._displayed
+		if visible != presented:
+			_expect(visible != null and visible.revision == next_revision,
+				"current pixels are replaced only by a generation containing the new data")
+			break
 	await _settle()
 	floor_view.invalidate_objects()
 	_expect(not floor_view.is_settled(), "admission epoch invalidation remains fail-closed")

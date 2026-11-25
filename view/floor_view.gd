@@ -450,7 +450,11 @@ func sync() -> void:
 		retirement_usec = ceili(float(retirement_usec) * urgency)
 	# Zero is the emergency complete-world budget; covered frames stay sliced.
 	_deadline = 0 if complete_before_draw else Time.get_ticks_usec() + slice_usec
-	if _build != null and (_build.epoch != _epoch \
+	# A camera-only snapshot adds no coverage while the presented root still
+	# fits. Don't publish and retire a second copy before building new data.
+	var obsolete_prefetch := _build != null and _displayed != null and not complete_before_draw \
+		and _build.revision == _displayed.revision and _build.revision != _revision
+	if _build != null and (obsolete_prefetch or _build.epoch != _epoch \
 			or not _can_reuse(_build, transform, projection, rect, viewport_rid, anchor)):
 		_cancel_build()
 	# Reserve retirement progress even under repeated camera cancellation.

@@ -34,6 +34,8 @@ Other operating systems/rendering backends are not qualified by the Linux checks
 - Following the hero uses the native integer camera origin. The streamer
   tests both the cell and screen axes of the padded viewport, excluding
   far corner sectors that cannot contribute to the presented frame.
+- When new sector data arrives, the floor keeps the last covered frame
+  instead of publishing a camera-only prefetch of the old data.
 - Ground input in followed view truncates the native inverse projection
   before selecting a cell, including clicks on shared cell edges.
 - Gameplay runs the native resident-sector Init/Enter/Exit hooks separately
