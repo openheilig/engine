@@ -30,6 +30,8 @@ Other operating systems/rendering backends are not qualified by the Linux checks
   daytime ambience, and mono script speech uses equal-power stereo centering.
 - Following the hero uses the native integer camera origin. Traversal streams
   sectors intersecting the padded viewport, without the extra outer row/column.
+- Actor rendering projects the simulation's original integer coordinates
+  for placement, orientation, and support height.
 - The portrait overlays complementary native life-gauge slices; the grey
   cap remains visible at full health.
 - The owned gameplay cursor is drawn into the game frame; platform windows

@@ -77,8 +77,8 @@ static func heading_from_degrees(degrees: float) -> Vector2:
 
 ## The native setter converts two absolute points then subtracts, so preserve
 ## float32 Vector2 stores rather than substituting body yaw or a direction fit.
-static func actor_basis(cell: Vector2, heading: Vector2, model_scale: Vector3) -> Basis:
-	var point := Vector2(int(cell.x * CELL_UNITS), int(cell.y * CELL_UNITS))
+static func actor_basis(raw: Vector2i, heading: Vector2, model_scale: Vector3) -> Basis:
+	var point := Vector2(raw)
 	var direction := lattice_to_native(point + heading) - lattice_to_native(point)
 	if direction.length() < 1.0e-7 or not model_scale.is_finite():
 		return Basis(Vector3(NAN, NAN, NAN), Vector3.ZERO, Vector3.ZERO)

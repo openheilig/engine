@@ -12,7 +12,7 @@ func _init() -> void:
 	expect(origin == Vector2(18022.82421875, 160577.09375),
 		"native unprojection lost its float32 reciprocal rounding")
 	var heading := Native.heading_from_degrees(-30.0)
-	var basis := Native.actor_basis(Vector2(3232.5, 2512.5), heading, Vector3.ONE)
+	var basis := Native.actor_basis(Vector2i(point), heading, Vector3.ONE)
 	expect(basis.x.distance_to(Vector3(0.60335255, -0.79747456, 0)) < 0.000001,
 		"large-coordinate cancellation rotated the native object heading")
 	finish()

@@ -267,7 +267,8 @@ func update(cell: Vector2) -> void:
 func place_object(cell: Vector2, heading: Vector2, height: float, category: int) -> bool:
 	if node == null or not is_finite(height) or category < 0:
 		return false
-	var actor_basis := NativeActorShadow.actor_basis(cell, heading, _native_model_scale)
+	var raw := Vector2i(int(cell.x * NativeActorShadow.CELL_UNITS), int(cell.y * NativeActorShadow.CELL_UNITS))
+	var actor_basis := NativeActorShadow.actor_basis(raw, heading, _native_model_scale)
 	if not actor_basis.is_finite():
 		return false
 	for surface in _mesh.get_surface_override_material_count():
@@ -280,15 +281,13 @@ func place_object(cell: Vector2, heading: Vector2, height: float, category: int)
 		if texture == null:
 			push_error("PlayerView.place_object: native lighting requires a decoded skin")
 			return false
-	_place_native_transform(cell, actor_basis, height)
+	_place_native_transform(raw, actor_basis, height)
 	_material_category = category
 	_style_tree(node)
 	return true
 
 
-func _place_native_transform(cell: Vector2, actor_basis: Basis, height: float) -> void:
-	var point := Vector2(int(cell.x * NativeActorShadow.CELL_UNITS),
-		int(cell.y * NativeActorShadow.CELL_UNITS))
+func _place_native_transform(point: Vector2i, actor_basis: Basis, height: float) -> void:
 	var xy := Vector2(
 		NativeActorShadow.LATTICE_X.x * point.x + NativeActorShadow.LATTICE_Y.x * point.y,
 		-(NativeActorShadow.LATTICE_X.y * point.x + NativeActorShadow.LATTICE_Y.y * point.y))
@@ -355,16 +354,16 @@ func configure_actor(type_id: int, items: Sacred.Items, creatures: Sacred.Creatu
 		push_error("PlayerView: missing native model scale or item heading for actor type %d" % type_id)
 
 
-func update_native_actor(cell: Vector2, heading: Vector2, ground_height: float,
+func update_native_actor(raw: Vector2i, heading: Vector2, ground_height: float,
 		support_ref: int, support_is_horse: bool, detail: int,
 		hidden_remote_player: bool, debug_override: bool) -> void:
 	var selected := NativeActorShadow.branch(actor_type, _shadow_items, _shadow_creatures,
 		detail, support_ref, support_is_horse, hidden_remote_player, debug_override)
-	var basis := NativeActorShadow.actor_basis(cell, heading, _native_model_scale)
+	var basis := NativeActorShadow.actor_basis(raw, heading, _native_model_scale)
 	if not basis.is_finite() or not is_finite(ground_height):
 		selected = NativeActorShadow.Branch.UNKNOWN
 	else:
-		_place_native_transform(cell, basis, ground_height)
+		_place_native_transform(raw, basis, ground_height)
 	if selected != NativeActorShadow.Branch.BLOB:
 		disable_blob_shadow()
 	elif shadow_branch != NativeActorShadow.Branch.BLOB:

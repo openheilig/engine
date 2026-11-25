@@ -2519,7 +2519,7 @@ func _process(delta: float) -> void:
 			if not view.apply_native_motion(_session.native_models(), actor.native_motion):
 				push_error("NPC refused its authored native control state")
 		if _sim.interior != null:
-			_update_native_actor(view, actor.cell, heading,
+			_update_native_actor(view, actor.native_movement.world_position, heading,
 				actor.support_ref, actor.support_layer)
 	if _startup_ready and _native_corpse_fx != null and _native_corpse_bound_session == _session:
 		var corpse_sync: Dictionary = _native_corpse_fx_view.sync(_native_corpse_fx.effects())
@@ -3767,7 +3767,7 @@ func _run_crowd(install: String, world: Sacred.World, tex_pak: Sacred.Pak,
 		pv.configure_actor(_player_type, items, _shadow_creatures)
 		if _view != null and _view._interior != null:
 			var support_ref := _view._interior.initial_support_ref(Vector2i(cell), _player_type, 0)
-			_update_native_actor(pv, cell, pv.initial_shadow_heading, support_ref,
+			_update_native_actor(pv, Movement.cell_to_world(cell), pv.initial_shadow_heading, support_ref,
 				1 if support_ref != 0 else 0)
 		# 05-14: playback through the SAME ModelView.play_clip() main.gd's
 		# --anim= route calls (05-12's landed reader-level path) -- no
@@ -4726,7 +4726,7 @@ func _build_creatures(install: String, models: Sacred.Models, player_cell: Vecto
 			var heading := PlayerView.NativeActorShadow.heading_from_degrees(yaw_forced) \
 				if forced_yaw else pv.initial_shadow_heading
 			var support_ref := _sim.interior.initial_support_ref(Vector2i(cell), pv.actor_type, 0)
-			_update_native_actor(pv, cell, heading, support_ref, 1 if support_ref != 0 else 0)
+			_update_native_actor(pv, Movement.cell_to_world(cell), heading, support_ref, 1 if support_ref != 0 else 0)
 		_creature_views.append(pv)
 		_creature_cells.append(cell)
 		built += 1
@@ -4883,7 +4883,7 @@ func _build_npcs(install: String, models: Sacred.Models, player_cell: Vector2) -
 		pv.configure_actor(int(pick["type"]), items, _shadow_creatures)
 		var layer: int = pick["layer"]
 		var support_ref := _sim.interior.initial_support_ref(Vector2i(pick["cell"]), pv.actor_type, layer)
-		_update_native_actor(pv, pick["cell"], pv.initial_shadow_heading,
+		_update_native_actor(pv, Movement.cell_to_world(pick["cell"]), pv.initial_shadow_heading,
 			support_ref, layer if layer != 0 else (1 if support_ref != 0 else 0))
 		_creature_views.append(pv)
 		_creature_cells.append(pick["cell"])
@@ -5042,7 +5042,8 @@ func _build_quest_cast(install: String, models: Sacred.Models, items: Sacred.Ite
 			_sim.interior.initial_support_ref(Vector2i(cell), pv.actor_type, int(pick["layer"]))
 		var layer := actor.support_layer if actor != null else \
 			(int(pick["layer"]) if int(pick["layer"]) != 0 else (1 if support_ref != 0 else 0))
-		_update_native_actor(pv, cell, pv.initial_shadow_heading, support_ref, layer)
+		var raw := actor.native_movement.world_position if actor != null else Movement.cell_to_world(cell)
+		_update_native_actor(pv, raw, pv.initial_shadow_heading, support_ref, layer)
 		# Shared with the rolled and scripted casts so the tree frees these rigs
 		# by exactly the same route -- _build_npcs' own stated reason.
 		_creature_views.append(pv)
@@ -5802,7 +5803,7 @@ func _spawn_sector_views(ids: Array[int], models: Sacred.Models,
 		pv.update(cell)
 		pv.configure_actor(int(pick["type"]), items, _shadow_creatures)
 		_attach_actor_hands(pv, actor, models, items)
-		_update_native_actor(pv, cell, pv.initial_shadow_heading,
+		_update_native_actor(pv, actor.native_movement.world_position, pv.initial_shadow_heading,
 			actor.support_ref, actor.support_layer)
 		_scripted_views[actor.id] = pv
 		_creature_views.append(pv)
@@ -5942,12 +5943,12 @@ func _face_player(p: ActorState) -> void:
 		_player_shadow_heading = p.facing
 		_player_shadow_last_facing = p.facing
 	if _sim.interior != null:
-		_update_native_actor(_player_view, p.cell, _player_shadow_heading,
+		_update_native_actor(_player_view, p.native_movement.world_position, _player_shadow_heading,
 			p.support_ref, p.support_layer)
 		if not _hero_place_reported:
 			_hero_place_reported = true
 			var data := _sim.interior.cell_data(Vector2i(floori(p.cell.x), floori(p.cell.y)), _sim.interior.support_ref())
-			var h := PlayerView.NativeActorShadow.support_height(p.cell, data, 0, 0.0)
+			var h := PlayerView.NativeActorShadow.support_height_native(p.native_movement.world_position, data, 0, 0.0)
 			print("hero-place\tcell=%s\tsupport=%d\theight=%.1f"
 				% [p.cell, _sim.interior.support_ref(), h])
 
@@ -5975,10 +5976,10 @@ func _resolve_player_type() -> int:
 ## support comes from the native authored parent lookup, not the cutaway rect.
 ## Attachments/remote-player suppression must supply their actual predicates
 ## when those actor states exist; this call does not pretend they exist now.
-func _update_native_actor(pv: PlayerView, cell: Vector2, heading: Vector2,
+func _update_native_actor(pv: PlayerView, raw: Vector2i, heading: Vector2,
 		support_ref: int, support_layer: int) -> void:
 	if pv.node != null and _view != null:
-		_view.place_actor(pv.node, pv.actor_type, cell, support_ref, support_layer)
+		_view.place_actor(pv.node, pv.actor_type, Movement.world_to_cell(raw), support_ref, support_layer)
 	if _sim.interior == null:
 		return
 	var base_height := 0.0
@@ -5989,9 +5990,9 @@ func _update_native_actor(pv: PlayerView, cell: Vector2, heading: Vector2,
 			pv.disable_blob_shadow()
 			return
 		base_height = float(support[51]) * 28.0
-	var data: PackedByteArray = _sim.interior.cell_data(Vector2i(floori(cell.x), floori(cell.y)), support_ref)
-	var height := PlayerView.NativeActorShadow.support_height(cell, data, 0, base_height)
-	pv.update_native_actor(cell, heading, height, support_ref, false,
+	var data: PackedByteArray = _sim.interior.cell_data(Movement.native_cell(raw), support_ref)
+	var height := PlayerView.NativeActorShadow.support_height_native(raw, data, 0, base_height)
+	pv.update_native_actor(raw, heading, height, support_ref, false,
 		ACTOR_SHADOW_DETAIL, false, false)
 
 
@@ -6413,7 +6414,7 @@ func _consume_native_corpse_effect(actor: ActorState, operation: String, operand
 	var view: PlayerView = _player_view if actor.id == _player_id else _scripted_views[actor.id]
 	if not view.apply_native_motion(_session.native_models(), actor.native_motion):
 		return {"error": "native corpse effect cannot sample its actual actor control"}
-	_update_native_actor(view, actor.cell, actor.facing, actor.support_ref, actor.support_layer)
+	_update_native_actor(view, actor.native_movement.world_position, actor.facing, actor.support_ref, actor.support_layer)
 	var advanced: Dictionary = _native_corpse_fx.update(float(_session.ambient.clock_ms) * 0.001)
 	if advanced.has("error"):
 		return advanced

@@ -14,9 +14,12 @@ func _init() -> void:
 	assert(actor.node != null)
 	root.add_child(actor.node)
 	actor.configure_actor(313, items, creatures)
-	actor.update_native_actor(Vector2(3247.5, 2491.5), actor.initial_shadow_heading,
+	var raw := Vector2i(173688, 134781)
+	actor.update_native_actor(raw, actor.initial_shadow_heading,
 		0.0, 0, false, 2, false, false)
 	var model: ModelView = actor.node
+	expect(Vector2(model.position.x, model.position.y) == Vector2(34799.4765625, -137951.53125),
+		"placed figure projects its original native XY without losing an integer world unit")
 	assert(actor.shadow_branch == PlayerView.NativeActorShadow.Branch.PROJECTED)
 	assert(model.blob_shadow() == null)
 	var outdoor := model.native_corpse_pose(20)
@@ -25,7 +28,7 @@ func _init() -> void:
 	var surface := model.native_corpse_surface()
 	assert(surface.get("ok", false), "actual outdoor body vertices depend on a nonexistent shadow")
 	# Destroying/recreating the optional draw branch cannot change body pose.
-	actor.update_native_actor(Vector2(3247.5, 2491.5), actor.initial_shadow_heading,
+	actor.update_native_actor(raw, actor.initial_shadow_heading,
 		0.0, 0, false, 0, false, false)
 	assert(model.blob_shadow() != null)
 	var blob := model.native_corpse_pose(20)
