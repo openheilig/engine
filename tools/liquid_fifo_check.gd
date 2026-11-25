@@ -60,29 +60,24 @@ func _run() -> void:
 	floor_view.set_objects(1, _object(Vector3i(3, 2, 0), Vector2(24, 0), Color.BLUE))
 	await _frames()
 	_check_scene(Color(0.25, 0.5625, 0.3125), "sector reload restores global water order")
-	# Real TIME animation must continue without rebuilding geometry. Sample an
-	# uncovered patch until the two-frame set advances within one native cycle.
+	# Native timer buckets change the retained water draw, not its geometry.
 	var animation := ShaderMaterial.new()
 	animation.shader = LiquidShader
 	animation.set_shader_parameter(&"frames", _textures([Color.BLUE, Color.CYAN]))
 	animation.set_shader_parameter(&"frame_count", 2.0)
-	animation.set_shader_parameter(&"cycle_ms", 2048.0)
+	RenderingServer.global_shader_parameter_set(&"native_liquid_tick", 511)
 	var payload: Array[Dictionary] = [_liquid(animation, false, 0, 1.0)]
 	floor_view.set_sector(0, _textures([Color.WHITE]), _quad(512, Vector2.ZERO, -10), [],
 		PackedInt32Array([0, 0, 0]), PackedInt32Array(), payload)
 	floor_view.remove_sector(1)
 	await _frames()
-	var initial := _pixel(Vector3(0, 24, 0))
-	var changed := false
-	var deadline := Time.get_ticks_msec() + 2300
-	while Time.get_ticks_msec() < deadline:
-		await process_frame
-		await RenderingServer.frame_post_draw
-		var current := _pixel(Vector3(0, 24, 0))
-		if absf(current.g - initial.g) > 0.8:
-			changed = true
-			break
-	expect(changed, "native 2048ms liquid animation advances on retained canvas commands")
+	expect(_near(_pixel(Vector3(0, 24, 0)), Color.BLUE), "water stays in the first frame before the half cycle")
+	RenderingServer.global_shader_parameter_set(&"native_liquid_tick", 512)
+	await _frames()
+	expect(_near(_pixel(Vector3(0, 24, 0)), Color.CYAN), "water selects the second frame at the half-cycle boundary")
+	RenderingServer.global_shader_parameter_set(&"native_liquid_tick", 0)
+	await _frames()
+	expect(_near(_pixel(Vector3(0, 24, 0)), Color.BLUE), "water wraps to the first frame without rebuilding the scene")
 	expect(_near(_pixel(Vector3.ZERO), Color.RED), "animated opaque water cannot overwrite early-pass actor")
 	expect(_near(_pixel(Vector3(-24, 0, 0)), Color.YELLOW), "animated opaque water cannot overwrite early-pass deck/static")
 	floor_view.remove_actor(actor.get_instance_id())
@@ -118,12 +113,10 @@ func _set_sector(key: int, cell_x: int, color: Color) -> void:
 	reflected.shader = LiquidShader
 	reflected.set_shader_parameter(&"frames", _textures([Color.RED]))
 	reflected.set_shader_parameter(&"frame_count", 1.0)
-	reflected.set_shader_parameter(&"cycle_ms", 2048.0)
 	var water := ShaderMaterial.new()
 	water.shader = LiquidShader
 	water.set_shader_parameter(&"frames", _textures([color]))
 	water.set_shader_parameter(&"frame_count", 1.0)
-	water.set_shader_parameter(&"cycle_ms", 2048.0)
 	var payload: Array[Dictionary] = [_liquid(reflected, true, cell_x, 0.5), _liquid(water, false, cell_x, 0.5)]
 	floor_view.set_sector(key, _textures([Color.WHITE]), _quad(512, Vector2.ZERO, -10), [],
 		PackedInt32Array([cell_x, 0, 0]), PackedInt32Array(), payload)

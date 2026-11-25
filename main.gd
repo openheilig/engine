@@ -467,6 +467,7 @@ var _crowd_arg := ""
 var _boot_baseline_ms := 0
 var _native_frame_ms := 0
 var _live_elapsed := false
+var _fixed_scene_seconds := 0.0
 var _settle_stats: Dictionary = {"frames": 0}
 ## RP1 measurement scaffolding. Off by default so a delivered build prints
 ## nothing extra; pass --boot-phases to reproduce the baseline numbers.
@@ -498,7 +499,7 @@ func _ready() -> void:
 		return
 
 	var argv := OS.get_cmdline_user_args() + OS.get_cmdline_args()
-	_native_frame_ms = Time.get_ticks_msec()
+	_native_frame_ms = int(Time.get_unix_time_from_system() * 1000.0) - IsoCamera.INPUT_EPOCH_MS
 	_live_elapsed = DisplayServer.get_name() != "headless" and "--fixed-fps" not in OS.get_cmdline_args()
 	_boot_phases = "--boot-phases" in argv
 	_trace_hero = "--trace-hero" in argv
@@ -2386,9 +2387,11 @@ func _process(delta: float) -> void:
 	if _live_elapsed:
 		# LGP 83D0214 advances once per distinct millisecond sample, not
 		# with the renderer's smoothed process delta.
-		var now := Time.get_ticks_msec()
+		var now := int(Time.get_unix_time_from_system() * 1000.0) - IsoCamera.INPUT_EPOCH_MS
 		elapsed = (now - _native_frame_ms) * 0.001
 		_native_frame_ms = now
+	else:
+		_fixed_scene_seconds += delta
 	# Keep the OS cursor for platform windows; the visible gameplay cursor is
 	# drawn into the viewport, including dialogue and the taskbar.
 	_show_world_cursor(_startup_ready and _show_hud and not _ui_paused)
@@ -2435,6 +2438,8 @@ func _process(delta: float) -> void:
 				_session.move_command(_walk_to)
 				print("walk-to\tissue=%d,%d\tat=%d,%d" % [_walk_to.x, _walk_to.y, at.x, at.y])
 	if _view != null:
+		var ms := _native_frame_ms if _live_elapsed else roundi(_fixed_scene_seconds * 1000.0)
+		RenderingServer.global_shader_parameter_set(&"native_liquid_tick", (ms >> 1) & 0x3ff)
 		_view.stream(delta)
 	_update_working_hud(delta)
 	_update_quest_markers(delta)

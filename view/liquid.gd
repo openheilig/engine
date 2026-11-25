@@ -67,18 +67,10 @@ const REFLECTIVE := [true, true, true, true, false, false, false, false,
 ## not terminate cannot spin here.
 const FRAME_MAX := 64
 
-## Animation cadence, measured from the frame-selection arithmetic in the draw
-## (sub_80E3EB2): frame = ((ms >> 1) & 0x3FF) * count / 1024, i.e. the WHOLE
-## frame set loops once every 2048 ms whatever its length -- 50 frames run at
-## ~24.4 fps, the two 20-frame sets at ~9.8 fps. Not a per-record field; the
-## record has no delay, only the count.
-const CYCLE_MS := 2048.0
-
-## Liquid images are 128x128 (terrain tiles are 256x256), and the surface tiles
-## in SCREEN space -- this is a 2D game, and the quads' own vertex positions are
-## already screen pixels, so one texture spans 128 px whatever the cell does.
-## Sharing the lattice corners is what makes it seamless across cells.
-const TEX_PX := 128.0
+## The original 80E3EB2 chooses prebuilt 4×4 water and 2×2 reflection tiles
+## by the low bits of the sector-local cell coordinates.
+var _water_uvs := _build_uvs(4)
+var _reflection_uvs := _build_uvs(2)
 
 var _pak: Pak
 var _cache: Dictionary = {}   ## material id -> ShaderMaterial (null when unbuildable)
@@ -87,6 +79,25 @@ var _cache: Dictionary = {}   ## material id -> ShaderMaterial (null when unbuil
 func _init(texture_pak: Pak) -> void:
 	_pak = texture_pak
 
+
+func uv_for(x: int, y: int, reflection: bool) -> PackedVector2Array:
+	if reflection:
+		return _reflection_uvs[(x & 1) + 2 * (y & 1)]
+	return _water_uvs[(x & 3) + 4 * (y & 3)]
+
+
+static func _build_uvs(period: int) -> Array[PackedVector2Array]:
+	var tiles: Array[PackedVector2Array] = []
+	tiles.resize(period * period)
+	var step := 1.0 / float(period)
+	for y in period:
+		for x in period:
+			var u := x * step
+			var v := y * step
+			tiles[x + period * y] = PackedVector2Array([
+				Vector2(u, v), Vector2(u + step, v),
+				Vector2(u + step, v + step), Vector2(u, v + step)])
+	return tiles
 
 ## The animated material for liquid id `id`, or null when its frames will not
 ## load. Cached, including the failure: a material that cannot be built will not
@@ -137,7 +148,6 @@ func _build(id: int, checkpoint: Callable) -> ShaderMaterial:
 	mat.shader = LIQUID_SHADER
 	mat.set_shader_parameter(&"frames", tex)
 	mat.set_shader_parameter(&"frame_count", float(images.size()))
-	mat.set_shader_parameter(&"cycle_ms", CYCLE_MS)
 	return mat
 
 

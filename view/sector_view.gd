@@ -727,15 +727,7 @@ func _build_sector(gx: int, gy: int, job: Dictionary) -> MeshInstance3D:
 				Vector3(px + HW, py, pz),    # E
 				Vector3(px, py - HH, pz),    # S
 				Vector3(px - HW, py, pz)])   # W
-			# Screen-space UV, so one image spans a fixed 128 px however big
-			# the cell is and neighbouring cells continue the same wave
-			# instead of restarting it. The corners are lattice points shared
-			# with the neighbours, so the seam is exact.
-			var uv_liquid := PackedVector2Array()
-			for q: Vector3 in [
-					Vector3(px, py + HH, 0.0), Vector3(px + HW, py, 0.0),
-					Vector3(px, py - HH, 0.0), Vector3(px - HW, py, 0.0)]:
-				uv_liquid.append(Vector2(q.x, -q.y) / LiquidScript.TEX_PX)
+			var uv_liquid: PackedVector2Array = _liquid.uv_for(x, y, false)
 			var id := lid10 if second else lid9
 			# RGB is the cell's per-corner light, as everywhere. ALPHA is
 			# retail's depth fade (row 1011): the material's +0xD0 multiplier
@@ -761,14 +753,15 @@ func _build_sector(gx: int, gy: int, job: Dictionary) -> MeshInstance3D:
 			if refl:
 				var rlv := rpos2.size() if second else rpos.size()
 				var idx_refl := PackedInt32Array([rlv, rlv + 1, rlv + 2, rlv, rlv + 2, rlv + 3])
+				var uv_reflection: PackedVector2Array = _liquid.uv_for(x, y, true)
 				if second:
 					rpos2.append_array(quad_liquid)
-					ruv2.append_array(uv_liquid)
+					ruv2.append_array(uv_reflection)
 					rcol2.append_array(col_refl)
 					ridx2.append_array(idx_refl)
 				else:
 					rpos.append_array(quad_liquid)
-					ruv.append_array(uv_liquid)
+					ruv.append_array(uv_reflection)
 					rcol.append_array(col_refl)
 					ridx.append_array(idx_refl)
 			if second:

@@ -7,6 +7,7 @@ Models rasterize into private cropped 3D targets first; liquids remain separate.
 | Shader | What |
 |---|---|
 | `floor_canvas.gdshader` | Art RGB times per-corner light, art or independent mask alpha; ordered ground and alternating overlay passes without per-tile depth or alpha testing. |
+| `liquid.gdshader` | Blends the selected retail animation layer using the scene's integer millisecond clock and cell-local UV tiles. |
 | `floor_display.gdshader` | Decodes the completed encoded-space scene once for Forward+ output. |
 | `object.gdshader` | Encoded-space static/miniature sprite composition with authored alpha and nearest atlas sampling. |
 | `static_shadow.gdshader` | Linear/repeat SHADOW_TREE00 atlas, dedicated pass and inline-before-sprite placement; current daylight alpha. |

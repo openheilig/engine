@@ -189,9 +189,6 @@ func _check_payload(view: SectorView, sector: Vector2i, cells: PackedByteArray,
 		expect(metadata.size() == count * 3 and vertices.size() == count * 4
 			and uvs.size() == vertices.size() and colors.size() == vertices.size(),
 			"liquid arrays and absolute cell metadata must have matching quad cardinality")
-		var material: ShaderMaterial = payload["material"]
-		expect(material.get_shader_parameter(&"cycle_ms") == LiquidScript.CYCLE_MS,
-			"whole frame set retains its native 2048ms animation period")
 		for quad in count:
 			var x := metadata[quad * 3]
 			var y := metadata[quad * 3 + 1]
@@ -207,6 +204,11 @@ func _check_payload(view: SectorView, sector: Vector2i, cells: PackedByteArray,
 			var expected := PackedVector3Array([Vector3(px, py + SectorView.HH, z),
 				Vector3(px + SectorView.HW, py, z), Vector3(px, py - SectorView.HH, z),
 				Vector3(px - SectorView.HW, py, z)])
+			var period := 2 if reflection else 4
+			var step := 1.0 / period
+			var uv_origin := Vector2(x & (period - 1), y & (period - 1)) * step
+			var authored_uv := [uv_origin, uv_origin + Vector2(step, 0),
+				uv_origin + Vector2(step, step), uv_origin + Vector2(0, step)]
 			for corner in 4:
 				var index := quad * 4 + corner
 				var source_corner: int = [1, 2, 3, 0][corner]
@@ -215,8 +217,8 @@ func _check_payload(view: SectorView, sector: Vector2i, cells: PackedByteArray,
 				var light := float(cells[offset + 20 + source_corner]) / 255.0
 				var alpha := float(clampi(multiplier * depth, 0, 255)) / 255.0
 				expect(vertices[index] == expected[corner], "liquid quad stays flat at the native water table")
-				expect(uvs[index] == Vector2(expected[corner].x, -expected[corner].y) / LiquidScript.TEX_PX,
-					"water/reflection retain seamless screen lattice UVs")
+				expect(uvs[index] == authored_uv[corner],
+					"the liquid pass selects the authored cell tile and corner")
 				expect(colors[index].is_equal_approx(Color(light, light, light, alpha)),
 					"water/reflection retain native light and signed-depth alpha independently")
 		if reflection:
