@@ -49,6 +49,9 @@ Other operating systems/rendering backends are not qualified by the Linux checks
   selects the animation layer from the same millisecond clock as simulation.
 - Actor rendering projects the simulation's original integer coordinates
   for placement, orientation, and support height.
+- Floating quest signs follow the posed head rather than the actor's
+  picking rectangle. The native 20-unit billboard and additive pulse
+  use the current scene clock and actor reference.
 - Dialogue choices use the unhighlighted native color until hovered;
   keyboard and controller navigation still show the focused choice.
 - The dialogue atlas preserves the original bitmap colors in zero-alpha

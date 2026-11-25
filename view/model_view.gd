@@ -627,6 +627,17 @@ func bind_native_actor_pose(placement: SkeletonModifier3D, actor_basis: Basis) -
 	_native_actor_basis = actor_basis
 	return true
 
+## Read after FloorView prepares the current pose, not from its pick rectangle.
+func native_marker_world_position() -> Vector3:
+	if _skeleton == null or _skeleton.get_bone_count() == 0:
+		return Vector3.INF
+	# LGP 8101454 requests "Bip01 Head"; 805F270 returns index zero on a miss.
+	var bone := maxi(_skeleton.find_bone("Bip01 Head"), 0)
+	var origin := affine_global_poses[bone].origin if _affine_required \
+		else _skeleton.get_bone_global_pose(bone).origin
+	return _skeleton.global_transform * origin
+
+
 func native_corpse_pose(selector: int) -> Dictionary:
 	if not CORPSE_BONES.has(selector) or _skeleton == null \
 			or not is_instance_valid(_native_actor_placement):

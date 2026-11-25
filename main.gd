@@ -2371,6 +2371,8 @@ func _read_json(path: String) -> Dictionary:
 func _exit_tree() -> void:
 	_show_world_cursor(false)
 	RetailCursor.clear()
+	if RenderingServer.frame_pre_draw.is_connected(_update_quest_markers):
+		RenderingServer.frame_pre_draw.disconnect(_update_quest_markers)
 	if _native_corpse_fx_view != null:
 		_native_corpse_fx_view.dispose()
 	if is_instance_valid(_native_corpse_audio):
@@ -2448,7 +2450,6 @@ func _process(delta: float) -> void:
 		RenderingServer.global_shader_parameter_set(&"native_liquid_tick", (ms >> 1) & 0x3ff)
 		_view.stream(delta)
 	_update_working_hud(delta)
-	_update_quest_markers(delta)
 	if elapsed > 0.0 and not _ui_paused and not _inventory_open() and not _probe_active \
 			and not _replay_active and (_session == null or _session.game_active):
 		_advance_sim(elapsed, _focus_cell())
@@ -5628,6 +5629,9 @@ func _build_hud(tex_pak) -> void:
 	_quest_markers = preload("res://view/quest_markers.gd").new()
 	_quest_markers.configure(tex_pak)
 	_hud.add_child(_quest_markers)
+	# FloorView connects first and prepares the actor poses for this draw.
+	if not RenderingServer.frame_pre_draw.is_connected(_update_quest_markers):
+		RenderingServer.frame_pre_draw.connect(_update_quest_markers)
 	# M1: F11 toggles windowed fullscreen; the view is orthographic at a
 	# fixed zoom, so a mode switch needs no re-layout.
 
@@ -6793,9 +6797,9 @@ func _update_confusion_effects() -> void:
 			_confusion_effects[id].update_actor(box["rect"], float(actor.native_runtime["confusion"]["remaining"]))
 			break
 
-func _update_quest_markers(delta: float) -> void:
+func _update_quest_markers() -> void:
 	if _quest_markers == null: return
-	_quest_markers.visible = _startup_ready and _session != null and _view != null
+	_quest_markers.visible = _startup_ready and _session != null and _view != null and _cam != null
 	if not _quest_markers.visible: return
 	var states := _session.quest_marker_states()
 	var models: Dictionary[int, int] = {}
@@ -6804,10 +6808,22 @@ func _update_quest_markers(delta: float) -> void:
 		if model != null and is_instance_valid(model.node):
 			models[model.node.get_instance_id()] = id
 	var bounds: Dictionary[int, Rect2] = {}
+	var references: Dictionary[int, int] = {}
+	var viewport := get_viewport().get_visible_rect().size
+	var scale := viewport * 0.5 * Vector2(
+		PlayerView.NativeActorShadow.PROJECTION_X, PlayerView.NativeActorShadow.PROJECTION_Y) * _cam.zoom_scale()
 	for box: Dictionary in _view.actor_pick_boxes():
 		var id := int(models.get(int(box["model_id"]), 0))
-		if id != 0: bounds[id] = Rect2(box["rect"])
-	_quest_markers.update_markers(states, bounds, _ui_scale, delta)
+		if id == 0: continue
+		var actor := _registry.get_actor(id)
+		var model: ModelView = _scripted_views[id].node
+		var anchor := model.native_marker_world_position()
+		if actor == null or not anchor.is_finite(): continue
+		var head := _cam.unproject_position(anchor)
+		bounds[id] = Rect2(head + Vector2(-10, -40) * scale, Vector2(20, 20) * scale)
+		references[id] = actor.native_reference
+	var ms := _native_frame_ms if _live_elapsed else roundi(_fixed_scene_seconds * 1000.0)
+	_quest_markers.update_markers(states, bounds, references, ms)
 
 func _layout_scaled_presentations() -> void:
 	var viewport_size := get_viewport().get_visible_rect().size

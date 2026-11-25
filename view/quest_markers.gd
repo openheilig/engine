@@ -1,6 +1,5 @@
 extends Control
 ## 8101454: native NPC_DIALOG textures/colours, including hidden states8/13.
-## ponytail: screen-bounds anchoring; native world-quad raster parity remains open.
 const SHEETS := {0: "NPC_DIALOG_01.TGA", 1: "NPC_DIALOG_02.TGA",
 	4: "NPC_DIALOG_05.TGA", 5: "NPC_DIALOG_07.TGA",
 	10: "NPC_DIALOG_01.TGA", 11: "NPC_DIALOG_02.TGA",
@@ -10,12 +9,13 @@ const SHEETS := {0: "NPC_DIALOG_01.TGA", 1: "NPC_DIALOG_02.TGA",
 var _pak: Sacred.Pak
 var _textures: Dictionary[String, Texture2D] = {}
 var _widgets: Dictionary[int, TextureRect] = {}
-var _clock_ms := 0.0
-var _glow_material := CanvasItemMaterial.new()
+var _phase := PackedFloat32Array([0.0])
+var _glow_material := ShaderMaterial.new()
 
 func _init() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_glow_material.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	_glow_material.shader = preload("res://shaders/quest_marker_glow.gdshader")
 
 func configure(pak: Sacred.Pak) -> void:
 	_pak = pak
@@ -29,8 +29,7 @@ static func tint(state: int) -> Color:
 	return Color.YELLOW if SHEETS.has(state) else Color.RED
 
 func update_markers(states: Dictionary[int, int], bounds: Dictionary[int, Rect2],
-		ui_scale: float, delta: float) -> void:
-	_clock_ms += delta * 1000.0
+		references: Dictionary[int, int], clock_ms: int) -> void:
 	for id in _widgets.keys():
 		if not states.has(id):
 			_widgets[id].queue_free()
@@ -58,14 +57,16 @@ func update_markers(states: Dictionary[int, int], bounds: Dictionary[int, Rect2]
 			widget.add_child(glow)
 		widget.texture = texture
 		widget.self_modulate = tint(state)
-		widget.size = Vector2(32, 32) * ui_scale
 		var rect := bounds[id]
-		widget.position = Vector2(rect.get_center().x - widget.size.x / 2.0,
-			rect.position.y - widget.size.y - 4.0 * ui_scale)
+		widget.position = rect.position
+		widget.size = rect.size
 		var glow := widget.get_child(0) as TextureRect
 		glow.texture = texture
 		glow.size = widget.size
-		glow.modulate.a = (sin((_clock_ms + id * 100.0) * 0.005) + 1.0) * 0.5
+		# The executable stores the phase in float32 before FSIN.
+		_phase[0] = float((clock_ms + references[id] * 100) & 0xffffffff) * 0.004999999888241291
+		var pulse := int((sin(_phase[0]) + 1.0) * 127.0)
+		glow.self_modulate = Color8(pulse, pulse, pulse)
 		widget.visible = true
 
 func _texture(sheet: String) -> Texture2D:
