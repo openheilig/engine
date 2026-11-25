@@ -121,14 +121,13 @@ const PORTRAIT := [
 const RING_EMPTY := Rect2i(96, 0, 95, 107)
 
 ## THE EXPERIENCE BAR -- the green ten-bead gauge under the portrait ring
-## (rows 1038/1040/1171). Catalog element 67 is the muted empty track, 68 the
-## vivid fill; both live on GUI_MAIN_02 and retail draws them at (942,124),
-## ten beads on a 7px pitch filling left to right. The fraction is the hero's
-## progress through the current level (Progression.xp_threshold), pushed in by
-## the caller like health. The fill is sliced to the lit bead count.
+## (rows 1038/1040/1171). Catalog elements 67 and 68 live on GUI_MAIN_02.
+## LGP 858DE1A places the track at screen (940,122) and the fill two rows
+## lower. These offsets use the existing portrait anchor at (932,15).
 const XP_TRACK := Rect2i(74, 123, 72, 9)
 const XP_FILL := Rect2i(0, 119, 73, 6)
-const XP_AT := Vector2i(10, 109)     ## relative to the portrait ring anchor
+const XP_TRACK_AT := Vector2i(8, 107)
+const XP_FILL_AT := Vector2i(8, 109)
 const XP_BEADS := 10
 const XP_PITCH := 7
 
@@ -847,8 +846,8 @@ func set_live_state(state: Dictionary) -> void:
 
 ## The portrait column: the selected catalog sprite, the experience bar under
 ## it, and the mount gauges/shoe. All art is retail's own catalog pieces; the
-## ring block rect and the measured XP position (942,124) anchor them. None of
-## these count toward `drawn` -- hud_check pins that total to the taskbar set.
+## ring block anchors the column. None of these count toward `drawn` --
+## hud_check pins that total to the taskbar set.
 func _portrait_column(tex_pak, cache: Dictionary) -> void:
 	# LGP 858C520 draws the portrait after both gauge slices.
 	var sheet := "GUI_MAIN_02"
@@ -880,9 +879,9 @@ func _layout_portrait_column() -> void:
 	if _mini_button != null:
 		_mini_button.position = Vector2(at + MINI_PLUS_AT)
 	if _xp_track != null:
-		_xp_track.position = Vector2(at + XP_AT)
+		_xp_track.position = Vector2(at + XP_TRACK_AT)
 	if _xp_fill != null:
-		_xp_fill.position = Vector2(at + XP_AT)
+		_xp_fill.position = Vector2(at + XP_FILL_AT)
 	if _horse_shoe != null:
 		_horse_shoe.position = Vector2(at + HORSE_AT)
 	if _horse_vhp != null:
@@ -903,7 +902,7 @@ func set_xp_fraction(frac: float) -> void:
 	_xp_fill.visible = lit > 0
 	if lit > 0:
 		_slice(_xp_fill, Rect2i(XP_FILL.position.x, XP_FILL.position.y, lit, XP_FILL.size.y),
-			_ring_anchor + XP_AT)
+			_ring_anchor + XP_FILL_AT)
 
 
 ## Mount state. On foot the shoe is the mount affordance; mounted, retail shows
