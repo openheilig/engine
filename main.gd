@@ -416,6 +416,7 @@ var _wear_garments := false         ## --dress-garments: also wear the kit's gar
 ## bottom 92 rows of it.
 var _show_hud := true
 var _hud: Hud = null
+var _world_cursor: Sprite2D
 
 ## RETAIL'S SECTOR-CHANGE PATH (sub_80DB27C), link 6c of research/engine/
 ## game-wiring.md. Retail does NOT pick music on sector ENTRY -- sector Enter
@@ -566,7 +567,17 @@ func _ready() -> void:
 	# a failure warns and leaves the platform cursor. Skipped under --headless,
 	# where there is no cursor to set and the scan would be pure waste.
 	if DisplayServer.get_name() != "headless":
-		RetailCursor.apply(tex_pak)
+		var pointer := RetailCursor.apply(tex_pak)
+		if pointer != null:
+			var pointer_canvas := CanvasLayer.new()
+			pointer_canvas.layer = 500
+			add_child(pointer_canvas)
+			_world_cursor = Sprite2D.new()
+			_world_cursor.texture = pointer
+			_world_cursor.centered = false
+			_world_cursor.position = get_viewport().get_mouse_position()
+			_world_cursor.hide()
+			pointer_canvas.add_child(_world_cursor)
 	_boot_phase("checkpoint-cursor", Time.get_ticks_msec() - _boot_baseline_ms)
 
 	var _boot_t1 := Time.get_ticks_msec()
@@ -2322,6 +2333,7 @@ func _request_movie(install: String, kind: String, value: String, owner: StringN
 	_movie_music_was_paused = _music_player.stream_paused if _music_player != null else false
 	if _music_player != null:
 		_music_player.stream_paused = true
+	_show_world_cursor(false)
 	get_tree().paused = true
 	return ""
 
@@ -2350,6 +2362,7 @@ func _read_json(path: String) -> Dictionary:
 ## this, Input holds the ImageTexture past shutdown and its RID leaks -- see
 ## RetailCursor.clear() for the measurement.
 func _exit_tree() -> void:
+	_show_world_cursor(false)
 	RetailCursor.clear()
 	if _native_corpse_fx_view != null:
 		_native_corpse_fx_view.dispose()
@@ -2357,7 +2370,17 @@ func _exit_tree() -> void:
 		_native_corpse_audio.dispose()
 
 
+func _show_world_cursor(shown: bool) -> void:
+	if _world_cursor == null or _world_cursor.visible == shown:
+		return
+	_world_cursor.visible = shown
+	Input.mouse_mode = Input.MOUSE_MODE_HIDDEN if shown else Input.MOUSE_MODE_VISIBLE
+
+
 func _process(delta: float) -> void:
+	# Keep the OS cursor for platform windows; the visible gameplay cursor is
+	# drawn into the viewport, including dialogue and the taskbar.
+	_show_world_cursor(_startup_ready and _show_hud and not _ui_paused)
 	# Modifier/button lifetimes are sampled before advancing the one sim clock.
 	if _startup_ready and _session != null:
 		if Input.is_key_pressed(KEY_CTRL) and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not _world_input_blocked():
@@ -2586,6 +2609,8 @@ func _advance_sim(dt: float, focus: Vector2) -> int:
 ## unhandled keys. Observe these before GUI dispatch; world commands remain
 ## on the ordinary unhandled-input path.
 func _input(event: InputEvent) -> void:
+	if _world_cursor != null and event is InputEventMouse:
+		_world_cursor.position = event.position.floor()
 	# 80C76E8: middle mouse up hides UI_WND_OVERVIEWMAP (message 18), as TAB up does.
 	var b := event as InputEventMouseButton
 	if b != null and b.button_index == MOUSE_BUTTON_MIDDLE and not b.pressed:

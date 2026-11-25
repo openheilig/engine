@@ -32,6 +32,8 @@ Other operating systems/rendering backends are not qualified by the Linux checks
   sectors intersecting the padded viewport, without the extra outer row/column.
 - The portrait overlays complementary native life-gauge slices; the grey
   cap remains visible at full health.
+- The owned gameplay cursor is drawn into the game frame; platform windows
+  keep the OS cursor.
 - Engine-owned schema-17 Save and fresh-process Load/Continue, with candidate
   validation before replacing live state and atomic save-file replacement.
 - Older art rows without recovery timers are rebuilt on restore. Their missing

@@ -31,32 +31,31 @@ const NAME_FIELD := 32
 const SIZE := 32
 
 
-## Installs Sacred's pointer as the OS cursor. Returns true on success.
+## Installs the OS cursor and returns the texture for the gameplay canvas.
 ##
 ## Never fatal, by design: this is cosmetic, and a retail install that is
 ## missing or has a differently-named entry must not stop the engine booting.
 ## On any failure the platform default cursor stays, and the caller prints why.
-static func apply(tex_pak: Sacred.Pak) -> bool:
+static func apply(tex_pak: Sacred.Pak) -> ImageTexture:
 	if tex_pak == null or not tex_pak.is_open():
-		return false
+		return null
 	var t0 := Time.get_ticks_usec()
 	var id := find_named(tex_pak, NAME)
 	if id < 0:
 		push_warning("RetailCursor: %s not found in texture.pak; keeping default cursor" % NAME)
-		return false
+		return null
 	var img := Sacred.decode_texture(tex_pak, id)
 	if img == null:
 		push_warning("RetailCursor: %s (id %d) failed to decode; keeping default cursor" % [NAME, id])
-		return false
+		return null
 	if img.get_width() < SIZE or img.get_height() < SIZE:
 		push_warning("RetailCursor: %s is %dx%d, smaller than the expected %dx%d"
 			% [NAME, img.get_width(), img.get_height(), SIZE, SIZE])
-		return false
-	Input.set_custom_mouse_cursor(
-		ImageTexture.create_from_image(img.get_region(Rect2i(0, 0, SIZE, SIZE))),
-		Input.CURSOR_ARROW, Vector2.ZERO)
+		return null
+	var texture := ImageTexture.create_from_image(img.get_region(Rect2i(0, 0, SIZE, SIZE)))
+	Input.set_custom_mouse_cursor(texture, Input.CURSOR_ARROW, Vector2.ZERO)
 	print("cursor\t%s\tid=%d\t%.1fms" % [NAME, id, (Time.get_ticks_usec() - t0) / 1000.0])
-	return true
+	return texture
 
 
 ## Restores the platform cursor, releasing the texture handed to the Input
