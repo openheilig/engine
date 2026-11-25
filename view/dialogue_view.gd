@@ -24,6 +24,7 @@ var _active := false
 var _busy := false
 var _await_release := false
 var _hover := -1
+var _navigation_focus := false
 var _buttons: Array[Button] = []
 var _body_layout: Dictionary = {}
 var _body_origin := Vector2.ZERO
@@ -94,6 +95,8 @@ func _refuse(reason: String) -> Dictionary:
 
 func _deliver(result: Dictionary) -> Dictionary:
 	_result = result
+	_hover = -1
+	_navigation_focus = false
 	_clear_buttons()
 	_active = false
 	source_owner_id = int(result.get("owner_id", 0))
@@ -244,7 +247,15 @@ func _input(event: InputEvent) -> void:
 		return
 	if not visible or not _active:
 		return
-	if event is InputEventMouseMotion:
+	if event is InputEventKey or event is InputEventJoypadButton or event is InputEventJoypadMotion:
+		if not _navigation_focus and (event.is_action_pressed("ui_focus_next")
+				or event.is_action_pressed("ui_focus_prev")
+				or event.is_action_pressed("ui_left") or event.is_action_pressed("ui_right")
+				or event.is_action_pressed("ui_up") or event.is_action_pressed("ui_down")):
+			_navigation_focus = true
+			queue_redraw()
+	elif event is InputEventMouseMotion:
+		_navigation_focus = false
 		var point: Vector2 = get_global_transform_with_canvas().affine_inverse() * event.position
 		_hover = -1
 		for record: Dictionary in native_layout["choices"]:
@@ -275,7 +286,7 @@ func _draw() -> void:
 	_font.draw(self, _body_layout, _body_origin, _body_width, _draw_inline_icon)
 	for record: Dictionary in native_layout["choices"]:
 		var index := int(record["index"])
-		var highlighted := index == _hover or (index < _buttons.size() and _buttons[index].has_focus())
+		var highlighted := index == _hover or (_navigation_focus and index < _buttons.size() and _buttons[index].has_focus())
 		_font.draw(self, record["highlight"] if highlighted else record["layout"],
 			record["rect"].position, int(record["rect"].size.x), _draw_inline_icon)
 

@@ -71,6 +71,26 @@ func _exercise() -> void:
 	expect(view.source_owner_id == actor_id and view.native_layout["owner_id"] == actor_id,
 		"presentation retains the actual bound actor owner")
 	var caption: Rect2 = view.native_layout["choices"][0]["rect"]
+	if DisplayServer.get_name() != "headless":
+		await RenderingServer.frame_post_draw
+		expect(_caption_has_color(view, caption, Color.GREEN),
+			"opening dialogue away from the pointer paints the installed choice green")
+		var point := view.global_position + caption.get_center()
+		Driver._motion(point, point, 0)
+		Input.flush_buffered_events()
+		await RenderingServer.frame_post_draw
+		expect(_caption_has_color(view, caption, Color.YELLOW),
+			"moving the pointer onto an installed choice paints it yellow")
+		var outside := view.global_position + caption.position - Vector2(20, 0)
+		Driver._motion(outside, point, 0)
+		Input.flush_buffered_events()
+		Driver._key("Tab", true)
+		Input.flush_buffered_events()
+		Driver._key("Tab", false)
+		Input.flush_buffered_events()
+		await RenderingServer.frame_post_draw
+		expect(_caption_has_color(view, caption, Color.YELLOW),
+			"keyboard navigation still visibly highlights the focused installed choice")
 	var origin: Vector2 = view.global_position
 	var retained: Dictionary = session.snapshot()
 	# A one-pixel miss cannot activate a larger generic Button/theme rectangle.
@@ -131,6 +151,15 @@ func _exercise() -> void:
 	view.queue_free()
 	await _queued_and_restored_presentations(install, pak)
 	finish()
+
+func _caption_has_color(view: Control, local: Rect2, color: Color) -> bool:
+	var rect := Rect2i(view.global_position + local.position, local.size)
+	var pixels := root.get_texture().get_image()
+	for y in range(rect.position.y, rect.end.y):
+		for x in range(rect.position.x, rect.end.x):
+			if pixels.get_pixel(x, y).is_equal_approx(color):
+				return true
+	return false
 
 func _click(point: Vector2) -> void:
 	Driver._mouse(point, MOUSE_BUTTON_LEFT, true, MOUSE_BUTTON_MASK_LEFT)
