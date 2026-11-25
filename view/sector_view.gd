@@ -78,7 +78,7 @@ const FloorViewScript := preload("res://view/floor_view.gd")
 const ModelCanvasScript := preload("res://view/model_canvas.gd")
 
 
-@export var load_margin := 64.0                    ## cells loaded beyond the viewport
+@export var load_margin := 64.0 ## screen-axis prefetch padding in iso half-cell units
 ## Per-frame sector-build budget while the game is playable: streaming must never
 ## stall a presented frame, so it is paced at 3 ms.
 const BUILD_SLICE_USEC := 3000
@@ -565,14 +565,26 @@ func _sector_dist(key: int, here: Vector2) -> float:
 	return Vector2(key % 100, key / 100).distance_squared_to(here)
 
 
-## Sector keys whose 64x64 block intersects the padded viewport.
+## The inverse viewport AABB finds the candidates; the two screen axes
+## reject corner sectors that cannot contribute to the padded view.
 func _wanted_sectors() -> Dictionary[int, bool]:
 	var box := _cam.visible_cells(load_margin)
 	var lo := (box.position / SECT).floor()
 	var hi := (box.end / SECT).ceil()
+	var viewport := _cam.get_viewport().get_visible_rect().size
+	var half := Vector2(viewport.x / maxf(viewport.y, 1.0), 1.0) * (_cam.size * 0.5)
+	half += Vector2(HW, HH) * load_margin
+	var origin := Vector2(_cam.position.x, _cam.position.y)
+	var screen_lo := origin - half
+	var screen_hi := origin + half
+	var sector_half := Vector2(HW, HH) * SECT
 	var out: Dictionary[int, bool] = {}
 	for gy in range(maxi(int(lo.y), 0), mini(int(hi.y), _world.size.y)):
 		for gx in range(maxi(int(lo.x), 0), mini(int(hi.x), _world.size.x)):
+			var center := Vector2((gx - gy) * sector_half.x, -(gx + gy + 1) * sector_half.y)
+			if center.x + sector_half.x <= screen_lo.x or center.x - sector_half.x >= screen_hi.x \
+					or center.y + sector_half.y <= screen_lo.y or center.y - sector_half.y >= screen_hi.y:
+				continue
 			if _world.has_sector(gx, gy):
 				out[gy * 100 + gx] = true
 	return out

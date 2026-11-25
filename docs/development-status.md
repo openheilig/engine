@@ -31,8 +31,9 @@ Other operating systems/rendering backends are not qualified by the Linux checks
   separately from IDLE.
 - The title screen plays the owned menu track. Fresh starts select the
   daytime ambience, and mono script speech uses equal-power stereo centering.
-- Following the hero uses the native integer camera origin. Traversal streams
-  sectors intersecting the padded viewport, without the extra outer row/column.
+- Following the hero uses the native integer camera origin. The streamer
+  tests both the cell and screen axes of the padded viewport, excluding
+  far corner sectors that cannot contribute to the presented frame.
 - Ground input in followed view truncates the native inverse projection
   before selecting a cell, including clicks on shared cell edges.
 - Gameplay runs the native resident-sector Init/Enter/Exit hooks separately
