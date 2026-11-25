@@ -84,7 +84,9 @@ func glyph(character: String) -> Dictionary:
 	_ts.font_render_glyph(_rid, Vector2i(NOMINAL, 0), index)
 	var dimensions := _ts.font_get_glyph_size(_rid, Vector2i(NOMINAL, 0), index)
 	var offset := _ts.font_get_glyph_offset(_rid, Vector2i(NOMINAL, 0), index)
-	var xmax := int(ceil(offset.x + dimensions.x))
+	# TextServerAdvanced's grayscale bitmap quad includes one filtering pixel
+	# on each side at 1x oversampling. The right edge is not the ink bound.
+	var xmax := int(ceil(offset.x + dimensions.x)) - int(dimensions.x > 0)
 	var advance := int(ceil(_ts.font_get_glyph_advance(_rid, NOMINAL, index).x))
 	var strength := int(floor(0.008 * height + 0.5)) # native roundf(b)
 	var value := {"index": index, "width": xmax + strength + 2,

@@ -70,6 +70,8 @@ See `checks/README.md` and individual check headers for each input contract.
 - World-map annotations, menu audio/effects, character selection, additional
   campaign/class behavior and Irritation visuals/behavior remain incomplete.
 - Multiplayer, retail world-save interchange and executable mods are not supported.
+- Tooltip and dialogue text measurement excludes Godot’s glyph-atlas padding.
+  Native line breaking and glyph rasterization are not yet matched.
 - No check count or local screenshot establishes 1:1 retail frames, chronology,
   audio, RNG order or complete-game equivalence. See `parity-ledger.md`.
 
