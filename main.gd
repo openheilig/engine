@@ -5778,46 +5778,36 @@ func _spawn_sector_views(ids: Array[int], models: Sacred.Models,
 		items: Sacred.Items, tex_pak: Sacred.Pak) -> void:
 	if _scripted_models == null:
 		return
-	var resolved: Array[Dictionary] = []
+	var nearby := _cam.visible_cells(ACTOR_VIEW_MARGIN) if _cam != null else Rect2()
+	var started := Time.get_ticks_usec()
+	var built := 0
+	var deferred := 0
 	for id: int in ids:
 		var actor: ActorState = _registry.get_actor(id)
 		if actor == null or id == _player_id or _scripted_views.has(id) \
 				or not _session.ambient_actor_active(id):
 			continue
-		var type := actor.native_type if actor.native_type > 0 else actor.record_id
-		var nm := items.name_of(type)
-		var mi := models.index_of(nm) if not nm.is_empty() else -1
-		if mi < 0:
+		# Simulation owns the whole resident population; only corpse consumers
+		# require a rig before the actor approaches the viewport.
+		var corpse_bound := actor.native_type in NATIVE_CORPSE_BODY_TYPES
+		if not corpse_bound and _cam != null and not nearby.has_point(actor.cell):
 			continue
-		resolved.append({"type": type, "name": nm, "mesh": mi, "actor": id,
-			"corpse_bound": actor.native_type in NATIVE_CORPSE_BODY_TYPES})
-	if resolved.is_empty():
-		return
-	# Gameplay spawns (sector entry, wandering into range) are spread over
-	# frames: entering a sector used to build every creature rig in one frame
-	# (10 rabbits ~750 ms, 4 novices ~1 s). Unbuilt actors are still simulated;
-	# the per-frame call in _process picks the rest up. Boot builds all, and so
-	# does every type whose corpse consumer binds its rendered body each tick.
-	var started := Time.get_ticks_usec()
-	var built := 0
-	var deferred := 0
-	for pick: Dictionary in resolved:
-		if _startup_ready and built > 0 and not pick["corpse_bound"] \
+		var type := actor.native_type if actor.native_type > 0 else actor.record_id
+		var name := items.name_of(type)
+		if name.is_empty() or models.index_of(name) < 0:
+			continue
+		if _startup_ready and built > 0 and not corpse_bound \
 				and Time.get_ticks_usec() - started > RIG_SLICE_USEC:
 			deferred += 1
 			continue
 		built += 1
-		var pv := PlayerView.new(models, pick["name"], tex_pak, items.texture_of(int(pick["type"])))
+		var pv := PlayerView.new(models, name, tex_pak, items.texture_of(type))
 		if pv.node == null:
 			continue
 		add_child(pv.node)
-		var actor: ActorState = _registry.get_actor(int(pick["actor"]))
-		if actor == null:
-			pv.node.queue_free()
-			continue
 		var cell := actor.cell
 		pv.update(cell)
-		pv.configure_actor(int(pick["type"]), items, _shadow_creatures)
+		pv.configure_actor(type, items, _shadow_creatures)
 		_attach_actor_hands(pv, actor, models, items)
 		_update_native_actor(pv, actor.native_movement.world_position, pv.initial_shadow_heading,
 			actor.support_ref, actor.support_layer)
@@ -5825,7 +5815,8 @@ func _spawn_sector_views(ids: Array[int], models: Sacred.Models,
 		_creature_views.append(pv)
 		_creature_cells.append(cell)
 		pv.apply_native_motion(_session.native_models(), actor.native_motion)
-	print("sector-views\tbuilt=%d\tdeferred=%d" % [built, deferred])
+	if built > 0:
+		print("sector-views\tbuilt=%d\tdeferred=%d" % [built, deferred])
 
 func _attach_actor_hands(view: PlayerView, actor: ActorState,
 		models: Sacred.Models, items: Sacred.Items) -> void:

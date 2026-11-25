@@ -37,6 +37,8 @@ Other operating systems/rendering backends are not qualified by the Linux checks
   before selecting a cell, including clicks on shared cell edges.
 - Gameplay runs the native resident-sector Init/Enter/Exit hooks separately
   from terrain streaming. Save/restore preserves which hooks have run.
+- Actors remain simulated across the resident window; their visual rigs are
+  built near the viewport unless an off-screen corpse consumer needs one.
 - Live simulation uses consecutive integer millisecond stamps. Pointer events
   choose their mode by press age; the independent moving poll cannot turn a
   stationary hold into a new destination.
