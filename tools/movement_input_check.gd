@@ -29,6 +29,8 @@ func _exercise() -> void:
 	var statics := Sacred.Statics.new(Sacred.Pak.new(install.path_join("world/static.pak")))
 	var interior := Interior.new(world, statics, Interior.Triggers.new(install.path_join("world/triggers.pak")))
 	var app := App.new()
+	# The assembled fixture enters the playing state without the boot menu.
+	app._ui_paused = false
 	app._session = GameSession.new_game(install, Vector2(3236.5, 2511.5))
 	app._registry = app._session.registry
 	app._player_id = app._session.player_id
