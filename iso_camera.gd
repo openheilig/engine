@@ -208,6 +208,7 @@ func _unhandled_input(e: InputEvent) -> void:
 	elif e is InputEventMouseButton:
 		if not e.pressed:
 			if e.button_index == MOUSE_BUTTON_LEFT:
+				_drag_pointer = e.position
 				_release_pointer()
 			return
 		if e.button_index == MOUSE_BUTTON_WHEEL_UP:

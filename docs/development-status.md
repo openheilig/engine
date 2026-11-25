@@ -45,6 +45,8 @@ Other operating systems/rendering backends are not qualified by the Linux checks
   cannot turn a stationary hold into a new destination.
 - Blocking world input does not freeze the pointer clock, including during
   controlled-clock replay.
+- A point command reissued on button release uses the release position, not
+  the last delivered mouse-motion position.
 - Water and reflection use the native cell-local UV tiles. The renderer
   selects the animation layer from the same millisecond clock as simulation.
 - Actor rendering projects the simulation's original integer coordinates

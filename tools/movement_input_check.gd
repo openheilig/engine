@@ -165,8 +165,12 @@ func _check_held_producers() -> void:
 	Input.flush_buffered_events()
 	var accepted_press := camera.input_clock_snapshot()
 	scene_stamp[0] = 40.25
-	Input.parse_input_event(released.duplicate())
+	var latest := released.duplicate() as InputEventMouseButton
+	latest.position = Vector2(318, 312)
+	Input.parse_input_event(latest)
 	Input.flush_buffered_events()
 	expect(accepted_press["press_clock"] == 40.0 and goals.size() == 2 and headings.is_empty(),
 		"press and release classify against the same sampled scene clock")
+	expect(not goals.is_empty() and goals[-1] == Vector2i(3232, 2511),
+		"point reissue uses the release coordinates when no separate mouse move was delivered")
 	camera.queue_free()
