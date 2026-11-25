@@ -151,6 +151,10 @@ func _init() -> void:
 	app.free()
 	# Leave it where a fresh run finds it.
 	hud.set_health(1.0)
+	hud.set_portrait_type(1, install)
+	var portrait := hud._portrait_rect.texture as AtlasTexture
+	expect(hud._portrait_rect.visible and portrait.region == Rect2(0, 0, 64.5, 71.5),
+		"the Seraphim portrait samples its complete inclusive rectangle and native far-edge texel bias")
 
 	# THE RAIL MUST NOT OUTRUN THE SLOTS, which is exactly what the earlier
 	# full-width tiling did: ten pieces laid across bare terrain, charged 13%

@@ -171,6 +171,13 @@ rounding phase. A separate diagnostic bounded that phase using the original
 capture times; it reproduced the frozen exit position, support and motion
 but not the full frame. The strict realtime gate refuses that diagnostic.
 
+The current ordinary route again presents all four checkpoints. The exit
+matches the frozen integer position, support, HP and motion but not the
+pixels. The largest differing regions include animated water and the
+surrounding actors. Native-to-native repeats also differ in those regions,
+even with the same exit position. The port's population draws use its saved
+local PRNG; they do not reproduce an unrecorded native random stream.
+
 Private PCM captures now cover both engines. The owned menu and woodland
 ambience tracks were identified in both mixes; the steady reference windows
 agree in gain to about 0.001 and correlate above 0.99. The native mix used

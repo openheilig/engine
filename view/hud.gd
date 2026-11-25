@@ -944,7 +944,8 @@ func set_portrait_type(type: int, install: String) -> void:
 		return
 	var atlas := AtlasTexture.new()
 	atlas.atlas = ui.sheet(id, _tex_pak, _tex_cache)
-	atlas.region = Rect2(ui.rect(id))
+	# 8501A40 increments the inclusive far texel then adds half a texel.
+	atlas.region = Rect2(ui.rect(id)).grow_individual(0, 0, 1.5, 1.5)
 	_portrait_rect.texture = atlas
 	_portrait_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_portrait_rect.stretch_mode = TextureRect.STRETCH_SCALE
