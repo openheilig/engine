@@ -33,6 +33,8 @@ Other operating systems/rendering backends are not qualified by the Linux checks
   daytime ambience, and mono script speech uses equal-power stereo centering.
 - Following the hero uses the native integer camera origin. Traversal streams
   sectors intersecting the padded viewport, without the extra outer row/column.
+- Ground input in followed view truncates the native inverse projection
+  before selecting a cell, including clicks on shared cell edges.
 - Gameplay runs the native resident-sector Init/Enter/Exit hooks separately
   from terrain streaming. Save/restore preserves which hooks have run.
 - Live simulation uses consecutive integer millisecond stamps. Pointer events

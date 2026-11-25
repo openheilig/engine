@@ -92,6 +92,10 @@ func _check_held_producers() -> void:
 	var camera := IsoCamera.new()
 	root.add_child(camera)
 	camera.set_process(false)
+	camera.set_zoom_index(1)
+	camera.follow_world(Vector2i(173688, 134781))
+	expect(camera.viewport_to_cell(Vector2(318, 312)) == Vector2i(3232, 2511),
+		"followed ground input uses the native inverse and truncates before cell conversion")
 	var goals: Array[Vector2i] = []
 	var headings: Array[Vector2] = []
 	camera.move_click.connect(func(cell: Vector2i) -> void: goals.append(cell))

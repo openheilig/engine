@@ -22,6 +22,11 @@ const HH := 24.0    ## iso half-height
 ## projection below instead of applying this offset to the actor's raw XY.
 const VIEW_ORIGIN := Vector2(-1.0, 1.0)
 
+## LGP 80D7B70: stored forward-basis lanes and reciprocal determinant.
+const NATIVE_BASIS_X := 0.8944271802902222
+const NATIVE_BASIS_Y := 0.4472135901451111
+const NATIVE_INV_DET := 1.25
+
 ## Beyond this many world units of follow distance the ease is bypassed and
 ## the camera snaps. Retail never crossed a teleport while followed in the
 ## captured runs, so the eased law is unmeasured there; 40 cells is far
@@ -284,8 +289,8 @@ func follow_world(raw: Vector2i) -> void:
 	if int(h) % 2 != 0:
 		push_error("IsoCamera: viewport height %d is odd -- the view centre falls on a half pixel, breaking follow's pixel-grid snap" % int(h))
 	# LGP 80D7B70 float32 basis; Godot projects positive Y up.
-	var projected := Vector2((raw.x - raw.y) * 0.8944271802902222,
-		-(raw.x + raw.y) * 0.4472135901451111)
+	var projected := Vector2((raw.x - raw.y) * NATIVE_BASIS_X,
+		-(raw.x + raw.y) * NATIVE_BASIS_Y)
 	var target := Vector2i(projected)
 	var delta := target - _cam_world
 	if not _cam_valid or delta.length_squared() > TELEPORT_SNAP_DIST * TELEPORT_SNAP_DIST:
@@ -315,6 +320,15 @@ static func world_to_cell(w: Vector2) -> Vector2:
 ## camera's XY position, and screen-down maps to decreasing world Y.
 func viewport_to_cell(viewport_position: Vector2) -> Vector2i:
 	var viewport_size := get_viewport().get_visible_rect().size
+	if _cam_valid:
+		# 80DFC28/80D624E spill the projection and inverse to float32.
+		# Truncate native XY before deriving the cell in 80ED884.
+		var point := Vector2i(viewport_position) - Vector2i(viewport_size) / 2
+		var zoom := 1.0 / zoom_scale()
+		var projected := Vector2(position.x + point.x * zoom, -position.y + point.y * zoom)
+		var native := Vector2((projected.x * NATIVE_BASIS_Y + projected.y * NATIVE_BASIS_X) * NATIVE_INV_DET,
+			(projected.y * NATIVE_BASIS_X - projected.x * NATIVE_BASIS_Y) * NATIVE_INV_DET)
+		return Movement.native_cell(Vector2i(native))
 	var world := viewport_to_world(viewport_position, viewport_size,
 		Vector2(position.x, position.y), size)
 	var cell := world_to_cell(world)
