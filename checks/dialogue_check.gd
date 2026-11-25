@@ -289,7 +289,7 @@ func _before_movement_handoff(session: GameSession, target_id: int) -> void:
 		session._after_talk_tick()
 		session.sim.tick_once(session.registry, hero.cell, 0.25)
 		session.sim.tick_once(session.registry, hero.cell, 0.016)
-		expect(hero.native_motion.sample_active == 177 and hero.native_movement.world_position == before,
+		expect(hero.native_motion.action_name() == "TALK" and hero.native_movement.world_position == before,
 			"visible conversation samples TALK after its blend without moving the hero")
 		session.dialogue_runtime.close()
 		session._after_talk_tick()

@@ -25,7 +25,8 @@ Other operating systems/rendering backends are not qualified by the Linux checks
 - Campaign-menu starts place the hero at the authored cell center before
   converting to native world coordinates, not at the cell origin.
 - Ordinary conversation installs the actor's TALK control on handoff and
-  releases it when the modal closes.
+  releases it when the modal closes. Checkpoints label the sampled TALK pose
+  separately from IDLE.
 - The title screen plays the owned menu track. Fresh starts select the
   daytime ambience, and mono script speech uses equal-power stereo centering.
 - Following the hero uses the native integer camera origin. Traversal streams

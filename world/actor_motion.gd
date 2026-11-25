@@ -570,6 +570,8 @@ func action_name() -> String:
 		return "RUN"
 	if sample_active >= 79 and sample_active <= 143 or sample_active == 179:
 		return "ATTACK"
+	if sample_active == 177:
+		return "TALK"
 	if is_native_death_motion(sample_active):
 		return "DEATH"
 	return "IDLE" if sample_active != 0 else ""
