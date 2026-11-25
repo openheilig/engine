@@ -204,8 +204,29 @@ func _init() -> void:
 
 	print("hud_check\tOK\tpieces=%d\tcanvas=%dx%d\tconsole_x=%d\tmissing=%d" % [
 		hud.drawn, CANVAS.x, CANVAS.y, (console["at"] as Vector2i).x, hud.missing.size()])
-	finish(0)
+	if DisplayServer.get_name() == "headless":
+		finish()
+	else:
+		allow_frames(10000)
+		_check_dial_filter.call_deferred(hud)
 
+
+func _check_dial_filter(hud: Hud) -> void:
+	hud.hide()
+	root.size = CANVAS
+	var stripes := Image.create(2, 1, false, Image.FORMAT_RGBA8)
+	stripes.set_pixel(0, 0, Color.RED)
+	stripes.set_pixel(1, 0, Color.BLUE)
+	var dial := Hud.DayNightDial.new(ImageTexture.create_from_image(stripes), null)
+	dial.set_day_minutes(0)
+	root.add_child(dial)
+	await process_frame
+	await RenderingServer.frame_post_draw
+	var middle := root.get_texture().get_image().get_pixel(512, 710)
+	expect(middle.r > 0.2 and middle.b > 0.2,
+		"the dial interpolates both texels across the middle of its rendered disc")
+	dial.queue_free()
+	finish()
 
 func _bounds(rect: Rect2i, at: Vector2i, what: String) -> void:
 	expect(rect.position.x >= 0 and rect.position.y >= 0

@@ -70,6 +70,7 @@ Other operating systems/rendering backends are not qualified by the Linux checks
   world daylight.
 - The experience gauge's track and fill use their separate native portrait
   offsets.
+- The taskbar sundial uses the native linear filter for the disc and mask.
 - The owned gameplay cursor is drawn into the game frame; platform windows
   keep the OS cursor.
 - Engine-owned schema-17 Save and fresh-process Load/Continue, with candidate

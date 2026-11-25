@@ -22,6 +22,8 @@ func _init(disc_texture: Texture2D, alpha_texture: Texture2D) -> void:
 	disc = disc_texture
 	alpha = alpha_texture
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# 85E7392 sets GL_LINEAR for both rotated disc and mask.
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	size = Vector2(1024, 768)
 
 
