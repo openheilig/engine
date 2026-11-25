@@ -14,13 +14,17 @@ instance uniform bool native_encoded_target : instance_index(0) = false;
 varying vec3 vertex_light;
 
 void vertex() {
-	// NORMAL is already skinned. Undo only the synthetic world projection,
-	// retaining each body's or socket mesh's own actor transform.
-	vec3 normal = normalize(native_view_normal_from_world * MODEL_NORMAL_MATRIX * NORMAL);
-	float diffuse = dot(normal, light_direction);
-	float specular = diffuse > 0.0
-		? pow(max(dot(normal, half_vector), 0.0), 38.4) : 0.0;
-	vertex_light = vec3(clamp(ambient_value + max(diffuse, 0.0) + specular, 0.0, 1.0));
+	if (ambient_value == 1.0) {
+		vertex_light = vec3(1.0);
+	} else {
+		// NORMAL is already skinned. Undo only the synthetic world projection,
+		// retaining each body's or socket mesh's own actor transform.
+		vec3 normal = normalize(native_view_normal_from_world * MODEL_NORMAL_MATRIX * NORMAL);
+		float diffuse = dot(normal, light_direction);
+		float specular = diffuse > 0.0
+			? pow(max(dot(normal, half_vector), 0.0), 38.4) : 0.0;
+		vertex_light = vec3(clamp(ambient_value + max(diffuse, 0.0) + specular, 0.0, 1.0));
+	}
 }
 
 vec3 srgb_to_linear(vec3 c) {

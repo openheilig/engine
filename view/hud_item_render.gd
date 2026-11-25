@@ -9,8 +9,8 @@ extends SubViewport
 ## Godot is right-handed, so the native left-handed view is reproduced by
 ## viewing from below and mirroring Y: projected x/z are identical and the
 ## native depth order is kept.
-## ponytail: native render states (lighting/blend inside sub_8109CF8's lock)
-## are not transcribed; the port's own object materials draw the model.
+## Ordinary icon draws disable world lighting (8109CF8 with no effect
+## flags). ponytail: item effect overlay flags are not wired to this view.
 
 const SIZE := 63
 
@@ -88,6 +88,9 @@ func show_item(models: Sacred.Models, tex_pak: Sacred.Pak, items: Sacred.Items,
 		view.node.queue_free()
 		return
 	_view = view
+	for surface in view._mesh.get_surface_override_material_count():
+		var material := view._mesh.get_surface_override_material(surface) as ShaderMaterial
+		material.set_shader_parameter(&"ambient_value", 1.0)
 	# Native pose, then the LH->RH mirror (y -> -y) under a camera below.
 	view.node.transform = Transform3D(Basis.from_scale(Vector3(1, -1, 1)), Vector3.ZERO) * pose(row)
 	var offset: Vector2 = origin_offset(row) if anchor_offset == null else anchor_offset

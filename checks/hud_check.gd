@@ -155,6 +155,15 @@ func _init() -> void:
 	var portrait := hud._portrait_rect.texture as AtlasTexture
 	expect(hud._portrait_rect.visible and portrait.region == Rect2(0, 0, 64.5, 71.5),
 		"the Seraphim portrait samples its complete inclusive rectangle and native far-edge texel bias")
+	var models := Sacred.Models.new(Sacred.Pak.new(install.path_join("pak/models.pak")))
+	var items := Sacred.Items.new(Sacred.Pak.new(install.path_join("pak/items.pak")))
+	var weapons := Sacred.Weapons.new(install.path_join("pak/weapon.pak"))
+	hud.set_weapon(models, tex, items, weapons, 7901)
+	var sword := hud._weapon_render._view
+	if expect(sword != null, "the starting sword has a mounted HUD preview"):
+		var material := sword._mesh.get_surface_override_material(0) as ShaderMaterial
+		expect(material != null and material.get_shader_parameter(&"ambient_value") == 1.0,
+			"ordinary weapon preview preserves skin RGB without gameplay lighting")
 
 	# THE RAIL MUST NOT OUTRUN THE SLOTS, which is exactly what the earlier
 	# full-width tiling did: ten pieces laid across bare terrain, charged 13%

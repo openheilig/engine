@@ -62,6 +62,8 @@ Other operating systems/rendering backends are not qualified by the Linux checks
   cap remains visible at full health.
 - Portrait sprites sample the inclusive native atlas bounds and far-edge
   half-texel bias.
+- Ordinary item previews use the native unlit texture pass, independent of
+  world daylight.
 - The experience gauge's track and fill use their separate native portrait
   offsets.
 - The owned gameplay cursor is drawn into the game frame; platform windows
