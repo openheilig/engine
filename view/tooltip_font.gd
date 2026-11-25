@@ -94,7 +94,7 @@ func _mount_legacy_metrics(face_path: String) -> bool:
 		return false
 	var data: Variant = JSON.parse_string(file.get_as_text())
 	error = "invalid legacy font metrics cache: " + path
-	if not data is Dictionary or data.get("schema") != 2 or not _bounded_integer(data.get("height"), 1, 256) \
+	if not data is Dictionary or data.get("schema") != 3 or not _bounded_integer(data.get("height"), 1, 256) \
 			or not data.get("glyphs") is Dictionary or not data.get("kerning") is Dictionary:
 		return false
 	var glyphs: Dictionary = data["glyphs"]
@@ -115,20 +115,26 @@ func _mount_legacy_metrics(face_path: String) -> bool:
 	for code: String in glyphs:
 		var row: Variant = glyphs[code]
 		if not code.is_valid_int() or not _bounded_integer(int(code), 0, CODEPOINTS - 1) \
-				or not row is Array or row.size() != 3 \
+				or not row is Array or row.size() != 6 \
 				or not _bounded_integer(row[0], 2, slot.x) or not _bounded_integer(row[1], 0, 256) \
-				or not row[2] is String or row[2].length() != slot.x * slot.y * 2:
+				or not _bounded_integer(row[2], 0, slot.x) or not _bounded_integer(row[3], 0, slot.y) \
+				or not _bounded_integer(row[4], 0, slot.y - int(row[3])) \
+				or not row[5] is String or row[5].length() != slot.x * slot.y * 2:
 			return false
 		_legacy_glyphs[int(code)] = Vector2i(int(row[0]), int(row[1]))
-		var alpha: PackedByteArray = row[2].hex_decode()
+		var alpha: PackedByteArray = row[5].hex_decode()
 		if alpha.size() != slot.x * slot.y:
 			return false
 		var at := Vector2i(glyph_index % columns, glyph_index / columns) * stride
+		var ink_width := int(row[2])
+		var ink_top := int(row[3])
+		var ink_bottom := ink_top + int(row[4])
 		for y in slot.y:
 			var target := ((at.y + y) * size.x + at.x) * 2
 			var source := y * slot.x
 			for x in slot.x:
-				pixels[target + x * 2] = 255
+				if y >= ink_top and y < ink_bottom and x < ink_width:
+					pixels[target + x * 2] = 255
 				pixels[target + x * 2 + 1] = alpha[source + x]
 		# LGP 83BC026 samples a padded quad with asymmetric UV insets.
 		_legacy_uvs[int(code)] = Rect2(Vector2(at) + Vector2(0.5, 0.5),
