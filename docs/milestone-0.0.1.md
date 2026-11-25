@@ -171,12 +171,16 @@ rounding phase. A separate diagnostic bounded that phase using the original
 capture times; it reproduced the frozen exit position, support and motion
 but not the full frame. The strict realtime gate refuses that diagnostic.
 
-The current ordinary route again presents all four checkpoints. The exit
-matches the frozen integer position, support, HP and motion but not the
-pixels. The largest differing regions include animated water and the
-surrounding actors. Native-to-native repeats also differ in those regions,
-even with the same exit position. The port's population draws use its saved
-local PRNG; they do not reproduce an unrecorded native random stream.
+Multiple ordinary runs presented all four checkpoints and matched the
+frozen exit position, support, HP and motion. The latest run reached that
+same state but refused the exit image: the new floor generation was still
+building. The floor now skips obsolete camera-only publications without
+admitting a stale frame or increasing retained generations.
+
+The admitted exit images still differ in animated water and surrounding
+actors. With identical inputs and exit position, a native-to-native repeat
+differed by 133,058 pixels. The port's population draws use its saved local
+PRNG; they do not reproduce the unrecorded native random stream.
 
 Private PCM captures now cover both engines. The owned menu and woodland
 ambience tracks were identified in both mixes; the steady reference windows
