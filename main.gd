@@ -1526,7 +1526,9 @@ func _on_new_game_requested() -> void:
 			_loading.close()
 			_persistence_panel.show_error("The selected hero's start could not be resolved.")
 			return
-		var candidate := GameSession.new_game(_install_ref, start_cell, _hero_path, _start_template, _difficulty, _campaign)
+		# The session converts the authored cell center to native world coordinates.
+		var spawn := Vector2(_retail_start) + Vector2(0.5, 0.5)
+		var candidate := GameSession.new_game(_install_ref, spawn, _hero_path, _start_template, _difficulty, _campaign)
 		if not candidate.error.is_empty():
 			_loading.close()
 			_persistence_panel.show_error(candidate.error)

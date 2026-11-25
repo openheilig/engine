@@ -22,6 +22,8 @@ Other operating systems/rendering backends are not qualified by the Linux checks
 
 - Bounded Seraphim opening: movement, ordinary NPC approach/dialogue, quest
   progression, source-driven encounters, combat, generated loot and equipment.
+- Campaign-menu starts place the hero at the authored cell center before
+  converting to native world coordinates, not at the cell origin.
 - Engine-owned schema-17 Save and fresh-process Load/Continue, with candidate
   validation before replacing live state and atomic save-file replacement.
 - Older art rows without recovery timers are rebuilt on restore. Their missing
