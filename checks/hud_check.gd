@@ -120,30 +120,19 @@ func _init() -> void:
 	# plus the red rows cover the band exactly once, with no overlap and no
 	# gap. That is the property a wrong sign or an off-by-one breaks, and it is
 	# checkable without a frame.
-	for f in [1.0, 0.75, 0.5, 0.25, 0.0]:
+	for fixture in [[1.0, 11], [0.75, 35], [0.5, 59], [0.25, 83], [0.0, 107]]:
+		var f: float = fixture[0]
+		var split: int = fixture[1]
 		hud.set_health(f)
 		var red := (hud._ring_full.texture as AtlasTexture).region as Rect2
-		var split := Hud.RING_TOP + roundi((1.0 - f) * float(
-			Hud.RING_BOTTOM + 1 - Hud.RING_TOP))
-		expect(int(red.position.y) == split and
-			int(red.end.y) == (Hud.PORTRAIT[0]["rect"] as Rect2i).end.y,
-			"at %.2f health the red slice is %s, not rows %d..%d" % [
-				f, red, split, (Hud.PORTRAIT[0]["rect"] as Rect2i).end.y])
-		expect(hud._ring_full.position.y == 15 + split,
-			"the red slice is at y %d but its rows start at %d" % [
-				hud._ring_full.position.y, split])
-		# Full health draws NO grey. Anything else would blend the red ring's
-		# soft edge against grey rather than against the world, which moves
-		# pixels in a frame the capture runbooks md5.
-		expect(hud._ring_empty.visible == (f < 1.0),
-			"at %.2f health the drained half is %s" % [
-				f, "shown" if hud._ring_empty.visible else "hidden"])
-		if hud._ring_empty.visible:
-			var grey := (hud._ring_empty.texture as AtlasTexture).region as Rect2
-			expect(int(grey.end.y) == split,
-				"the grey slice ends at %d and the red starts at %d -- they %s"
-					% [int(grey.end.y), split,
-					"overlap" if int(grey.end.y) > split else "leave a gap"])
+		expect(hud._ring_full.visible == (split < 107), "empty life ring must not draw a zero-height red slice")
+		if split < 107:
+			expect(int(red.position.y) == split and int(red.end.y) == 107 \
+				and hud._ring_full.position.y == 15 + split,
+				"at %.2f health the red slice starts at authored row %d" % [f, split])
+		var grey := (hud._ring_empty.texture as AtlasTexture).region as Rect2
+		expect(hud._ring_empty.visible and int(grey.end.y) == split,
+			"the grey cap stays visible and ends at row %d" % split)
 	# THE COMPOSITION BOUNDARY. Damage mutates ActorState, while Hud owns only
 	# pixels; main.gd must translate the focused actor's current/max HP into the
 	# fraction above. Testing Hud.set_health() alone cannot catch that wire being
@@ -155,8 +144,7 @@ func _init() -> void:
 	actor.hp_max = 100
 	app._sync_hud_health(actor)
 	var live_red := (hud._ring_full.texture as AtlasTexture).region as Rect2
-	var live_split := Hud.RING_TOP + roundi(0.75 * float(
-		Hud.RING_BOTTOM + 1 - Hud.RING_TOP))
+	var live_split := 83
 	expect(int(live_red.position.y) == live_split,
 		"main left the 25/100 actor's life ring at row %d, expected %d" % [
 			int(live_red.position.y), live_split])

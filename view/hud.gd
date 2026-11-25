@@ -111,41 +111,14 @@ const PORTRAIT := [
 	{"sheet": "GUI_MAIN_02", "rect": Rect2i(0, 0, 95, 107), "at": Vector2i(932, 15)},
 ]
 
-## THE RING IS THE LIFE GAUGE. The block above is its FULL state; the block
-## beside it on the sheet, (95,0,95,107), is the EMPTY one. Diffing the two
-## gives 3814 pixels that differ -- the band -- against 236 that are identical,
-## so the two blocks are the same frame painted red and grey and the band is
-## the gauge.
-##
-## THE BOUNDARY IS SYMMETRIC AND HORIZONTAL. Classifying every band pixel of a
-## retail frame as nearer the red art or the grey art puts red below y 54 and
-## grey above it, on BOTH sides at the same height. Row 1039 described this as
-## "an arc anchored at about +32 degrees from bottom-centre whose far end
-## sweeps away"; that is wrong. Nothing is anchored off-centre and no single
-## end moves -- the two ends move together, mirrored about bottom-centre.
-##
-## ponytail: the fill LAW is undetermined and this takes the simpler half.
-## Red area is very nearly linear in the hit-point fraction (measured 0.541
-## 0.371 0.200 0.000 against 0.529 0.345 0.210 0.042), and BOTH a height-
-## proportional waterline and an arc-proportional sweep reproduce that series
-## to a mean error of 0.026 -- the SAME error, to three places. The band is
-## near-uniform per angle (395..471 px in six 30-degree bins), which is why:
-## over a uniform annulus, arc length and height are nearly the same function.
-## This slices by HEIGHT because a slice is two rects and a sweep is a shader.
-## If a frame ever separates them, only `split` below changes.
+## The two life gauges are complementary horizontal slices. LGP 858C520
+## leaves an eleven-row grey cap even at full health.
 ## `UI_CHR_HEALTH_02` -- x 96, NOT 95. Retail's own element table gives
 ## (96,0)-(191,107) and the one-pixel error is worth the note: aligning the two
 ## blocks at 95 shifts the empty ring against the full one, which invents a
 ## differing pixel at every edge in the art and drops the agreement with
 ## retail's frame from 97.3% to 87.5%.
 const RING_EMPTY := Rect2i(96, 0, 95, 107)
-## The band's own extent inside the 107-tall block, measured off the art: the
-## two blocks differ on 2580 pixels and agree on 1618, and the differing set
-## spans rows 10..102 and columns 0..84 ONLY. The finial and the leafwork down
-## the right side are identical in both, so they are frame, not gauge -- the
-## waterline runs between these rows and nowhere near the block's own 0..107.
-const RING_TOP := 10
-const RING_BOTTOM := 102
 
 ## THE EXPERIENCE BAR -- the green ten-bead gauge under the portrait ring
 ## (rows 1038/1040/1171). Catalog element 67 is the muted empty track, 68 the
@@ -329,15 +302,10 @@ func _init(tex_pak) -> void:
 		_piece_rects[int(p["id"])] = _blit(tex_pak, cache, p["sheet"], p["rect"], p["at"])
 	for w in PORTRAIT:
 		_ring_full = _blit(tex_pak, cache, w["sheet"], w["rect"], w["at"])
-	# The drained half. NOT counted in `drawn` and starts hidden: at full
-	# health retail shows the red block alone, so a fresh run must put the same
-	# pixels on screen as before this gauge existed -- the capture runbooks
-	# assert an md5 of the frame.
+	# The grey top slice is not counted among taskbar art.
 	if _ring_full != null:
 		_ring_empty = _blit(tex_pak, cache, PORTRAIT[0]["sheet"], RING_EMPTY,
 			PORTRAIT[0]["at"], false)
-		if _ring_empty != null:
-			_ring_empty.visible = false
 	for a in ART_SLOTS:
 		_potion_rects.append(_blit(tex_pak, cache, ART_SHEET, a["rect"], a["at"]))
 	_wings(tex_pak, cache)
@@ -687,22 +655,12 @@ func set_health(frac: float) -> void:
 	_health_fraction = f
 	var rect: Rect2i = PORTRAIT[0]["rect"]
 	var at := _ring_anchor
-	# The waterline, in the block's own rows. f = 1 puts it at the band's top
-	# edge and f = 0 at its bottom, so the slice is never inverted.
-	# The span is one row LONGER than the band so the ends are exact: f = 1 puts
-	# the waterline at the band's first row and f = 0 one past its last, which
-	# is the difference between an empty gauge and an empty gauge with one lit
-	# row left in it.
-	var split := RING_TOP + roundi((1.0 - f) * float(RING_BOTTOM + 1 - RING_TOP))
-	_slice(_ring_full, Rect2i(rect.position.x, rect.position.y + split,
-		rect.size.x, rect.size.y - split), Vector2i(at.x, at.y + split))
-	if _ring_empty == null:
-		return
-	# Nothing drained -> draw no grey at all rather than a zero-height rect
-	# under the red, which would blend the red's soft edge against grey instead
-	# of against the world and move pixels at full health.
-	_ring_empty.visible = split > RING_TOP
-	if _ring_empty.visible:
+	var split := int(11.0 + (1.0 - f) * float(rect.size.y - 11))
+	_ring_full.visible = split < rect.size.y
+	if _ring_full.visible:
+		_slice(_ring_full, Rect2i(rect.position.x, rect.position.y + split,
+			rect.size.x, rect.size.y - split), Vector2i(at.x, at.y + split))
+	if _ring_empty != null:
 		_slice(_ring_empty, Rect2i(RING_EMPTY.position.x, RING_EMPTY.position.y,
 			RING_EMPTY.size.x, split), at)
 
@@ -892,15 +850,12 @@ func set_live_state(state: Dictionary) -> void:
 ## ring block rect and the measured XP position (942,124) anchor them. None of
 ## these count toward `drawn` -- hud_check pins that total to the taskbar set.
 func _portrait_column(tex_pak, cache: Dictionary) -> void:
+	# LGP 858C520 draws the portrait after both gauge slices.
 	var sheet := "GUI_MAIN_02"
 	_portrait_rect = _blit(tex_pak, cache, sheet, Rect2i(0, 0, 95, 107),
 		PORTRAIT[0]["at"], false)
 	if _portrait_rect != null:
 		_portrait_rect.visible = false
-		# Under the ring frame so the ornament overlays the bust's edges and the
-		# transparent interior shows it -- retail renders the creature here.
-		if _ring_full != null:
-			_root.move_child(_portrait_rect, _ring_full.get_index())
 	_xp_track = _blit(tex_pak, cache, sheet, XP_TRACK, Vector2i.ZERO, false)
 	_xp_fill = _blit(tex_pak, cache, sheet, XP_FILL, Vector2i.ZERO, false)
 	_horse_shoe = _blit(tex_pak, cache, sheet, HORSE_SHOE_FULL, Vector2i.ZERO, false)

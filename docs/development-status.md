@@ -30,6 +30,8 @@ Other operating systems/rendering backends are not qualified by the Linux checks
   daytime ambience, and mono script speech uses equal-power stereo centering.
 - Following the hero uses the native integer camera origin. Traversal streams
   sectors intersecting the padded viewport, without the extra outer row/column.
+- The portrait overlays complementary native life-gauge slices; the grey
+  cap remains visible at full health.
 - Engine-owned schema-17 Save and fresh-process Load/Continue, with candidate
   validation before replacing live state and atomic save-file replacement.
 - Older art rows without recovery timers are rebuilt on restore. Their missing
