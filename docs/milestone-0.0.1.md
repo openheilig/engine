@@ -146,13 +146,14 @@ and recovered native causality do not authorize `v0.0.1` or a 1:1 claim.
 
 ### C0–C1 held-input witness
 
-The ordinary Bronze route now reaches the ready opening with no hero
-animation control and reaches the frozen chapel-exit position and exterior
-support. The four original checkpoint pairs are presented and comparable,
-but strict qualification still fails. Independent native repeats with the
-same authored input deadlines do not reproduce the exact approach or exit
-position every time; the frozen capture lacks its per-update clock sequence.
-Neither a later repeat nor a nearest-position frame replaces it.
+The ordinary Bronze route reaches the ready opening with no hero animation
+control. Earlier runs matched the frozen chapel-exit position and exterior
+support, but strict qualification still fails. The native runner can now
+bind clock samples to its presented frames. One same-settings C0–C1 repeat
+recorded 3,995 consecutive updates with no gaps or resets; its approach
+was still two native Y units from the frozen run and every full frame
+differed. The frozen capture has no corresponding per-update trace.
+Neither this repeat nor a nearest-position frame replaces it.
 
 The exterior now executes the resident-sector hooks, not just the center
 sector's. Like LGP `80DB27C`, it initializes the nine slots before entering
@@ -162,12 +163,12 @@ resident window survives restore without replaying those births. One frozen
 route attempt still refused the exit frame: the young release issued a new
 destination that crossed the center-sector boundary inside the shot window.
 
-An isolated playback capture recorded non-silent PCM from the engine with
-menu, ambience, and ordinary scripted speech events. The retail process
-logged music requests but produced no samples on the isolated monitor,
-including with its OpenAL Pulse backend requested. The frozen route
-did not retain a mixed-audio recording. These runs establish engine output,
-not retail audio parity.
+Private PCM captures now cover both engines. The owned menu and woodland
+ambience tracks were identified in both mixes; the steady reference windows
+agree in gain to about 0.001 and correlate above 0.99. The native mix used
+its ALSA output routed to an isolated PipeWire monitor. This does not prove
+event-by-event or sample-exact parity, and the frozen run retained no
+audio recording.
 
 ## GitHub tracking
 
