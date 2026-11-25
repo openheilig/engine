@@ -18,34 +18,9 @@ extends Camera3D
 const HW := 48.0    ## iso half-width
 const HH := 24.0    ## iso half-height
 
-## Retail centres its view ONE WORLD UNIT up-left of cell_to_world's answer,
-## and this constant is the follow ANCHOR: the offset between the follow
-## target and the view centre, in world units.
-##
-## MEASURED twice, agreeing. 2026-08-16: retail driven to the Seraphim's
-## campaign start, both engines captured, and the port's frame was retail's
-## frame translated by exactly (1,1) screen pixels -- a bare wall patch became
-## bit-identical after the shift (mean |delta| = 0.00 over 80x100 px). Row
-## 1104 then measured hero centroids within 0.5 px on independent runs. The
-## offset DOUBLES with the zoom step (shift=1,1 at 1.0x, shift=2,2 at 2.0x,
-## drive-serazoom2), which is what a world-unit constant does and a
-## screen-space one cannot.
-##
-## What owns the unit is no longer open: the apitrace of the walking game
-## (tmp/apitrace/walk.trace, 2026-08-29) shows retail has NO camera matrix --
-## a fixed glOrtho(0,1024,768,0) for the whole session and the scroll living
-## in the modelview translation, i.e. everything is CPU-transformed into
-## screen pixels exactly as this port does. The modelview translation series
-## across the walk is the follow law transcribed below; this constant is that
-## law's rest offset, and it sits here, not in cell_to_world, because it
-## belongs to the view and not to the geometry.
+## Historical fixed-cell inspection anchor. Native following uses its integer
+## projection below instead of applying this offset to the actor's raw XY.
 const VIEW_ORIGIN := Vector2(-1.0, 1.0)
-
-## The follow ease, transcribed from the same walk trace as the law below:
-## each update halves the remaining distance to the target (measured steps
-## 34.94, 17.21, 8.87, 4.17, 2.08, 1.05, 0.52 -- ratios 0.49-0.51), i.e.
-## cam += (target - cam) * 0.5 once per sim tick, pixel-quantized at render.
-const FOLLOW_K := 0.5
 
 ## Beyond this many world units of follow distance the ease is bypassed and
 ## the camera snaps. Retail never crossed a teleport while followed in the
@@ -53,9 +28,8 @@ const FOLLOW_K := 0.5
 ## beyond any walk a click can produce and far below any sector jump.
 const TELEPORT_SNAP_DIST := 1920.0
 
-## The eased camera's continuous world position (pre-pixel-snap). Rendered
-## position is always the snapped one; this carries the ease between ticks.
-var _cam_world := Vector2.ZERO
+## Native projected world origin before zoom-dependent display quantization.
+var _cam_world := Vector2i.ZERO
 var _cam_valid := false
 
 ## Cell coordinate limits. Sacred's world is 100x100 sectors of 64 cells.
@@ -204,7 +178,7 @@ var _drag_direct := false
 ##
 ## Panning the camera on left-drag, which this did before, was already DEAD in
 ## normal play and not a behaviour being taken away: main.gd:735 calls
-## follow_cell(p.cell) every tick, so any drag-pan was overwritten before the
+## follow_world every tick, so any drag-pan was overwritten before the
 ## next frame. It survives on MIDDLE drag, where it is actually reachable --
 ## the --at=/--sector= inspection modes build no player and so never follow.
 func _unhandled_input(e: InputEvent) -> void:
@@ -296,53 +270,31 @@ static func native_steering_heading(pointer: Vector2, viewport_size: Vector2,
 func look_at_cell(cell: Vector2) -> void:
 	var p := cell_to_world(cell) + VIEW_ORIGIN
 	position = Vector3(p.x, p.y, 1000.0)
+	_cam_valid = false
 
 
-## Follow entry point for a continuously-moving target (the player), added
-## beside look_at_cell rather than folded into it -- --at=, --sector= and the
-## probe route all call look_at_cell directly and must keep placing the
-## camera exactly where they place it today.
-## Retail's follow law, transcribed from an apitrace of the walking game
-## (tmp/apitrace/walk.trace, 2026-08-29; findings row 1189). The camera eases
-## toward the follow target, HALVING the remaining distance each update --
-## the trace's remaining steps run 34.94, 17.21, 8.87, 4.17, 2.08, 1.05,
-## 0.52, 0.52 world units across eight updates and then rest exactly -- and
-## the rendered position is quantized to whole screen pixels (the tail steps
-## are 0.5215 world units = one pixel at the 1.0 zoom step). Retail updates
-## once per sim tick: in the trace each camera position holds for exactly two
-## rendered frames. There is no cell snapping anywhere in it; the old
-## per-tick cell snap this replaces jumped the view 48 px at every cell
-## boundary, which is the judder that made motion look wrong.
-##
-## The player's cell is continuous; the camera's position is still not
-## allowed to carry sub-pixel information, or every pixel comparison this
-## project makes becomes meaningless. At scale s a world-integer point lands
-## on a pixel integer only when the camera's own coordinate is itself a
-## multiple of 1/s, so after the ease the coordinate is snapped: world times
-## s, rounded, divided by s. Half the viewport enters the same arithmetic
-## (`position` is the view's centre), so an odd viewport height puts the
-## centre on a half pixel no matter how the camera is snapped -- checked
-## here and reported with push_error rather than silently rendering a frame
-## that cannot be compared.
-func follow_cell(cell: Vector2) -> void:
+## 80D620C stores the native basis projection to float32 before 80D9D7E
+## truncates it. Subsequent scroll steps halve the remaining integer delta;
+## the last world unit is retained, as in the native settled walk samples.
+func follow_world(raw: Vector2i) -> void:
 	var h := get_viewport().get_visible_rect().size.y
 	if int(h) % 2 != 0:
 		push_error("IsoCamera: viewport height %d is odd -- the view centre falls on a half pixel, breaking follow's pixel-grid snap" % int(h))
-	var target := cell_to_world(cell) + VIEW_ORIGIN
-	if not _cam_valid:
-		# First frame after a load follows retail's first world frame: the
-		# view is already settled on the hero, not easing in from anywhere.
+	# LGP 80D7B70 float32 basis; Godot projects positive Y up.
+	var projected := Vector2((raw.x - raw.y) * 0.8944271802902222,
+		-(raw.x + raw.y) * 0.4472135901451111)
+	var target := Vector2i(projected)
+	var delta := target - _cam_world
+	if not _cam_valid or delta.length_squared() > TELEPORT_SNAP_DIST * TELEPORT_SNAP_DIST:
 		_cam_world = target
 		_cam_valid = true
-	elif _cam_world.distance_to(target) > TELEPORT_SNAP_DIST:
-		# ponytail: retail was never observed crossing a teleport while
-		# followed, so the law for it is unmeasured; snap rather than ease
-		# across the map. Ceiling: revisited when a teleport capture exists.
-		_cam_world = target
 	else:
-		_cam_world += (target - _cam_world) * FOLLOW_K
-	var s := zoom_scale()
-	position = Vector3(roundf(_cam_world.x * s) / s, roundf(_cam_world.y * s) / s, 1000.0)
+		_cam_world += delta / 2
+	var shown := _cam_world
+	if zoom_scale() < 1.0:
+		# LGP 80E0368 rounds the native X and downward Y origin up to even.
+		shown += Vector2i(shown.x & 1, -(shown.y & 1))
+	position = Vector3(shown.x, shown.y, 1000.0)
 
 
 

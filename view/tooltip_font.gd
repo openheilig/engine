@@ -17,12 +17,17 @@ const METRICS_DIR := "user://retail-font-metrics"
 const CODEPOINTS := 0x110000
 var _legacy_glyphs: Dictionary[int, Vector2i] = {}
 var _legacy_kerning: Dictionary[int, int] = {}
+var _legacy_texture: ImageTexture
+var _legacy_uvs: Dictionary[int, Rect2] = {}
+var _legacy_quad_height := 0
 
 func mount(path: String) -> bool:
 	_glyphs.clear()
 	error = ""
 	_legacy_glyphs.clear()
 	_legacy_kerning.clear()
+	_legacy_texture = null
+	_legacy_uvs.clear()
 	qualification = "Godot glyph bounds; legacy FreeType metrics and raster equivalence unqualified"
 	font = FontFile.new()
 	font.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
@@ -84,25 +89,51 @@ func _mount_legacy_metrics(face_path: String) -> bool:
 	if not FileAccess.file_exists(path):
 		return true
 	var file := FileAccess.open(path, FileAccess.READ)
-	if file == null or file.get_length() > 262144:
+	if file == null or file.get_length() > 4500000:
 		error = "legacy font metrics cache is unreadable or oversized"
 		return false
 	var data: Variant = JSON.parse_string(file.get_as_text())
 	error = "invalid legacy font metrics cache: " + path
-	if not data is Dictionary or data.get("schema") != 1 or not _bounded_integer(data.get("height"), 1, 256) \
+	if not data is Dictionary or data.get("schema") != 2 or not _bounded_integer(data.get("height"), 1, 256) \
 			or not data.get("glyphs") is Dictionary or not data.get("kerning") is Dictionary:
 		return false
 	var glyphs: Dictionary = data["glyphs"]
 	var kerning: Dictionary = data["kerning"]
-	if glyphs.is_empty() or glyphs.size() > 4096 or kerning.size() > 8192:
+	if glyphs.is_empty() or glyphs.size() > 512 or kerning.size() > 8192:
 		return false
+	var extent: Variant = data.get("slot")
+	if not extent is Array or extent.size() != 2 \
+			or not _bounded_integer(extent[0], 3, 64) or not _bounded_integer(extent[1], 4, 64):
+		return false
+	var slot := Vector2i(int(extent[0]), int(extent[1]))
+	var stride := slot + Vector2i.ONE
+	var columns := ceili(sqrt(float(glyphs.size())))
+	var size := Vector2i(columns, ceili(float(glyphs.size()) / columns)) * stride
+	var pixels := PackedByteArray()
+	pixels.resize(size.x * size.y * 2)
+	var glyph_index := 0
 	for code: String in glyphs:
 		var row: Variant = glyphs[code]
 		if not code.is_valid_int() or not _bounded_integer(int(code), 0, CODEPOINTS - 1) \
-				or not row is Array or row.size() != 2 \
-				or not _bounded_integer(row[0], 0, 256) or not _bounded_integer(row[1], 0, 256):
+				or not row is Array or row.size() != 3 \
+				or not _bounded_integer(row[0], 2, slot.x) or not _bounded_integer(row[1], 0, 256) \
+				or not row[2] is String or row[2].length() != slot.x * slot.y * 2:
 			return false
 		_legacy_glyphs[int(code)] = Vector2i(int(row[0]), int(row[1]))
+		var alpha: PackedByteArray = row[2].hex_decode()
+		if alpha.size() != slot.x * slot.y:
+			return false
+		var at := Vector2i(glyph_index % columns, glyph_index / columns) * stride
+		for y in slot.y:
+			var target := ((at.y + y) * size.x + at.x) * 2
+			var source := y * slot.x
+			for x in slot.x:
+				pixels[target + x * 2] = 255
+				pixels[target + x * 2 + 1] = alpha[source + x]
+		# LGP 83BC026 samples a padded quad with asymmetric UV insets.
+		_legacy_uvs[int(code)] = Rect2(Vector2(at) + Vector2(0.5, 0.5),
+			Vector2(int(row[0]) - 2, slot.y - 2.5))
+		glyph_index += 1
 	for code: String in kerning:
 		var pair := int(code)
 		if not code.is_valid_int() or pair < 0 or pair >= CODEPOINTS * CODEPOINTS \
@@ -111,7 +142,10 @@ func _mount_legacy_metrics(face_path: String) -> bool:
 			return false
 		_legacy_kerning[pair] = int(kerning[code])
 	height = int(data["height"])
-	qualification = "owned legacy FreeType metrics cache; raster equivalence unqualified"
+	_legacy_quad_height = slot.y + 1
+	_legacy_texture = ImageTexture.create_from_image(
+		Image.create_from_data(size.x, size.y, false, Image.FORMAT_LA8, pixels))
+	qualification = "owned legacy FreeType widths, kerning and alpha; canvas composition unqualified"
 	error = ""
 	return true
 
@@ -290,7 +324,8 @@ func layout(text: String, available: int, wrap: bool, justify: bool = false,
 
 func draw(canvas: CanvasItem, layout_result: Dictionary, origin: Vector2, available: int,
 		icon_draw: Callable) -> void:
-	var y := origin.y + font.get_ascent(NOMINAL)
+	var y := origin.y
+	var ascent := font.get_ascent(NOMINAL)
 	for line: Dictionary in layout_result["lines"]:
 		var items: Array = line["tokens"]
 		var gap := float(space)
@@ -302,11 +337,19 @@ func draw(canvas: CanvasItem, layout_result: Dictionary, origin: Vector2, availa
 			var item: Dictionary = items[i]
 			var character := str(item["char"])
 			if item.has("icon"):
-				x += float(icon_draw.call(int(item["icon"]), Vector2(x, y - font.get_ascent(NOMINAL)), item["color"]))
+				x += float(icon_draw.call(int(item["icon"]), Vector2(x, y), item["color"]))
 			elif character == " ":
 				x += gap
 			elif not character.is_empty():
-				canvas.draw_char(font, Vector2(x, y), character, NOMINAL, item["color"])
+				var code := character.unicode_at(0)
+				if _legacy_uvs.has(code):
+					var source: Rect2 = _legacy_uvs[code]
+					if source.has_area():
+						canvas.draw_texture_rect_region(_legacy_texture,
+							Rect2(x, y, _legacy_glyphs[code].x, _legacy_quad_height),
+							source, item["color"], false, false)
+				else:
+					canvas.draw_char(font, Vector2(x, y + ascent), character, NOMINAL, item["color"])
 				var following := str(item.get("following", str(items[i + 1]["char"]) if i + 1 < items.size() else ""))
 				x += advance(character, following)
 		y += height

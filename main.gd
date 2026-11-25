@@ -1761,7 +1761,7 @@ func _reconcile_restored_session() -> void:
 		_sync_hud_health(actor)
 		if _cam != null:
 			_cam.look_at_cell(actor.cell)
-			_cam.follow_cell(actor.cell)
+			_cam.follow_world(actor.native_movement.world_position)
 	_sector_now = Vector2i(-1, -1)
 	_fight_music_active = false
 	_fight_cooldown = 0.0
@@ -2250,16 +2250,23 @@ func _play_script_sound(name: String) -> String:
 		return "sound ID %d is outside the owned archive" % id
 	var bytes := _script_sound_pak.blob(id)
 	var stream: AudioStream
+	var mono := false
 	match int(_script_sound_pak.kinds[id]):
 		0x20:
 			if bytes.size() < 12 or bytes.slice(0, 4).get_string_from_ascii() != "RIFF" \
 					or bytes.slice(8, 12).get_string_from_ascii() != "WAVE":
 				return "sound ID %d has no declared RIFF/WAVE payload" % id
 			stream = AudioStreamWAV.load_from_buffer(bytes)
+			if stream != null:
+				mono = not (stream as AudioStreamWAV).stereo
 		0x21:
-			if bytes.size() < 4 or bytes.slice(0, 4).get_string_from_ascii() != "OggS":
+			if bytes.size() < 27 or bytes.slice(0, 4).get_string_from_ascii() != "OggS":
 				return "sound ID %d has no declared Ogg payload" % id
 			stream = AudioStreamOggVorbis.load_from_buffer(bytes)
+			# Vorbis's first packet is the identification header; channel count is byte11.
+			var identification := 27 + int(bytes[26])
+			mono = identification + 11 < bytes.size() and bytes[identification] == 1 \
+				and bytes[identification + 11] == 1
 		_:
 			return "sound ID %d has unsupported codec flag" % id
 	if stream == null:
@@ -2274,6 +2281,9 @@ func _play_script_sound(name: String) -> String:
 	player.process_mode = Node.PROCESS_MODE_ALWAYS
 	player.stream = stream
 	player.bus = PlayerSettings.VOICE_BUS if speech else PlayerSettings.SFX_BUS
+	if speech and mono:
+		# Godot duplicates mono into stereo at full gain; retail centers it at equal power.
+		player.volume_linear = sqrt(0.5)
 	add_child(player)
 	player.finished.connect(player.queue_free)
 	if speech:
@@ -2453,7 +2463,7 @@ func _process(delta: float) -> void:
 				_drive_hero_action(p)
 			if _cam != null and p.ticks_simulated != _last_camera_tick:
 				_last_camera_tick = p.ticks_simulated
-				_cam.follow_cell(p.cell)
+				_cam.follow_world(p.native_movement.world_position)
 			# Retail's sector-change path keys off the PLAYER's sector, not the
 			# camera's -- panning the view does not change the music.
 			if not _ui_paused and not _inventory_open():
@@ -3359,12 +3369,12 @@ func _family_scan(world: Sacred.World, statics: Sacred.Statics,
 			s.x, s.y, regions.list.size(), ";".join(recs)])
 
 
-## --follow-probe: IsoCamera.follow_cell() fed a fixed cell carrying a
+## --follow-probe: IsoCamera.follow_world() fed a projected point carrying a
 ## deliberate sub-cell fraction, at each of the three measured ZOOM_SCALES
 ## steps in turn. No session, no player, no streaming -- pure geometry,
 ## mirroring --window-probe's shape (R3.4: the three measured steps, proven
 ## by a printed check rather than asserted). A real IsoCamera is built and
-## added to the tree (never a hand-rolled stand-in) because follow_cell's
+## added to the tree (never a hand-rolled stand-in) because follow_world's
 ## own odd-viewport-height guard reads get_viewport(), which needs a node
 ## actually in the scene tree to answer.
 func _follow_probe() -> void:
@@ -3380,9 +3390,9 @@ func _follow_probe() -> void:
 		cam.set_zoom_index(i)
 		var scale: float = IsoCamera.ZOOM_SCALES[i]
 		var unsnapped := IsoCamera.cell_to_world(probe_cell)
-		cam.follow_cell(probe_cell)
+		cam.follow_world(Movement.cell_to_world(probe_cell))
 		var snapped := Vector2(cam.position.x, cam.position.y)
-		# Independent of follow_cell's own arithmetic: "on the pixel grid at
+		# Independent of follow_world's own arithmetic: "on the pixel grid at
 		# scale s" means snapped*s is a whole number, checked here rather
 		# than trusted from how the value was produced.
 		var on_grid := is_equal_approx(snapped.x * scale, roundf(snapped.x * scale)) \
@@ -5606,13 +5616,31 @@ func _update_sector_env(cell: Vector2) -> void:
 		print("sector-env\t%d,%d\toff-map" % [s.x, s.y])
 		return
 	if int(env["music"]) != 0:
+		var id := int(env["music"])
+		if _sector_env.is_empty() and not _restored_on_boot:
+			id = _initial_sector_track(id, int(env["climate"]))
 		_sector_env = env
-		_play_music(int(env["music"]))
+		_play_music(id)
 	_run_sector_scripts(s)
 	print("sector-env\t%d,%d\tmusic=%d\tclimate=%d\tregion=%d\tatmo2=%d\tplaying=%d" % [
 		s.x, s.y, int(env["music"]), int(env["climate"]), int(env["region"]),
-		int(env["atmo2"]), int(_sector_env.get("music", 0))])
+		int(env["atmo2"]), _music_now])
 
+
+## LGP starts the sound owner in ambience mode2, not sector music mode3.
+## These are the ordinary daytime climate arms of 84EADBA.
+static func _initial_sector_track(music: int, climate: int) -> int:
+	if music in [6504, 6508, 6509, 6518, 6701, 6704, 6706, 6707, 6715]:
+		return music
+	if music == 6551:
+		return 6517 if climate == 32 else 6507
+	match climate:
+		16, 240: return 6500
+		32: return 6501
+		48, 64, 80: return 6503
+		96: return 6502
+		128: return 6511
+	return music
 
 ## A0: play the sector's music id through the recovered table. Retail's
 ## chain is getSndName -> cMSS::playMusic -> ".\MP3\<NAME>.ogg" lowercased
@@ -5644,8 +5672,9 @@ func _play_music(id: int) -> void:
 	stream.loop = true
 	_music_player.stream = stream
 	var atmo := Sacred.SoundNames.is_atmo(id, _install_ref)
-	# Native menu stream uses only the configured music fader (LGP 84E78C0).
-	_music_player.volume_db = 0.0 if id == MENU_MUSIC else (-10.0 if atmo else -6.0)
+	# LGP84E78C0 routes ambience through the effects fader, not music.
+	_music_player.bus = PlayerSettings.SFX_BUS if atmo else PlayerSettings.MUSIC_BUS
+	_music_player.volume_db = 0.0 if id == MENU_MUSIC or atmo else -6.0
 	_music_player.play()
 	print("music\tid=%d\tfile=%s\tatmo=%s\tplaying=%s"
 		% [id, rel, atmo, _music_player.playing])
@@ -5842,6 +5871,9 @@ func _play_music_id(id: int, loop: bool, on_done: Callable = Callable()) -> void
 		if not _music_player.finished.is_connected(on_done):
 			_music_player.finished.connect(on_done, CONNECT_ONE_SHOT)
 	_music_player.stream = stream
+	_music_now = id
+	_music_player.bus = PlayerSettings.MUSIC_BUS
+	_music_player.volume_db = -6.0
 	_music_player.play()
 
 
@@ -6374,7 +6406,7 @@ func _native_corpse_emitter(reference: int) -> Dictionary:
 func _native_corpse_listener() -> Dictionary:
 	if _cam == null:
 		return {"error": "native fountain audio requires the actual current camera"}
-	var cell := IsoCamera.world_to_cell(Vector2(_cam.position.x, _cam.position.y) - IsoCamera.VIEW_ORIGIN)
+	var cell := IsoCamera.world_to_cell(Vector2(_cam.position.x, _cam.position.y))
 	return {"ok": true, "camera_raw": Movement.cell_to_world(cell),
 		"source_zoom": _cam.zoom_scale(), "camera": _cam}
 

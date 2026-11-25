@@ -16,7 +16,7 @@ class MovementHost extends Node:
 		app._advance_sim(delta, app._focus_cell())
 		if actor.heading != Vector2.ZERO and actor.cell != before:
 			direct_moved = true
-		app._cam.follow_cell(actor.cell)
+		app._cam.follow_world(actor.native_movement.world_position)
 
 func _init() -> void:
 	super()
