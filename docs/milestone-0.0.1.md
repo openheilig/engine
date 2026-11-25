@@ -159,9 +159,17 @@ The exterior now executes the resident-sector hooks, not just the center
 sector's. Like LGP `80DB27C`, it initializes the nine slots before entering
 newly resident sectors and exiting removed ones in slot order. The southern
 neighbor's population is present before the hero crosses into it. The
-resident window survives restore without replaying those births. One frozen
-route attempt still refused the exit frame: the young release issued a new
-destination that crossed the center-sector boundary inside the shot window.
+resident window survives restore without replaying those births. The
+streamer now excludes sectors outside the padded screen footprint, and the
+ordinary run presents the original exit checkpoint without waiting for
+late corner sectors.
+
+The port can reach the frozen exit coordinate while held and still walk
+again on release: a negative age from float32 press rounding takes the
+native point-command branch. The frozen press occurred in a different
+rounding phase. A separate diagnostic bounded that phase using the original
+capture times; it reproduced the frozen exit position, support and motion
+but not the full frame. The strict realtime gate refuses that diagnostic.
 
 Private PCM captures now cover both engines. The owned menu and woodland
 ambience tracks were identified in both mixes; the steady reference windows

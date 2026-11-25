@@ -144,6 +144,12 @@ func _on_viewport_resized() -> void:
 ## _physics_process would tie it to the fixed tick and judder on other refresh
 ## rates. (Continuous *gameplay* movement is the case that wants physics.)
 func _process(delta: float) -> void:
+	# The source stamp keeps running while UI owns the pointer. Only world
+	# command dispatch and its periodic poll are suspended by the modal.
+	var now := _input_clock + delta if _clock_injected else _read_input_clock()
+	var poll_delta := delta if _clock_injected or _last_poll_frame_clock == 0.0 else now - _last_poll_frame_clock
+	_last_poll_frame_clock = now
+	_input_clock = now
 	# Hardware release is observed even behind a UI gate; never resume a
 	# stale held gesture or submit a new destination through the overlay.
 	var blocked: bool = world_input_blocked.is_valid() and world_input_blocked.call()
@@ -157,10 +163,7 @@ func _process(delta: float) -> void:
 		else Input.get_vector(PAN_LEFT, PAN_RIGHT, PAN_DOWN, PAN_UP)
 	if dir != Vector2.ZERO:
 		_move(dir * pan_speed * delta / zoom_scale())
-	var now := _input_clock + delta if _clock_injected else _read_input_clock()
-	_poll_elapsed[0] += delta if _clock_injected or _last_poll_frame_clock == 0.0 else now - _last_poll_frame_clock
-	_last_poll_frame_clock = now
-	_input_clock = now
+	_poll_elapsed[0] += poll_delta
 	if _poll_elapsed[0] > POINTER_POLL_SECONDS:
 		_poll_elapsed[0] = 0.0
 		if not _drag_active or not movement_active:
