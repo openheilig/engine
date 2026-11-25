@@ -75,6 +75,7 @@ var movement_active := false
 ## Composition resolves object interaction before a ground gesture is armed.
 var primary_interaction: Callable
 var world_input_blocked: Callable
+var frame_input_clock: Callable
 ## Native UI clock: milliseconds since the retained 2008 epoch bias. The
 ## press stamp is float32 while current time is double; its calendar-dependent
 ## age is a shipped behavior, not a universal half-second gesture timer.
@@ -98,8 +99,11 @@ func input_clock_snapshot() -> Dictionary:
 		"direct_active": _drag_direct}
 
 func _read_input_clock() -> float:
-	return _input_clock if _clock_injected \
-			else float(int(Time.get_unix_time_from_system() * 1000.0) - INPUT_EPOCH_MS) / 1000.0
+	if _clock_injected:
+		return _input_clock
+	if frame_input_clock.is_valid():
+		return frame_input_clock.call()
+	return float(int(Time.get_unix_time_from_system() * 1000.0) - INPUT_EPOCH_MS) / 1000.0
 
 func native_local_target(actor_cell: Vector2) -> Vector2:
 	var relative := _drag_pointer - get_viewport().get_visible_rect().size * 0.5

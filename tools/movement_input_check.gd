@@ -156,4 +156,17 @@ func _check_held_producers() -> void:
 	Input.parse_input_event(released.duplicate())
 	Input.flush_buffered_events()
 	expect(goals.size() == 1, "elapsed time behind a modal counts toward the held-button release")
+	goals.clear()
+	headings.clear()
+	camera._clock_injected = false
+	var scene_stamp := [40.0]
+	camera.frame_input_clock = func() -> float: return scene_stamp[0]
+	Input.parse_input_event(press.duplicate())
+	Input.flush_buffered_events()
+	var accepted_press := camera.input_clock_snapshot()
+	scene_stamp[0] = 40.25
+	Input.parse_input_event(released.duplicate())
+	Input.flush_buffered_events()
+	expect(accepted_press["press_clock"] == 40.0 and goals.size() == 2 and headings.is_empty(),
+		"press and release classify against the same sampled scene clock")
 	camera.queue_free()

@@ -1096,6 +1096,8 @@ func _ready() -> void:
 	add_child(_cam)
 	if is_finite(_input_clock_start):
 		_cam.set_input_clock(_input_clock_start)
+	elif _live_elapsed:
+		_cam.frame_input_clock = _native_input_seconds
 
 	_view = SectorView.new()
 	_view.name = "SectorView"
@@ -2382,6 +2384,10 @@ func _show_world_cursor(shown: bool) -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_HIDDEN if shown else Input.MOUSE_MODE_VISIBLE
 
 
+func _native_input_seconds() -> float:
+	return float(_native_frame_ms) / 1000.0
+
+
 func _process(delta: float) -> void:
 	var elapsed := delta
 	if _live_elapsed:
@@ -3517,6 +3523,8 @@ func _run_record_or_replay(world: Sacred.World, install: String, tex_pak: Sacred
 		add_child(_cam)
 		if is_finite(_input_clock_start):
 			_cam.set_input_clock(_input_clock_start)
+		elif _live_elapsed:
+			_cam.frame_input_clock = _native_input_seconds
 		_view = SectorView.new()
 		_view.name = "SectorView"
 		_view.setup(_cam, tex_pak, tiles, world, statics, mixed, items,
