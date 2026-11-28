@@ -1,30 +1,26 @@
 # Documentation screenshots
 
-These are actual OpenHeilig frames, captured on 2026-11-18 from the public engine
-checkout at source revision `82a944b`. They are not images from the original
-retail executable, mockups or screenshots of unpublished local changes.
+These are actual OpenHeilig frames from the November 28 development builds,
+not frames from the original retail executable or a full-parity comparison.
 
 | File | What it shows |
 |---|---|
-| `seraphim-outdoors.png` | Seraphim in the outdoor chapel courtyard, scenery and HUD |
-| `inventory.png` | The retained chapel scene with the backpack and equipment paper doll open |
-| `seraphim-opening-linux.png` | Opening dialogue after booting desktop revision `6c7d94f` |
+| `seraphim-chapel-linux.png` | Seraphim inside the chapel with the desktop HUD |
+| `inventory.png` | Backpack and equipment panel opened with `I` in the same chapel session |
+| `seraphim-opening-linux.png` | Opening dialogue from public desktop revision `6b3db38` |
 | `qualcomm-android-menu.png` | Main menu on the Qualcomm Lahaina Android test device, private preview |
 | `qualcomm-android-gameplay.png` | Seraphim courtyard gameplay with the Android touch shortcuts on the same device |
 
-Original two captures: Godot 4.7.2, Linux, Forward+/Vulkan, 1024×768. The application
-loaded an existing engine-owned session near the Seraphim opening. The unchanged
-inventory frame was captured using the ordinary `I` key. For the outdoor frame,
-the documented `--walk-to=3226,2521` destination moved the hero through the authored
-chapel exit; capture required the live hero to reach that cell on outdoor layer0.
-No actor position or support was overridden. Frames were saved from the actual
-viewport without compositing, recolouring or adding interface elements. The save,
-retail install and capture drivers are not included.
+Desktop: public source `6b3db38`, Godot 4.7.2, Linux Forward+/Vulkan. The
+opening frame uses the engine screenshot flag.
 
-The newer Linux frame was captured at 1024×768 using the engine's screenshot
-flag. The Qualcomm frames were captured over wireless ADB at 2340×1080 from the
-installed private ARM64 preview. Its source revision was not independently
-verified; it is not evidence of Android support in this desktop checkout.
+Android: signed ARM64 preview freshly exported from the private candidate
+based on `a3a84df` with local changes. APK SHA-256:
+`aa38a779e4711d010bf95528ce9dffc09f190032bb438005021ea1f7cf4025cb`.
+Both 2340×1080 frames were captured over wireless ADB on November 28 on
+the Qualcomm Lahaina device. Gameplay cold-loaded an existing engine save.
+The APK and save remain private; the public desktop checkout does not supply
+this Android build.
 
 These screenshots do not prove whole-game coverage, native timing, audio or
 pixel parity.

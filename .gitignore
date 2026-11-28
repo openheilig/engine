@@ -43,7 +43,7 @@
 !tools/test_checks_runner.py
 # Reviewed public-checkout documentation frames only; .gdignore excludes them
 # from Godot's resource scan and normal export asset discovery.
-!docs/screenshots/seraphim-outdoors.png
+!docs/screenshots/seraphim-chapel-linux.png
 !docs/screenshots/inventory.png
 !docs/screenshots/seraphim-opening-linux.png
 !docs/screenshots/qualcomm-android-menu.png

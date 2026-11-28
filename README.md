@@ -15,10 +15,10 @@ movement → NPC dialogue/quests → combat → generated loot → equipment →
 Save → fresh-process Load/Continue. It is more than a world viewer, but complete
 campaigns, all class tutorials and retail parity are not established.
 
-This README describes the desktop engine through `6c7d94f`. See
-[development status](docs/development-status.md) and the
-[parity ledger](docs/parity-ledger.md) for verification scope. The Android
-screenshots show a separate private preview, not a released APK.
+This README describes the **2026-11-28** public desktop snapshot (`6b3db38`).
+See [development status](docs/development-status.md) and the
+[parity ledger](docs/parity-ledger.md) for verification scope. The Qualcomm
+screenshots show the separately rebuilt November 28 private Android preview.
 
 ## Screenshots
 
@@ -29,14 +29,14 @@ none is a native-retail comparison.
 <details>
 <summary>Show screenshots</summary>
 
-![Seraphim outdoors in the chapel courtyard, with the rendered scenery and retail-backed HUD](docs/screenshots/seraphim-outdoors.png)
+![Seraphim inside the chapel with the Linux gameplay HUD](docs/screenshots/seraphim-chapel-linux.png)
 
 
 **Inventory and equipment:** the public snapshot's backpack grid and paper doll.
 
 ![Backpack grid and equipment paper doll open over the chapel scene](docs/screenshots/inventory.png)
 
-**Seraphim opening dialogue on Linux** (`6c7d94f`):
+**Seraphim opening dialogue on Linux:**
 
 ![The Seraphim opening dialogue over the chapel scene](docs/screenshots/seraphim-opening-linux.png)
 

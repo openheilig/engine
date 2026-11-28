@@ -1,8 +1,10 @@
-# Development source snapshot — 2026-11-18
+# Development source snapshot — 2026-11-28
 
 This is a source update, not a release, a retail-parity certificate, or a bundled game.
-The engine requires your legally obtained Sacred Gold installation. Retail assets,
-converted media, saves, captures, traces and analysis databases are not included.
+The engine requires your legally obtained Sacred Gold installation. Bundled retail
+assets, converted media, saves, traces and analysis databases are not included.
+See the [gallery capture notes](screenshots/README.md) for desktop and private
+Android build provenance.
 
 ## Running
 
