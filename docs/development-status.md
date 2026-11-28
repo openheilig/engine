@@ -53,6 +53,8 @@ Other operating systems/rendering backends are not qualified by the Linux checks
   the last delivered mouse-motion position.
 - Water and reflection use the native cell-local UV tiles. The renderer
   selects the animation layer from the same millisecond clock as simulation.
+- Exterior daylight leaves water surface RGB untinted; reflections retain
+  their separate additive blend.
 - Actor rendering projects the simulation's original integer coordinates
   for placement, orientation, and support height.
 - Floating quest signs follow the posed head rather than the actor's

@@ -70,3 +70,8 @@ native_liquid_tick={
 "type": "int",
 "value": 0
 }
+
+native_liquid_exterior_day={
+"type": "bool",
+"value": false
+}

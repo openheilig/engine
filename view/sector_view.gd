@@ -413,6 +413,10 @@ func configure_native_corpse_environment(profile: Dictionary, to_screen: Callabl
 			or not profile.get("transparency77188") is int or profile["transparency77188"] < 0 \
 			or profile["transparency77188"] > 255 or not to_screen.is_valid():
 		return {"error": "native FX diffuse requires actual environment16/40252/77188 and source-screen conversion"}
+	if _native_corpse_environment.get("flags16") != profile["flags16"] \
+			or _native_corpse_environment.get("interior40252") != profile["interior40252"]:
+		RenderingServer.global_shader_parameter_set(&"native_liquid_exterior_day",
+			(int(profile["flags16"]) & 0x20) == 0 and not bool(profile["interior40252"]))
 	_native_corpse_environment = profile.duplicate(true)
 	_native_corpse_to_source_screen = to_screen
 	return {"ok": true}
@@ -559,6 +563,7 @@ func _cancel_build() -> void:
 
 
 func _exit_tree() -> void:
+	RenderingServer.global_shader_parameter_set(&"native_liquid_exterior_day", false)
 	_region_revision += 1
 	_region_loading = false
 	_cancel_build()
