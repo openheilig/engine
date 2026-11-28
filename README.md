@@ -15,16 +15,16 @@ movement → NPC dialogue/quests → combat → generated loot → equipment →
 Save → fresh-process Load/Continue. It is more than a world viewer, but complete
 campaigns, all class tutorials and retail parity are not established.
 
-This README and its screenshots describe public source revision `82a944b`.
-See [development status](docs/development-status.md) and the
-[parity ledger](docs/parity-ledger.md) for the scope and limits of that snapshot.
-Older milestone/planning documents are historical evidence, not current acceptance.
+This README describes the desktop engine through `6c7d94f`. See
+[development status](docs/development-status.md) and the
+[parity ledger](docs/parity-ledger.md) for verification scope. The Android
+screenshots show a separate private preview, not a released APK.
 
 ## Screenshots
 
-Actual OpenHeilig frames from the public checkout, captured on Linux with
-Godot 4.7.2, Forward+/Vulkan and an owned Sacred Gold install. These illustrate
-the build, not a native-retail comparison.
+Actual OpenHeilig frames captured with Godot 4.7.2 and an owned Sacred Gold
+install. The capture notes identify the build and platform for each image;
+none is a native-retail comparison.
 
 <details>
 <summary>Show screenshots</summary>
@@ -35,6 +35,16 @@ the build, not a native-retail comparison.
 **Inventory and equipment:** the public snapshot's backpack grid and paper doll.
 
 ![Backpack grid and equipment paper doll open over the chapel scene](docs/screenshots/inventory.png)
+
+**Seraphim opening dialogue on Linux** (`6c7d94f`):
+
+![The Seraphim opening dialogue over the chapel scene](docs/screenshots/seraphim-opening-linux.png)
+
+**Qualcomm Android private preview:**
+
+![OpenHeilig main menu running on the Qualcomm Android test device](docs/screenshots/qualcomm-android-menu.png)
+
+![Seraphim outside the chapel with touch controls on Qualcomm Android](docs/screenshots/qualcomm-android-gameplay.png)
 
 </details>
 
@@ -66,14 +76,16 @@ fixture-dependent expected refusals, plus three graphical checks. These are
 bounded component/integration results, not full-campaign or retail-parity
 acceptance. Private fixtures and retail input are not distributed.
 
-### Unpublished local development
+### Recent desktop changes
 
-Follow-on work has added persistent backpack cells, capacity refusal, selected
-cell/slot placement, menu music and retail-data action/item cursors in a local
-development worktree. Focused checks and rendered proofs passed there, but
-**those source changes are not included in revision `82a944b` or these screenshots**.
-They need a separate reviewed source update; this documentation update does not
-silently merge or publish them.
+- The camera and ground clicks use native integer coordinates. Point commands
+  use the release position; modal UI does not reset the pointer clock.
+- Resident sectors run authored lifecycle hooks independently of terrain
+  streaming. The floor keeps the previous covered frame until the next one
+  is ready, and off-screen actors do not require immediate visual rigs.
+- Water and reflections use cell-local coordinates and the simulation clock.
+  Dialogue text, portrait gauges, taskbar hints and the sundial received
+  separate rendering fixes. These do not establish whole-frame parity.
 
 ### Biggest gaps
 

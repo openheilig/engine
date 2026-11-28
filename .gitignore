@@ -45,6 +45,9 @@
 # from Godot's resource scan and normal export asset discovery.
 !docs/screenshots/seraphim-outdoors.png
 !docs/screenshots/inventory.png
+!docs/screenshots/seraphim-opening-linux.png
+!docs/screenshots/qualcomm-android-menu.png
+!docs/screenshots/qualcomm-android-gameplay.png
 !docs/screenshots/.gdignore
 
 # 3. Belt and braces: regenerable or retail-derived, named so the intent
