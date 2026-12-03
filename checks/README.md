@@ -120,7 +120,7 @@ including lowest-set-bit precedence, raw-zero hiding and independent base
 emission. Separate Forward+/Vulkan smoke runs exercise actual occlusion,
 same-cell ordering, hide/restore, full view re-entry and sector unload/revisit.
 Those rendered checks are not implied by a headless pass.
-Actor validation additionally includes a guarded native matrix oracle,
+Actor validation also uses a guarded native matrix oracle,
 topology-grounded native normal comparisons, GPU normal readback, and twelve
 inspected wolf idle/walk/run poses. A whole-scene score cannot substitute for
 these checks: the default benchmark contains no wolf.
@@ -223,11 +223,11 @@ the two standalone composition roots are freed after their controls.
 The graphical dense six-pixel pan/reverse fixture now passes1280/1280 frames,
 with at most two owned generations. Independent per-tile submission compares
 whole compositor/display frames against batched A/B/A opaque/alpha ordering.
-`sector_scheduler_check` exercises the actual installed six-NPC Enter body,
-disk restore, unchanged count/ID watermark on same-sector load, genuine
-leave/re-entry, unsupported-hook refusal and malformed lifecycle rejection
-without live-state replacement. The actual rendered CLI load/walk keeps13
-actors and all12 NPC views. Native C1/C2, ordinary save/load UI and the complete
+`sector_scheduler_check` runs the installed six-NPC Enter body. It checks disk
+restore, unchanged actor count and ID watermark on same-sector load, sector exit
+and re-entry, and refusal of unsupported hooks or malformed lifecycle data
+without replacing live state. The rendered CLI load/walk keeps 13 actors
+and all 12 NPC views. Native C1/C2, ordinary save/load UI and the complete
 approved C5 reward/equipment continuation remain unqualified.
 
 
@@ -248,17 +248,16 @@ done
 
 ## `check.gd` — why the base class exists
 
-A failed `assert()` halts the script but leaves the SceneTree running, so a
-check whose assertion fails does not fail — it **hangs**, produces no output,
-and reads as slow rather than broken. That cost one 280-second run and a
-misdiagnosis (findings log row 745) before it was spotted.
+A failed `assert()` halts the script but leaves the SceneTree running. The
+check then hangs without printing a result. One run took 280 seconds and was
+mistaken for a slow check (findings log row 745).
 
 `check.gd` arms a failsafe on the first processed frame: reaching a frame at
 all means `_init` returned without finishing, which is exactly what a failed
 assertion looks like, and the run exits 1 immediately.
 
-**An assertion outside `_init` must use `expect()`, not `assert()`** — found
-2026-08-15 by mutation, not by reading. A failed `assert()` inside a helper
+**An assertion outside `_init` must use `expect()`, not `assert()`.** A mutation
+test on 2026-08-15 exposed the difference. A failed `assert()` inside a helper
 function does not abort `_init`: Godot prints `SCRIPT ERROR`, the function
 returns, and `_init` goes on to print its OK line and exit 0. The check reports
 success while its assertions fail on screen, which is worse than the hang this

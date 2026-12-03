@@ -32,15 +32,13 @@ preloads each of these under its old name, so `Sacred.Pak`, `Sacred.SECT` and
 
 ## Dependencies point one way
 
-`common.gd` depends on nothing. Each reader preloads only what it actually
-uses (`footprints.gd` → `items`, `regions`, `statics`; `rigs.gd` → `models`),
-and **nothing here reaches back for `Sacred`** — that would be a preload
-cycle, since `Sacred` preloads all of them. Shared numbers therefore live in
-`common.gd`, not in the facade.
+`common.gd` has no dependencies. Each reader preloads only what it uses
+(`footprints.gd` → `items`, `regions`, `statics`; `rigs.gd` → `models`).
+`Sacred` already preloads the readers, so they cannot preload `Sacred`.
+Shared constants live in `common.gd` to avoid that cycle.
 
 ## The format documentation
 
-What these implement is written up in
-[research/formats/](../../research/formats/), and each is independently
-re-implemented in Python under [tools/formats/](../../tools/formats/) so the
-two can be diffed — see [`../parity/`](../parity/).
+[research/formats/](https://github.com/openheilig/research/tree/main/formats) documents the formats.
+[tools/formats/](https://github.com/openheilig/tools/tree/main/formats) contains independent Python readers.
+See [`../parity/`](../parity/) for the comparisons.

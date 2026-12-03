@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `subagent-driven-development` or `executing-plans` only after the user authorizes implementation. Execute one independently verifiable outcome at a time. Checkboxes below describe future work, not work performed by this revision.
 
-**Goal:** Deliver a modern, asset-free engine using the user's Sacred Gold resources, first through a genuine playable route, then complete single-player parity, with measured performance and explicit mod/platform support.
+**Goal:** Deliver a modern, asset-free engine that reads the user's Sacred Gold resources. First verify a playable route, then complete single-player parity, measure performance, and state which mods and platforms are supported.
 
 **Architecture:** Retain Godot, runtime `RefCounted` readers, the actor registry, fixed-tick simulation and recovered hybrid renderer. Add a resolved content-set boundary and authoritative session state as their consumers need them; all gameplay commands enter simulation, and views/audio/UI consume committed state/events. Extract responsibilities from `main.gd` during these cutovers rather than undertaking a standalone rewrite.
 
@@ -28,7 +28,7 @@ their stated evidence before code; they may not be replaced with guessed rules.
 - Unknown required opcodes, content identities and unsupported versions fail explicitly. No silent fallback to another hero/install, no fake missing mechanics.
 - Use shipping Gold to establish behavior. Armalion/demo are leads; names, class layouts and equal offsets alone are not proof.
 - Strict-reference mode and modern enhancements are separate options with the same gameplay command/state core. Deviations must be named and independently tested.
-- Multiplayer remains excluded under standing project policy. The deliverable is **single-player Sacred Gold parity**, not an unqualified1:1 product. Section14 records what literal whole-product parity additionally requires.
+- Multiplayer remains out of scope. The goal is **single-player Sacred Gold parity**. Section 14 lists what parity for the whole product would require.
 - Authoritative state/saves must not depend on loading speed, camera movement, display refresh or worker completion order.
 - No untrusted GDScript/PCK/native DLL execution under a “sandboxed mod” claim.
 - No implementation pass ends on parser/unit checks alone: exercise the changed player-visible route, and retain evidence privately.
@@ -256,7 +256,7 @@ Each ticket ends in a small versioned fact sheet: identity, inputs, outputs, ord
 - [ ] Restore transactionally: validate/migrate content/schema, construct identities, resolve references, then activate the session. No half-restored live world.
 - [ ] Wire real autosave requests and ordinary save/load UI. Never overwrite retail saves or place writable state in the install.
 
-**Acceptance:** process restart reproduces future relevant state, not just the frame; save during NPC movement/effect/cooldown, changed inventory/trigger, departed sector and unfinished quest resumes correctly. Truncated/interrupted write keeps a valid prior save; wrong/missing mods and unsupported versions fail with actionable diagnostics. Replay is not the save format.
+**Acceptance:** After a process restart, saves resume NPC movement, effects, cooldowns, inventory and trigger changes, sector departures and unfinished quests. An interrupted or truncated write leaves the previous save valid. Errors identify missing or mismatched mods and unsupported versions. Replay is not the save format.
 
 ### P2. Retail hero import/export
 
@@ -280,7 +280,7 @@ Each ticket ends in a small versioned fact sheet: identity, inputs, outputs, ord
 - [ ] Implement recovered branches/calls/condition evaluation and scheduler lifecycle; distinguish known retail no-op directives from unsupported executable effects.
 - [ ] Execute CreateNPC/CreateObj operand forms correctly, NPC_Goto as a task when retail does, callbacks/task completion, quest conditions/rewards and dialogue choices.
 - [ ] Connect one persistent quest log to journal/HUD/save state. Remove transient tutorial-only hosts and the invented encounter-completion link.
-- [ ] Keep whole-operation preflight where applicable, but do not invent transactional rollback or eager rejection of unreachable branches if retail's verified control-flow contract differs. Malformed or genuinely unsupported executed behavior is explicit.
+- [ ] Keep whole-operation preflight where it matches retail's verified control flow. Do not add rollback or reject unreachable branches if retail behaves differently. Report malformed or unsupported behavior when it executes.
 
 **Acceptance:** tutorial plus an actual subsequent quest uses the same NPC identity; branch false does not perform body effects; save mid-task resumes once; repeated entry does not duplicate rewards; NPC exists even if model loading fails. Quest completion is caused by retail-defined conditions, not a hardcoded monster ID.
 
@@ -367,7 +367,7 @@ Each ticket ends in a small versioned fact sheet: identity, inputs, outputs, ord
 - [ ] Complete specialized mechanics: Vampiress day/form rules; Daemon transformations; Dwarf ranged/cannon/mine rules; class summons, movement skills, traps and companions.
 - [ ] Verify motion/state/weapon-mode and equipment changes through idle/walk/run/attack/defend/cast/hit/death/mount/form, including missing authored motion behavior.
 
-**Acceptance:** eight genuine class starts, not seven meshes plus a fallback; each class completes combat, equipment/service, progression, death and save/load routes in every applicable campaign. All form-specific inputs and render states are consistent with rules.
+**Acceptance:** Each of the eight classes starts without a fallback and completes combat, equipment and service interactions, progression, death and save/load in every applicable campaign. Each form's inputs and rendering follow its rules.
 
 ### G2. Both campaign chains and world breadth
 

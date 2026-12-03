@@ -9,11 +9,10 @@ depict retail artwork; they are not runtime assets or an asset licence.
 
 ## Status
 
-**Playable early alpha — a working game loop, not a complete Sacred replacement.**
-The strongest end-to-end evidence remains a bounded Seraphim opening:
-movement → NPC dialogue/quests → combat → generated loot → equipment →
-Save → fresh-process Load/Continue. It is more than a world viewer, but complete
-campaigns, all class tutorials and retail parity are not established.
+**Playable early alpha.** One bounded Seraphim opening route was tested through
+movement, dialogue, quests, combat, generated loot, equipment, and Save followed
+by Load/Continue in a fresh process. This does not establish complete campaigns,
+all class tutorials, or retail parity.
 
 This README describes the **2026-11-28** public desktop snapshot (`6b3db38`).
 See [development status](docs/development-status.md) and the
@@ -51,9 +50,6 @@ none is a native-retail comparison.
 [Capture provenance and media notice](docs/screenshots/README.md).
 
 ## Coverage
-
-Current code is substantially newer than the original world viewer, but
-components, ordinary controls and retail acceptance are different claims:
 
 | Area | Present in this snapshot | Not yet established |
 |---|---|---|
@@ -213,11 +209,11 @@ definitions. For example, use `--class=type_npc_zwerg` for saving and loading
 a Dwarf, and retain the same `--mod` selection.
 The session owns both the current sector and canonical visited-sector history:
 loading its current sector is not a new `Enter` event. Two fresh rendered CLI
-load/walk runs preserve13 actors, all12 NPC views, next actor ID14 and119HP.
-Ordinary click walking continues. The earlier13→19 duplication is repaired;
-its six NPCs came from `Enter`, not `Init`. A genuine leave/re-entry still runs
-`Enter`. This bounded component witness is separate from the current ordinary
-six-victim/natural-equipment Save/Exit/Load/Continue evidence and native C5 equality.
+load/walk runs preserve 13 actors, all 12 NPC views, next actor ID 14 and 119 HP.
+Click movement still works. The earlier load bug added six NPCs from `Enter`,
+not `Init`, raising the actor count from 13 to 19. Leaving and re-entering a
+sector still runs `Enter`. This test is separate from the six-victim route
+with naturally generated equipment and from native C5 equality.
 
 Repeat `--mod=<directory>` to select data-only packages. A package's `mod.json`
 declares an ID/version, exact-version dependencies, and logical runtime files:
@@ -343,8 +339,8 @@ This is one of three repositories:
 
 ## Licence
 
-MIT — see [LICENSE](LICENSE). Covers the authored source only; it grants no
-rights in Sacred or Sacred Gold or the retail artwork depicted in screenshots.
+See [LICENSE](LICENSE) for the MIT terms. They cover the authored source only
+and grant no rights in Sacred, Sacred Gold, or the retail artwork in screenshots.
 
 ## Legal
 

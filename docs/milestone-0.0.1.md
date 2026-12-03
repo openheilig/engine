@@ -13,7 +13,7 @@ This contract controls **0.0.1 release scope**. The [retail-parity implementatio
 - Continuous click movement and camera follow through the chapel and the bounded exterior route, with native support heights, collision, doors/storeys and correct roof/wall admission where the route encounters them.
 - Authored NPC appearance, identity, placement, movement and interaction; original dialogue and choices, with the quest and journal changes those choices actually cause.
 - One actual retail encounter reached by that route. Targeting, approach, animation, hit/block/damage, retaliation, death, rewards and the demonstrated combat-art behavior must follow recovered retail contracts.
-- Real dropped item instances, pickup, inventory and equip/unequip through an actionable interface. The displayed weapon, statistics, ownership and saved state agree.
+- Dropped item instances can be picked up, managed in inventory, equipped and unequipped through the UI. The displayed weapon, statistics, ownership and saved state agree.
 - The visible route's world, hero, NPCs, shadows, lighting, animation chronology, cursor, HUD, inventory/dialogue and audio agree with the declared retail reference. Sacred's combat-art recovery is not replaced with an invented mana pool.
 - Engine-owned session save and restore through normal controls, including a process restart. Actors, items, progression, quest/dialogue bindings, world state and pending durable script work resume consistently. A save is bound to the exact content profile.
 - A repeatable, state-aligned showreel capture route and an asset-free, documented way to run the released engine.

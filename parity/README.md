@@ -9,10 +9,9 @@ facts in a fixed order so a diff can.
 | `verify.gd` | `tools/parity/verify_ref.py` | `godot --headless --path . --script res://parity/verify.gd` |
 | `grnwalk.gd` | `tools/formats/grn_tagwalk.py`, via `tools/parity/grn_parity.sh` | `... --script res://parity/grnwalk.gd --corpus` |
 
-The two `.GRN` walkers never read each other — that is the whole value of the
-comparison. `grnwalk.gd` came first, from a written spec; the Python one was
-written from direct byte reads. A transliteration of either would make the
-diff structurally incapable of failing.
+The two `.GRN` walkers were written independently. `grnwalk.gd` followed a
+written spec; the Python walker used direct byte reads. Translating either
+implementation would make the comparison repeat the same mistakes.
 
 `verify.gd` also carries `LAYER_RULES`, the architectural gate: `world/` may
 not touch the scene tree or threads, `view/` may not name a simulation type or

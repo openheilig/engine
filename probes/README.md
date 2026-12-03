@@ -5,10 +5,9 @@ and then left alone. They are read-only, they print rather than assert, and
 none of them is part of normal work: the engine does not load them and no gate
 runs them.
 
-They are kept because a probe is how a fact was *found*. The conclusions live
-in [research/formats/](../../research/formats/) and, row by row, in the
-findings log — a claim there can be re-measured by running the script that
-produced it. Most headers name the log row they answered.
+[research/formats/](https://github.com/openheilig/research/tree/main/formats) and the findings log record what
+the probes measured. Rerun the probe to check a claim. Most probe headers
+name the findings-log row they answer.
 
 ```
 godot --headless --path . --script res://probes/<name>.gd
@@ -32,7 +31,6 @@ and so on) in its header comment.
 
 ## A probe is not a check
 
-A probe prints and forms no verdict; a [check](../checks/) asserts and exits
-non-zero. If a probe's finding matters enough to defend against regression, it
-graduates into a check — that is the intended direction of travel, and several
-of the checks began here.
+A probe prints observations without a verdict. A [check](../checks/) asserts
+the expected result and exits nonzero on failure. Several probes became
+checks to catch regressions.

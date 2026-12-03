@@ -4,8 +4,8 @@ The elapsed-time simulation layer owns actors, movement, motion controls and
 walkability. It is deliberately ignorant of Godot's scene tree: no `Node3D`,
 `add_child`, `get_tree`, threads or `call_deferred`.
 
-That is enforced, not just intended — `parity/verify.gd`'s `LAYER_RULES` scans
-this directory for those names and fails if one appears.
+`LAYER_RULES` in `parity/verify.gd` scans this directory and fails if any of
+those names appears.
 
 | File | What |
 |---|---|
@@ -70,6 +70,5 @@ re-running births. Environment/music view bookkeeping remains transient.
 
 ## Why determinism matters here
 
-A change that alters simulation output is caught by replaying a recording and
-diffing, not by argument — `tools/parity/replay_diff.sh` is that gate, and
-`--control` proves the gate can still fail by perturbing a run on purpose.
+`tools/parity/replay_diff.sh` replays a recording and compares the simulation
+output. `--control` perturbs a run on purpose to verify that the check fails.
