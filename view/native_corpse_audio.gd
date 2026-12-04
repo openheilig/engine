@@ -1,5 +1,5 @@
 extends Node
-## Mounted, ephemeral one-shot owner for FX908 sound710/711. No save state,
+## Mounted, ephemeral positional one-shots for corpse fountains and Meteor drops. No save state,
 ## ambient RNG, settings writes, external sounds, or actor-reference substitution.
 ## Linux84E6A42 (00036:17433..17716), updater24415..24468, guard84E69CC.
 ## Loader follows Main._play_script_sound: Sacred.Pak.blob + WAV/Ogg buffers.
@@ -7,6 +7,7 @@ extends Node
 ## default attenuation curve. This does NOT claim OpenAL/Godot audible parity.
 const Spatial := preload("res://world/native_sfx_position.gd")
 const SOUND_IDS := [710, 711]
+const METEOR_SOUND_IDS := [2024, 2025]
 const IMA_INDEX := [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8]
 const IMA_STEP := [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31,
 	34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173,
@@ -22,6 +23,7 @@ var _emitter: Callable
 var _streams: Dictionary = {}
 var _active: Dictionary = {}
 var _configured := false
+var _fountain := true
 var _time := 0.0
 var _accumulator := 0.0
 
@@ -33,7 +35,7 @@ var _accumulator := 0.0
 ## Add this owner under Main BEFORE enabled preflight/play. source_time is Main's
 ## actual source clock (also on cold restore); configure/dispose never replay.
 func configure(pak: Sacred.Pak, settings: SettingsCfg, listener: Callable,
-		emitter: Callable, source_time: float = 0.0) -> Dictionary:
+		emitter: Callable, source_time: float = 0.0, fountain: bool = true) -> Dictionary:
 	if settings == null or not settings.found or not listener.is_valid() or not emitter.is_valid() \
 			or not is_finite(source_time) or source_time < 0.0:
 		return _fail("native corpse sound requires actual loaded preferences/listener/FX registry/source clock")
@@ -43,6 +45,7 @@ func configure(pak: Sacred.Pak, settings: SettingsCfg, listener: Callable,
 	_listener = listener
 	_emitter = emitter
 	_time = source_time
+	_fountain = fountain
 	_configured = true
 	return preflight()
 
@@ -75,7 +78,8 @@ func preflight(effect: Dictionary = {}) -> Dictionary:
 	if _pak == null or not _pak.is_open(): return _fail("native corpse sound requires mounted sound.pak")
 	var snapshot := _snapshot()
 	if snapshot.has("error"): return snapshot
-	if not effect.is_empty() and effect.get("type") != 908: return {"ok": true}
+	if not _fountain or (not effect.is_empty() and effect.get("type") != 908):
+		return {"ok": true}
 	for sound_id: int in SOUND_IDS:
 		var loaded := _load_stream(sound_id)
 		if loaded.has("error"): return loaded
@@ -85,29 +89,34 @@ func preflight(effect: Dictionary = {}) -> Dictionary:
 ## only after an actual player starts, or the documented native SOUND=0 guard.
 func play(effect: Dictionary, request: Dictionary) -> Dictionary:
 	if not _configured: return _fail("native corpse audio is not configured")
-	if effect.get("type") != 908 or not effect.get("effect_reference") is int \
+	var kind: Variant = effect.get("type")
+	if kind not in [823, 908] or not effect.get("effect_reference") is int \
 			or effect["effect_reference"] <= 0 or effect["effect_reference"] == effect.get("source_reference") \
 			or not effect.get("raw_position") is Vector2i:
-		return _fail("native fountain sound requires new registered FX908 reference and raw position")
-	if request.get("sound") not in SOUND_IDS or not _number(request.get("volume")) \
-			or request["volume"] < 0.4 or request["volume"] > 0.61 or request.get("parameter") != 0.5:
-		return _fail("native8444DC8 sound710/711 constructor parameters differ")
+		return _fail("native FX sound requires a registered effect reference and raw position")
+	var allowed := METEOR_SOUND_IDS if kind == 823 else SOUND_IDS
+	if not request.get("sound") is int or request["sound"] not in allowed \
+			or not _number(request.get("volume")) or request["volume"] < 0.4 \
+			or request["volume"] > 0.61 or request.get("parameter") != 0.5:
+		return _fail("native FX sound constructor parameters differ")
 	if not _preferences["enabled"]: return _disabled()
-	var ready := preflight()
+	var ready := preflight(effect)
 	if ready.has("error"): return ready
+	var sound_id: int = request["sound"]
+	var loaded := _load_stream(sound_id)
+	if loaded.has("error"): return loaded
 	var reference: int = effect["effect_reference"]
-	if _active.has(reference): return _fail("native fountain one-shot reference is already playing")
+	if _active.has(reference): return _fail("native FX one-shot reference is already playing")
 	var position := _position(reference)
 	if position.has("error"): return position
 	if position["present"] and position["raw_position"] != effect["raw_position"]:
-		return _fail("native fountain emitter position differs from its actual registered FX object")
+		return _fail("native sound emitter position differs from its actual registered FX object")
 	var snapshot := _snapshot()
 	if snapshot.has("error"): return snapshot
 	var lanes := _lanes(reference, position, snapshot)
 	if lanes.has("error"): return lanes
-	var sound_id: int = request["sound"]
 	var player := AudioStreamPlayer3D.new()
-	player.name = "NativeFountainSfx_%d" % reference
+	player.name = ("NativeMeteorSfx_" if kind == 823 else "NativeFountainSfx_") + str(reference)
 	player.process_mode = Node.PROCESS_MODE_ALWAYS
 	player.stream = _streams[sound_id]
 	player.attenuation_model = AudioStreamPlayer3D.ATTENUATION_DISABLED
@@ -125,7 +134,7 @@ func play(effect: Dictionary, request: Dictionary) -> Dictionary:
 	player.play()
 	if not player.playing:
 		player.queue_free()
-		return _fail("native710/711 decoded stream did not start in the real Godot audio player")
+		return _fail("native sound %d did not start in the real Godot audio player" % sound_id)
 	_active[reference] = {"player": player, "lanes": lanes, "sound": sound_id}
 	return {"ok": true, "guard": "started", "sound": sound_id, "reference": reference,
 		"codec": player.stream.get_class(), "duration": player.stream.get_length(),

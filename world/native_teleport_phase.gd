@@ -40,3 +40,22 @@ static func advance(state: PackedFloat32Array, elapsed: float, rate: float) -> b
 			if state[1] <= 0.0: state[0] = RETIRED
 			else: state[1] -= step * 6.0
 	return false
+
+
+## 82FB128 samples passage and landing separately. In particular, 80EE244
+## permits water as passage, whereas 80EE302 forbids landing on it.
+static func landing(origin: Vector2i, target: Vector2i, steps: int, npc: bool,
+		passage: Callable, stand: Callable) -> Vector2i:
+	var delta := Vector2(target - origin)
+	if delta.is_zero_approx() or steps <= 0: return origin
+	var increment := Vector2i(delta.normalized() * 10.0)
+	var distance := delta.length()
+	var selected := origin
+	var point := origin
+	for _step in steps:
+		if not passage.call(point): break
+		if stand.call(point): selected = point
+		point += increment
+		distance -= 10.0
+		if not npc and distance <= 0.0: break
+	return selected

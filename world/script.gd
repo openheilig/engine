@@ -134,6 +134,7 @@ const IMPLEMENTED := {
 	OP_DELETE_TRIGGER: "DelBaseTrigger", OP_TELEPORT: "Teleport",
 	OP_RESET_VAR_BIT: "ResetVarBit", OP_ANIM_MODE: "SetAnimMode",
 	OP_PLAY_MODE: "SetPlayMode", OP_DIALOG: "Dialog",
+	OP_ATTACK: "Attack",
 	OP_GAME_ACTIVE: "GameActive", OP_INFO_PLAYER: "InfoPlayer",
 	OP_CREATE_TRIGGER: "CreateTrigger", OP_TRIGGER_PATCH: "TriggerPatch",
 	OP_FILL_SECTOR: "FillSector",
@@ -171,6 +172,7 @@ const HOST_METHOD := {
 	OP_DELETE_TRIGGER: "delete_base_trigger", OP_TELEPORT: "script_teleport",
 	OP_RESET_VAR_BIT: "reset_var_bit", OP_ANIM_MODE: "set_anim_mode",
 	OP_PLAY_MODE: "set_play_mode", OP_DIALOG: "request_dialogue",
+	OP_ATTACK: "script_attack",
 	OP_GAME_ACTIVE: "game_active", OP_INFO_PLAYER: "info_player",
 	OP_CREATE_TRIGGER: "create_trigger", OP_TRIGGER_PATCH: "trigger_patch",
 	OP_FILL_SECTOR: "fill_sector",
@@ -385,7 +387,8 @@ func decode(code: PackedByteArray, offset: int, length: int) -> Array[Dictionary
 				return []
 			args = []
 		else:
-			args = _args(code, p + 4, p + l, op in [OP_IF, OP_ELSEIF, OP_CREATE_TRIGGER, OP_FILL_SECTOR, OP_SPAWN_VALUES])
+			args = _args(code, p + 4, p + l, op in [OP_IF, OP_ELSEIF, OP_CREATE_TRIGGER,
+				OP_FILL_SECTOR, OP_SPAWN_VALUES, OP_ATTACK])
 		if args == null:
 			return []
 		var record := {"op": op, "args": args, "offset": p, "length": l}
@@ -685,6 +688,8 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 			return host.fill_sector(a)
 		OP_TELEPORT:
 			return host.script_teleport(a)
+		OP_ATTACK:
+			return host.script_attack(a, true, rec.get("positioned_packet", {}))
 		OP_RESET_VAR_BIT:
 			return host.reset_var_bit(str(a[0][1]), int(a[1][1]))
 		OP_ANIM_MODE:

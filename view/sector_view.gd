@@ -334,7 +334,7 @@ func register_native_corpse_fx(effect: Dictionary, draw: Callable, to_port: Call
 			or not draw.is_valid() or not to_port.is_valid():
 		return {"error": "native corpse FX lacks the actual SectorView floor/interior/items/painter owners"}
 	if not effect.get("id") is String or effect["id"].is_empty() \
-			or effect.get("type") not in [780, 781, 907, 908] \
+			or effect.get("type") not in [774, 775, 780, 781, 823, 907, 908] \
 			or not effect.get("raw_position") is Vector2i or not effect.get("support_ref") is int \
 			or not effect.get("layer") is int or not effect.get("phase_flags20") is int:
 		return {"error": "native corpse FX source spatial/phase packet differs"}
@@ -390,7 +390,7 @@ func _apply_native_corpse_fx_admission(state: Dictionary) -> Dictionary:
 			admitted = (_interior.state(int(parent["trigger"])) & ((2 * int(record[53])) | 1)) != 0
 	if admitted:
 		# This is the source cFX's own20 mask, not victim ActorState flags
-		#or Items flags. These four initialized FX have neither4 nor800000.
+		# or Items flags. The initialized effects here have neither 4 nor 800000.
 		var flags: int = effect["phase_flags20"]
 		for support_order: int in _interior.dynamic_support_orders(cell, int(effect["support_ref"])):
 			var pass_id := 3

@@ -14,6 +14,7 @@ func _init() -> void:
 	expect(image != null and image.get_size() == Vector2i(32, 32)
 			and image.get_pixel(0, 0) == Color.BLACK and image.get_pixel(16, 16) == Color.WHITE,
 			"Gold Teleport uses an RGB spark: additive black contributes nothing, white retains the visible core")
+	_landing(install)
 	var warm := Effect.start()
 	var untouched := warm.duplicate()
 	expect(not Effect.advance(warm, 1.01, 1.0) and warm == untouched,
@@ -32,3 +33,25 @@ func _init() -> void:
 		expect(not emitted and not restored and warm == cold, "neither retirement nor restore repeats the transfer")
 	expect(warm[0] == Effect.RETIRED, "the source ring contracts and releases its effect owner")
 	finish()
+
+
+func _landing(install: String) -> void:
+	var world := Sacred.World.new(install.path_join("world"))
+	var statics := Sacred.Statics.new(Sacred.Pak.new(install.path_join("world/static.pak")))
+	var interior := Interior.new(world, statics, Interior.Triggers.new(install.path_join("world/triggers.pak")))
+	var shore := Movement.cell_center(Vector2i(3202, 2510))
+	var water := Movement.cell_center(Vector2i(3202, 2511))
+	var kind := func(point: Vector2i) -> int:
+		var raw := interior.cell_data(Movement.native_cell(point))
+		return raw[31] & 15 if raw.size() == Sacred.CELL and raw[30] & 12 == 0 else -1
+	var passable := func(point: Vector2i) -> bool: return kind.call(point) in [0, 2]
+	var standable := func(point: Vector2i) -> bool: return kind.call(point) == 0
+	expect(kind.call(water) == 2 and kind.call(shore) == 0,
+		"the mounted source fixture has a dry shore and actual traversable water")
+	expect(Effect.landing(shore, water, 7, true, passable, standable) == shore + Vector2i(0, 20),
+		"a spell ending over water keeps the last legal ten-unit sample")
+	var across := Effect.landing(shore, water, 13, true, passable, standable)
+	expect(across == shore + Vector2i(0, 120) and Movement.native_cell(across) == Vector2i(3202, 2512),
+		"the scripted NPC keeps sampling its ray beyond the clicked water and lands on the opposite shore")
+	expect(Effect.landing(shore, water, 13, false, passable, standable) == shore + Vector2i(0, 20),
+		"the player ray stops at the clicked distance instead of the scripted NPC distance")

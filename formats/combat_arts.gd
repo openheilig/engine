@@ -61,6 +61,8 @@ var _profile_definitions: Dictionary = {}
 var _skill_targets: Dictionary = {}
 var _presentation: Dictionary = {}
 var _positioned_rows: Dictionary[int, Vector3i] = {}
+var _meteor_damage_base := Vector4i.ZERO
+var _meteor_damage_step := Vector4i.ZERO
 
 
 func _init(install: String) -> void:
@@ -119,6 +121,10 @@ func _init(install: String) -> void:
 			_presentation[id]["status_cap"] = bytes.decode_u16(at + 130)
 			if id in [1, 26]:
 				_positioned_rows[id] = Vector3i(bytes[at + 60], bytes.decode_u16(at + 122), bytes.decode_u16(at + 124))
+			if id == 26:
+				for channel in 4:
+					_meteor_damage_base[channel] = bytes.decode_u16(at + 66 + channel * 4)
+					_meteor_damage_step[channel] = bytes.decode_u16(at + 68 + channel * 4)
 	#81F596E copies these exact terminated art-id arrays for concentration skills.
 	for spec: Array in [[20, 0x086E6518, 18], [25, 0x086E6408, 68], [28, 0x086E63DC, 11]]:
 		var targets: Array[int] = []
@@ -261,3 +267,13 @@ func positioned_spell(art_id: int, rank: int) -> Dictionary:
 	var count := (numerator / divisor if divisor != 0 else numerator) & 0xffff
 	var cap: int = fields["status_cap"]
 	return {"target_mode": row.x, "meteor_count": mini(count, cap) if cap != 0 else count}
+
+
+## 83860FE fills damage event halfwords from raw spell offsets 66..80,
+## before source modifiers and recipient resistance.
+func meteor_damage_channels(rank: int) -> Vector4i:
+	if not found or not _positioned_rows.has(26) or rank < 0 or rank > 65535: return Vector4i.ZERO
+	var lanes := Vector4i.ZERO
+	for channel in 4:
+		lanes[channel] = (_meteor_damage_base[channel] + _meteor_damage_step[channel] * rank) & 0xffff
+	return lanes

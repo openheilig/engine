@@ -393,7 +393,7 @@ func validate_record(record: Dictionary) -> bool:
 			if args.size() == 2 and int(args[0][0]) == 1 and int(args[1][0]) == 11 and str(args[0][1]).nocasecmp_to("hero") == 0 and host.session != null:
 				return true
 		VM.OP_DELETE_NPC:
-			if args.size() == 1 and int(args[0][0]) == 1 and not host.entry(str(args[0][1])).is_empty():
+			if args.size() == 1 and int(args[0][0]) == 1 and host.validate_delete_npc(str(args[0][1])):
 				return true
 		VM.OP_COMPASS_POS:
 			if args.size() in [2, 3] and args.all(func(arg: Array) -> bool: return int(arg[0]) == 11) and table.has_quest(int(args[2][1]) if args.size() == 3 else current_quest):
@@ -420,6 +420,9 @@ func validate_record(record: Dictionary) -> bool:
 			return host.validate_trigger_patch(args)
 		VM.OP_TELEPORT:
 			return host.validate_teleport(args) and ((host.script_mode if _admission_modes.is_empty() else _admission_modes[-1]) & 1) != 0
+		VM.OP_ATTACK:
+			return ((host.script_mode if _admission_modes.is_empty() else _admission_modes[-1]) & 1) == 0 \
+				and host.validate_positioned_attack(record)
 		VM.OP_ANIM_MODE:
 			if args.is_empty() and host.session != null:
 				if not _admission_modes.is_empty(): _admission_modes[-1] |= 1

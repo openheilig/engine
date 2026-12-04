@@ -6,6 +6,7 @@ comparison on the same inputs). Until this file is empty, no 1:1 claim.
 
 | System | Built from | Unverified | Added |
 |---|---|---|---|
+| Gold positioned NPC spells | Mounted Teleport and Meteor commands reach the live cast, save/restore, and floor painter. The Vulkan check distinguishes both Teleport endpoints and Meteor's fall and impact from control frames. | Complete quest wrappers, retail particle RNG, and audible hardware parity are not qualified. | 2026-12-04 |
 | Nonhero class admission (`actor_stats.native_profile`) | 820E04C ordinary CalcResults path, applied to every class | Only classes 3/6 and class14 types 308/313 compared; other classes may take different source branches | 2026-11-15 |
 | Literal level1000 creation (`game_session._source_level`) | CreateNPC case31 → flags500\|0x80000, 819AE9A(actor,1,0) | Later linkage effects of flag 0x80000 not implemented/compared | 2026-11-15 |
 | Sector-entry RNG sharing (`enter_sector`) | Authored CreateNPC and FillSector births draw from one `ambient` RNG, authored first | Retail draw order/count across both producers not compared | 2026-11-15 |

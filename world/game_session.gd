@@ -31,6 +31,9 @@ const NativeCorpseMetadata := preload("res://world/corpse_source_metadata.gd")
 const NativeCorpseEffects := preload("res://world/native_corpse_fx.gd")
 const NativeObjectPopulation := preload("res://world/source_object_population.gd")
 const AttackArt := preload("res://world/attack_art.gd")
+const PositionedTeleport := preload("res://world/native_positioned_teleport.gd")
+const PositionedMeteor := preload("res://world/native_positioned_meteor.gd")
+signal meteor_fall(id: int, sample: int, gain: float, point: Vector2i)
 ## Native loadHero slot repair, independently equal in LGP/Gold ENG/RUS.
 ## Serialized default items can be deliberately absent from C7/C8.
 const DEFAULT_WEAR := {Vector2i(1, 0): 4007, Vector2i(2, 2): 4054,
@@ -969,8 +972,10 @@ func _run_sector_phases(phases: Array[Dictionary], vec: Sacred.Vectoren, code: P
 				% [coordinate, phase["name"], vm.refused_op, cast.fill_error]}
 		if phase["name"] == "Exit":
 			_exit_ambient_sector(coordinate)
+			_set_authored_sector_listeners(coordinate, false)
 			_retire_anonymous_enter_actors(coordinate, vec, cast)
 		elif phase["name"] == "Enter":
+			_set_authored_sector_listeners(coordinate, true)
 			cast.ambient_placed.append_array(_restore_ambient_sector(coordinate))
 	return {"ok": true, "ran": ran}
 
@@ -3316,9 +3321,42 @@ func _has_effect(actor: ActorState, id: int) -> bool:
 		if int(effect["id"]) == id: return true
 	return false
 
+func observe_authored_listener(actor: ActorState) -> void:
+	if _native_alive(actor) and actor.native_runtime.get("origin") == "authored" and (actor.native_flags & 0x10) == 0:
+		actor.native_runtime["source_listener8"] = 0x80
+
+
+func _set_authored_sector_listeners(sector: Vector2i, active: bool) -> void:
+	var key := sector.y * 100 + sector.x
+	for id: int in registry.ids():
+		var actor := registry.get_actor(id)
+		if _native_alive(actor) and actor.native_runtime.get("origin") == "authored" \
+				and actor.native_movement.positioned and actor.sector_key() == key:
+			if active:
+				observe_authored_listener(actor)
+			else:
+				actor.native_runtime["source_listener8"] = 0
+
+
+func authored_listener8(actor: ActorState) -> int:
+	return int(actor.native_runtime.get("source_listener8", -1)) if _native_alive(actor) \
+		and actor.native_runtime.get("origin") == "authored" else -1
+
+
+func positioned_source_rank(actor: ActorState, art: int) -> int:
+	if authored_listener8(actor) != 0x80 or art not in [1, 26]: return -1
+	var runtime := actor.native_runtime
+	for learned: Dictionary in runtime["combat_arts"]:
+		if learned.get("id") == art:
+			return int(learned["level"]) + int(learned["temp"])
+	return _native_balance.npc_spell_rank(runtime["level"], runtime["flags500"], runtime["flags696"])
+
+
 func _before_actor_tick(actor_id: int) -> void:
 	if game_active and not native_pending_events.is_empty():
 		_drain_native_events()
+	if game_active and actor_id == player_id and native_source_context.has(PositionedMeteor.FLIGHTS):
+		PositionedMeteor.flight(self, sim.last_elapsed)
 	var actor := registry.get_actor(actor_id)
 	if actor != null and not actor.native_runtime.is_empty():
 		_sync_native_runtime(actor)
@@ -3326,6 +3364,12 @@ func _before_actor_tick(actor_id: int) -> void:
 		_tick_native_corpse(actor)
 		return
 	if not game_active or actor == null or actor.native_runtime.is_empty() or not _native_alive(actor):
+		return
+	if actor.native_runtime.has(PositionedTeleport.ACTION):
+		PositionedTeleport.tick(self, actor, sim.last_elapsed)
+		if (int(actor.native_runtime["flags512"]) & 0x10) != 0: return
+	if actor.native_runtime.has(PositionedMeteor.ACTION):
+		PositionedMeteor.windup(self, actor)
 		return
 	if actor_id == player_id:
 		_tick_hero_recovery(sim.last_elapsed)
@@ -3897,10 +3941,11 @@ func _receive_source_group_retaliation(source: ActorState, target: ActorState) -
 		if group_error != "": error = group_error
 
 func _receive_attack(event: Dictionary, source: ActorState, target: ActorState) -> void:
+	var meteor: Variant = event.get(PositionedMeteor.ACTION)
 	if not _native_alive(target) or target.native_movement.state252 in [9,10] \
 			or (target.native_flags & 0x10) != 0 or int(target.native_runtime["secondary"]) in [6,7] \
-			or HandMode.raw_distance(source.native_movement.world_position, target.native_movement.world_position) > 1500 \
-			or not (is_hostile(source.id) if target.id == player_id else is_hostile(target.id)):
+			or (meteor == null and (HandMode.raw_distance(source.native_movement.world_position, target.native_movement.world_position) > 1500 \
+				or not (is_hostile(source.id) if target.id == player_id else is_hostile(target.id)))):
 		return
 	var defence := _event_hitvalues(target, source) # Native recipient consumes this sampler FIRST.
 	var attack := _event_hitvalues(source, target)
@@ -3927,12 +3972,16 @@ func _receive_attack(event: Dictionary, source: ActorState, target: ActorState) 
 	# Native40049 compares greater-than; equality is admitted by this recipient.
 	if roll > chance:
 		_receive_source_group_retaliation(source, target)
-		native_transitions.append({"kind": "miss", "source": source.id, "target": target.id, "serial": event["serial"]})
+		if meteor == null:
+			native_transitions.append({"kind": "miss", "source": source.id, "target": target.id, "serial": event["serial"]})
 		return
 	var damage := 0.0
 	var term := Combat.level_term(int(source.native_profile["level"]), int(target.native_profile["level"])) if source.native_reference > 16 else 1.0
 	for channel in 4:
-		var raw_channel := raw[channel] * _native_balance.f32(4)
+		var lane: float = meteor[channel] if meteor != null else raw[channel]
+		if meteor != null and source.native_reference > 16 and target.native_reference <= 16:
+			lane *= float(source.native_profile["proz_damage"])
+		var raw_channel := lane * _native_balance.f32(4)
 		var armour_channel := armour[channel] * _native_balance.f32(8)
 		var mitigated := PackedFloat32Array([raw_channel * Combat.curve_fraction(raw_channel, armour_channel, 1.0, 0.5 * term)])[0]
 		damage += PackedFloat32Array([float(100 - target.native_profile["resistance"][channel]) * mitigated * 0.0099999998])[0]
@@ -3942,17 +3991,19 @@ func _receive_attack(event: Dictionary, source: ActorState, target: ActorState) 
 		error = "selected native damage-factor source branch is nonfinite"
 		return
 	damage *= factor
-	var payload: PackedByteArray = event["attack_payload"]
-	var scale := payload.decode_float(28)
-	if scale > 0.0 and scale < 500.0: damage *= scale
+	if meteor == null:
+		var payload: PackedByteArray = event["attack_payload"]
+		var scale := payload.decode_float(28)
+		if scale > 0.0 and scale < 500.0: damage *= scale
 	damage = maxf(1.0, PackedFloat32Array([damage])[0])
-	var stun_query := _source_item_query(source, 862)
-	var held: Dictionary = event["source_operands"]["held"]
-	if not held.is_empty() and _native_items.category_of(int(held["definition"])) == 5:
-		ambient.draw() # Native draw is consumed even on the zero-query branch.
-		if stun_query > 0.00000011920929:
-			error = "selected query862 stun transition requires its native status-task producer"
-			return
+	if meteor == null:
+		var stun_query := _source_item_query(source, 862)
+		var held: Dictionary = event["source_operands"]["held"]
+		if not held.is_empty() and _native_items.category_of(int(held["definition"])) == 5:
+			ambient.draw()
+			if stun_query > 0.00000011920929:
+				error = "selected query862 stun transition requires its native status-task producer"
+				return
 	var gold_shield := _source_item_query(target, 866)
 	if gold_shield > 0.0:
 		gold_shield = minf(gold_shield, [40.0,50.0,60.0,70.0,80.0][ambient.difficulty])
@@ -3965,12 +4016,19 @@ func _receive_attack(event: Dictionary, source: ActorState, target: ActorState) 
 	target.hp = maxi(0, target.hp - loss)
 	target.native_target_id = source.id
 	_receive_source_group_retaliation(source, target)
-	native_transitions.append({"kind": "hit", "source": source.id, "target": target.id,
-		"serial": event["serial"], "loss": loss, "hp": target.hp})
+	if meteor == null:
+		native_transitions.append({"kind": "hit", "source": source.id, "target": target.id,
+			"serial": event["serial"], "loss": loss, "hp": target.hp})
 	if target.id == player_id:
 		player_hp = target.hp
 	if target.hp == 0:
 		_consume_native_death(target, source)
+
+func _receive_meteor(source: ActorState, target: ActorState, raw: Vector4i) -> void:
+	if not _source_event_adapter._hostility(source, target).get("hostile", false): return
+	if _source_item_query(target, 858) != 0.0 or _has_effect(target, 26) or _has_effect(target, 56): return
+	_receive_attack({PositionedMeteor.ACTION: raw}, source, target)
+
 
 func _skill_total(actor: ActorState, id: int) -> int:
 	for skill: Dictionary in actor.native_profile["skills"]:
@@ -4052,6 +4110,8 @@ func _consume_native_death(victim: ActorState, killer: ActorState) -> void:
 	if victim.native_death_consumed:
 		return
 	if victim.native_runtime.has("art_action"): AttackArt.finish(victim)
+	if victim.native_runtime.has(PositionedTeleport.ACTION): PositionedTeleport._clear(victim)
+	if victim.native_runtime.has(PositionedMeteor.ACTION): PositionedMeteor.clear(victim)
 	victim.native_runtime.erase("confusion")
 	victim.native_death_consumed = true
 	victim.flags &= ~ActorState.FLAG_ALIVE
@@ -4530,6 +4590,13 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 			if not runtime is Dictionary or not _save_integer(runtime.get("cell_entry_order"), 1, int(state["context"]["cell_entry_serial"])) \
 					or occupancy_orders.has(int(runtime["cell_entry_order"])):
 				return "native cell-head entry order is malformed/duplicated"
+			if not PositionedTeleport.valid(runtime, incoming["native_movement"], incoming.get("native_motion")) \
+					or not PositionedMeteor.valid_action(runtime, incoming["native_movement"], incoming.get("native_motion"), int(state["next_reference"])) \
+					or (runtime.has(PositionedTeleport.ACTION) and runtime.has(PositionedMeteor.ACTION)):
+				return "saved positioned spell lost its cast or effect owner"
+			if runtime.has("source_listener8") and (runtime.get("origin") != "authored" \
+					or not runtime["source_listener8"] is int or runtime["source_listener8"] not in [0, 0x80]):
+				return "saved listener byte lacks its authored actor"
 			if not runtime.get("group") is int or runtime["group"] < 0 or runtime["group"] > 0xffffffff \
 					or runtime.get("origin") != "authored" and runtime["group"] != 0:
 				return "native actor group585 is malformed or invented outside authored creation"
@@ -4557,6 +4624,9 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 			return "Saved Attack lost its current target/reference lifetime."
 	var groups_error := _validate_source_groups(state["context"].get("groups29968"), expected_groups)
 	if groups_error != "": return groups_error
+	if state["context"].has(PositionedMeteor.FLIGHTS) and not PositionedMeteor.valid_flights( \
+			state["context"][PositionedMeteor.FLIGHTS], actors, references, int(state["next_reference"])):
+		return "saved positioned Meteor lost its source or independent world drops"
 	for effect: Variant in state["corpse_effects"]:
 		if not SaveState._keys(effect, ["actor_id", "source_reference", "generation", "operation", "operand"]) \
 				or not _save_integer(effect["actor_id"], 1, 2147483647) \

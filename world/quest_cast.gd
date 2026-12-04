@@ -53,6 +53,7 @@ var session: Object:
 		return _session.get_ref() if _session != null else null
 var dialogue: RefCounted
 var positions: Dictionary = {}
+var _positioned_layers: Dictionary[String, int] = {}
 var quest_targets: Dictionary[int, Dictionary] = {}
 ##8296D96/82B1538/82B1510 retain one selected quest per compass class.
 var active_main_quest := 1
@@ -294,6 +295,119 @@ func _position_operand(arg: Array) -> Vector2i:
 		return Vector2i(arg[1].x, arg[1].y)
 	return script_position(str(arg[1]))
 
+## Event 261 takes a world point independently of the caster reference.
+func positioned_source_packet(args: Array) -> Dictionary:
+	var spec := ScriptVM.positioned_attack(args)
+	if spec.is_empty() or session == null:
+		return {}
+	var caster := entry(spec["handle"])
+	if caster.is_empty() or caster.get("deleted", false):
+		return {}
+	var actor: ActorState = session.registry.get_actor(int(caster.get("actor_id", 0)))
+	if not session._native_alive(actor) or actor.native_reference <= 16:
+		return {}
+	var point: Variant = spec["point"]
+	var cell: Vector2i
+	var layer := 0
+	if point is Vector3i:
+		cell = Vector2i(point.x, point.y)
+		layer = point.z
+	elif point.nocasecmp_to("CPOS:HERO") == 0:
+		var hero: ActorState = session.registry.get_actor(session.player_id)
+		if not session._native_alive(hero) or not hero.native_movement.positioned \
+				or hero.support_ref != 0 or session.sim.walk == null:
+			return {}
+		var raw := hero.native_movement.world_position
+		var occupied := Movement.native_cell(raw)
+		layer = hero.support_layer
+		if not session.sim.walk.is_open_at_support(occupied.x, occupied.y, 0, layer):
+			return {}
+		cell = Vector2i(roundi(float(raw.x) * Movement.WORLD_TO_CELL),
+			roundi(float(raw.y) * Movement.WORLD_TO_CELL))
+	else:
+		cell = script_position(point)
+		if cell == NO_CELL:
+			return {}
+		layer = _positioned_layers.get(point.to_lower(), 0)
+	if absi(cell.x) >= 6400 or absi(cell.y) >= 6400 or layer < 0 or layer > 15:
+		return {}
+	return {"caster_id": actor.id, "caster_ref": actor.native_reference, "art": spec["art"],
+		"raw": Movement.cell_center(cell), "layer": layer}
+
+
+func validate_positioned_attack(record: Dictionary) -> bool:
+	record.erase("positioned_packet")
+	var packet := positioned_source_packet(record["args"])
+	if packet.is_empty():
+		return false
+	var actor: ActorState = session.registry.get_actor(packet["caster_id"])
+	var listener: int = session.authored_listener8(actor)
+	var admission: Dictionary = _fill_admission[-1] if not _fill_admission.is_empty() else {}
+	var actors: Dictionary = admission.get_or_add("positioned_actors", {})
+	if actors.has(actor.id) or not _dispatch_positioned_attack(actor, packet, listener, false):
+		return false
+	if listener == 0x80:
+		# A second asynchronous cast cannot begin before this one releases its control.
+		actors[actor.id] = true
+		if packet["art"] == 26 and admission.has("births"):
+			admission["births"]["next_reference"] += GameSession.PositionedMeteor.SLOTS
+	packet["listener"] = listener
+	record["positioned_packet"] = packet
+	return true
+
+
+func script_attack(args: Array, apply: bool, staged: Dictionary = {}) -> bool:
+	if session == null or (script_mode & 1) != 0:
+		return false
+	var packet := positioned_source_packet(args) if staged.is_empty() else staged
+	if packet.is_empty():
+		return false
+	var actor: ActorState = session.registry.get_actor(packet["caster_id"])
+	if not session._native_alive(actor) or actor.native_reference != packet["caster_ref"]:
+		return false
+	var listener: int = session.authored_listener8(actor)
+	return listener == packet.get("listener", listener) \
+		and _dispatch_positioned_attack(actor, packet, listener, apply)
+
+
+func _dispatch_positioned_attack(actor: ActorState, packet: Dictionary, listener: int, apply: bool) -> bool:
+	if listener == 0x80:
+		if packet["art"] == 26:
+			return GameSession.PositionedMeteor.begin(session, actor, packet, apply)
+		return GameSession.PositionedTeleport.begin(session, actor, packet, apply)
+	# Only confirmed absence of the listener takes the immediate Teleport arm.
+	if listener != 0 or packet["art"] != 1 or packet["layer"] != 0 \
+			or not actor.native_runtime.get("relations924", []).is_empty() \
+			or actor.native_runtime.has(GameSession.PositionedTeleport.ACTION) \
+			or actor.native_runtime.has(GameSession.PositionedMeteor.ACTION):
+		return false
+	var raw: Vector2i = packet["raw"]
+	var cell := Movement.native_cell(raw.abs())
+	if cell.x == 0 or cell.y == 0:
+		return false
+	var position: Dictionary = session.sim.native_recovery_position(actor, cell, 0)
+	if not position.get("accepted", false):
+		return false
+	if apply:
+		session.cancel_attack(actor.id)
+		var landing: Vector2i = position["world_position"]
+		actor.native_movement.stop()
+		actor.native_movement.bind_native_position(landing, actor.facing)
+		actor.native_movement.state252 = 0
+		actor.native_movement.substate254 = 0
+		actor.cell = Movement.world_to_cell(landing)
+		actor.support_ref = 0
+		actor.support_layer = 0
+		actor.native_flags |= 0x40000000
+		actor.native_runtime["flags"] = actor.native_flags
+		actor.native_runtime["state338"] = 0
+		if actor.native_profile.has("flags"):
+			actor.native_profile["flags"] = actor.native_flags
+		actor.movement_phase = 0
+		actor.direct_movement = false
+		session._stamp_native_cell(actor)
+	return true
+
 func validate_delete_base_trigger(args: Array) -> bool:
 	if args.is_empty() or args.size() > 3 or int(args[0][0]) != 1 or str(args[0][1]).is_empty():
 		return false
@@ -367,7 +481,16 @@ func _import_declarations(records: Array, visiting: Dictionary, nested: bool = f
 					return false
 			23:
 				if args.size() >= 3 and int(args[0][0]) == 1 and int(args[1][0]) == 11 and int(args[2][0]) == 11:
-					positions[str(args[0][1])] = Vector2i(int(args[1][1]), int(args[2][1]))
+					var label := str(args[0][1])
+					positions[label] = Vector2i(int(args[1][1]), int(args[2][1]))
+					if args.size() == 3:
+						_positioned_layers.erase(label.to_lower())
+					elif args.size() <= 5 and args[3][0] == 11 and int(args[3][1]) in [-1, 0] \
+							and (args.size() == 4 or args[4][0] == 11 and int(args[4][1]) >= -1):
+						_positioned_layers[label.to_lower()] = maxi(0, int(args[4][1])) if args.size() == 5 else 0
+					else:
+						# Random or unrecognized position operands need their own consumer.
+						_positioned_layers[label.to_lower()] = -1
 			22:
 				if args.size() != 1 or int(args[0][0]) != 1:
 					return false
@@ -640,6 +763,7 @@ func import_bootstrap(start) -> bool:
 			or not _bootstrap_overrides_clear(dialogue.vm.decode(start.code, 0, start.code.size()), {}, {}):
 		return false
 	positions = start.places.duplicate()
+	_positioned_layers.clear()
 	if not _import_declarations(dialogue.vm.decode(start.code, 0, start.code.size()), {}):
 		return false
 	for npc: Dictionary in start.npcs:
@@ -744,6 +868,15 @@ func give_gold(handle: String, amount: int) -> bool:
 	return true
 
 
+func validate_delete_npc(handle: String) -> bool:
+	var e := entry(handle)
+	if e.is_empty():
+		return false
+	if not _fill_admission.is_empty() and int(e.get("actor_id", 0)) != 0:
+		_fill_admission[-1].get_or_add("positioned_actors", {})[int(e["actor_id"])] = true
+	return true
+
+
 func delete_npc(handle: String) -> bool:
 	var e := entry(handle)
 	if e.is_empty():
@@ -842,6 +975,8 @@ func validate_script_record(record: Dictionary) -> bool:
 		return validate_fill_sector(record["args"], record)
 	if int(record["op"]) == ScriptVM.OP_SPAWN_VALUES:
 		return validate_spawn_values(record["args"])
+	if int(record["op"]) == ScriptVM.OP_ATTACK and dialogue == null:
+		return (script_mode & 1) == 0 and validate_positioned_attack(record)
 	return dialogue.validate_record(record) if dialogue != null else int(record["op"]) not in [3, 5, 15, 18, 20, 26, 46, 55, 60, 63, 69, 86, 88, 89, 95, 104, 131, 132]
 
 

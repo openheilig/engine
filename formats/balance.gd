@@ -88,6 +88,30 @@ func i32(offset: int, fallback: int = 0) -> int:
 	return _b.decode_s32(offset)
 
 
+## Learned spells are handled by the actor; these are the mounted NPC defaults.
+func npc_spell_rank(level: int, flags500: int, flags696: int) -> int:
+	@warning_ignore("integer_division")
+	var rank := level / 5 + 1
+	if (flags500 & 0x80000) == 0 and (flags696 & 0x40) == 0: return rank
+	var scale := f32(4628 if (flags500 & 0x80000) != 0 else 4632, NAN)
+	return (int(float(rank) * scale) & 0xffff) if is_finite(scale) and scale > 0.0 else -1
+
+
+## 81FA382 reads the serialized f32 endpoints and i32 level breaks. Its
+## denominator is the distance from the lower break, not the segment width.
+func npc_spell_power(rank: int) -> float:
+	if rank < 1 or rank > 65535 or _b.size() < 2064: return NAN
+	var position := 5 * rank - 2
+	var segment := 0
+	while segment < 3 and (position < i32(2048 + 4 * segment) or position > i32(2052 + 4 * segment)):
+		segment += 1
+	var distance := position - i32(2048 + 4 * segment)
+	if distance == 0: return NAN
+	var lower := f32(2028 + 4 * segment)
+	var power := lower + (f32(2032 + 4 * segment) - lower) / distance
+	return 1.0 if power <= 0.0 else power
+
+
 ## One family's {off, s, w} as a Vector3, reading the three consecutive slots.
 ## `table` is AW or VW.
 func triplet(table: Dictionary, family: String) -> Vector3:

@@ -131,6 +131,8 @@ const NativeCorpseEnvironment := preload("res://world/native_corpse_environment.
 const NativeCorpseAudio := preload("res://view/native_corpse_audio.gd")
 const NativeObjectPopulation := preload("res://world/source_object_population.gd")
 const NativeCorpseMetadata := preload("res://world/corpse_source_metadata.gd")
+var _teleport_view := preload("res://view/native_teleport_view.gd").new()
+var _meteor_view := preload("res://view/native_meteor_view.gd").new()
 var _native_corpse_fx: RefCounted
 var _native_corpse_fx_view: RefCounted
 var _native_corpse_audio: Node
@@ -1362,6 +1364,12 @@ func _ready() -> void:
 			push_error(str(corpse_sync["error"]))
 			get_tree().quit(1)
 			return
+		var spell_sync := _sync_positioned_fx()
+		if not spell_sync.is_empty():
+			push_error(spell_sync)
+			get_tree().quit(1)
+			return
+		_session.meteor_fall.connect(_on_meteor_fall)
 		if not await _pump_until_settled():
 			return
 		_startup_ready = true
@@ -1663,6 +1671,16 @@ func _load_session(path: String, validate_only: bool = false) -> String:
 		return problem
 	if validate_only:
 		return ""
+	if _view != null:
+		_teleport_view.clear(_view)
+		_meteor_view.clear(_view)
+	if _session != null and _session.meteor_fall.is_connected(_on_meteor_fall):
+		_session.meteor_fall.disconnect(_on_meteor_fall)
+	if is_instance_valid(_native_corpse_audio):
+		_native_corpse_audio.dispose()
+		_native_corpse_audio.queue_free()
+		_native_corpse_audio = null
+	_native_corpse_last_tick = -1
 	_session = candidate
 	_registry = candidate.registry
 	_quest_log = candidate.quest_log
@@ -1789,6 +1807,12 @@ func _reconcile_restored_session() -> void:
 		var corpse_mount := _mount_native_corpse_consumers()
 		if corpse_mount != "":
 			push_error(corpse_mount)
+			get_tree().quit(1)
+			return
+		_session.meteor_fall.connect(_on_meteor_fall)
+		var spell_sync := _sync_positioned_fx()
+		if not spell_sync.is_empty():
+			push_error(spell_sync)
 			get_tree().quit(1)
 
 func _reconcile_item_views(force: bool = false) -> void:
@@ -2460,7 +2484,14 @@ func _process(delta: float) -> void:
 		if elapsed > 0.0 or not _session.game_active:
 			_session.after_tick()
 		_update_player_preferences(delta)
-		var corpse_problem := _advance_native_corpse_consumers(_sim.last_elapsed)
+		var corpse_problem := ""
+		if _native_corpse_last_tick != _sim.tick:
+			_native_corpse_last_tick = _sim.tick
+			corpse_problem = _advance_native_corpse_consumers(_sim.last_elapsed)
+			if corpse_problem.is_empty() and is_instance_valid(_native_corpse_audio):
+				var audio: Dictionary = _native_corpse_audio.update(float(_session.ambient.clock_ms) * 0.001)
+				if audio.has("error"):
+					corpse_problem = str(audio["error"])
 		if corpse_problem != "":
 			push_error(corpse_problem)
 			get_tree().quit(1)
@@ -2545,6 +2576,10 @@ func _process(delta: float) -> void:
 		if _sim.interior != null:
 			_update_native_actor(view, actor.native_movement.world_position, heading,
 				actor.support_ref, actor.support_layer)
+	if _startup_ready and _session != null:
+		var spell_sync := _sync_positioned_fx()
+		if not spell_sync.is_empty():
+			push_error(spell_sync)
 	if _startup_ready and _native_corpse_fx != null and _native_corpse_bound_session == _session:
 		var corpse_sync: Dictionary = _native_corpse_fx_view.sync(_native_corpse_fx.effects())
 		if corpse_sync.has("error"):
@@ -5824,6 +5859,7 @@ func _spawn_sector_views(ids: Array[int], models: Sacred.Models,
 		_update_native_actor(pv, actor.native_movement.world_position, pv.initial_shadow_heading,
 			actor.support_ref, actor.support_layer)
 		_scripted_views[actor.id] = pv
+		_session.observe_authored_listener(actor)
 		_creature_views.append(pv)
 		_creature_cells.append(cell)
 		pv.apply_native_motion(_session.native_models(), actor.native_motion)
@@ -6279,6 +6315,16 @@ func _native_corpse_to_port(point: Vector3) -> Vector3:
 	return PlayerView.NativeActorShadow.model_to_port() * point
 
 
+func _sync_positioned_fx() -> String:
+	var problem := _teleport_view.sync(_view, _registry, _tex_pak_ref,
+		_native_corpse_height, _native_corpse_to_port)
+	if not problem.is_empty(): return problem
+	var flights: Array = _session.native_source_context.get(GameSession.PositionedMeteor.FLIGHTS, [])
+	var models := _session.native_models() if not flights.is_empty() else null
+	return _meteor_view.sync(_view, flights, models, _tex_pak_ref,
+		_native_corpse_height, _native_corpse_to_port)
+
+
 func _native_corpse_source_screen(raw: Vector2i) -> Vector2:
 	return Vector2(PlayerView.NativeActorShadow.LATTICE_X.x * raw.x \
 			+ PlayerView.NativeActorShadow.LATTICE_Y.x * raw.y,
@@ -6294,9 +6340,6 @@ func _mount_native_corpse_consumers() -> String:
 		return ""
 	if _native_corpse_fx_view != null:
 		_native_corpse_fx_view.dispose()
-	if is_instance_valid(_native_corpse_audio):
-		_native_corpse_audio.dispose()
-		_native_corpse_audio.queue_free()
 	_native_corpse_bindings.clear()
 	var context := _session.native_source_context
 	if not context.has(NativeCorpseEnvironment.CONTEXT_KEY):
@@ -6309,14 +6352,9 @@ func _mount_native_corpse_consumers() -> String:
 	var problem := _bind_native_corpse_environment()
 	if problem != "":
 		return problem
-	var clock := float(_session.ambient.clock_ms) * 0.001
-	_native_corpse_audio = NativeCorpseAudio.new()
-	add_child(_native_corpse_audio)
-	var audio: Dictionary = _native_corpse_audio.configure(
-		Sacred.Pak.new(_install_ref.path_join("pak/sound.pak")), _retail_settings,
-		_native_corpse_listener, _native_corpse_emitter, clock)
-	if audio.has("error"):
-		return str(audio["error"])
+	problem = _mount_native_fx_audio(true)
+	if not problem.is_empty():
+		return problem
 	_native_corpse_fx_view = NativeCorpseFxView.new()
 	var view_ready: Dictionary = _native_corpse_fx_view.configure(_tex_pak_ref,
 		Callable(_native_corpse_audio, "play"))
@@ -6331,7 +6369,7 @@ func _mount_native_corpse_consumers() -> String:
 	_native_corpse_fx = NativeCorpseFxOwner.new()
 	var owner := "native-corpse:" + _session.start_class + ":" \
 		+ str(_session.content_identity().get("sha256", ""))
-	var configured: Dictionary = _native_corpse_fx.configure(owner, clock,
+	var configured: Dictionary = _native_corpse_fx.configure(owner, float(_session.ambient.clock_ms) * 0.001,
 		Callable(_session.ambient, "draw"), _native_corpse_floor, _native_corpse_metadata,
 		Callable(_native_corpse_fx_view, "accept"), _native_corpse_create,
 		_native_corpse_preflight, Callable(_view, "native_corpse_diffuse"))
@@ -6442,15 +6480,44 @@ func _consume_native_corpse_effect(actor: ActorState, operation: String, operand
 
 func _native_corpse_emitter(reference: int) -> Dictionary:
 	var context := _session.native_source_context
+	for drop: Dictionary in context.get(GameSession.PositionedMeteor.FLIGHTS, []):
+		if drop["id"] == reference:
+			return {"ok": true, "present": true, "reference": reference, "raw_position": drop["point"]}
 	for row: Dictionary in context.get(NativeObjectPopulation.ROWS_KEY, []):
 		if int(row["source_reference"]) == reference:
 			return {"ok": true, "present": true, "reference": reference, "raw_position": row["position"]}
 	return {"ok": true, "present": false, "reference": reference}
 
+func _mount_native_fx_audio(fountain: bool) -> String:
+	if is_instance_valid(_native_corpse_audio): return ""
+	var audio := NativeCorpseAudio.new()
+	add_child(audio)
+	var ready: Dictionary = audio.configure(
+		Sacred.Pak.new(_install_ref.path_join("pak/sound.pak")), _retail_settings,
+		_native_corpse_listener, _native_corpse_emitter, float(_session.ambient.clock_ms) * 0.001, fountain)
+	if ready.has("error"):
+		audio.queue_free()
+		return str(ready["error"])
+	_native_corpse_audio = audio
+	return ""
+
+
+func _on_meteor_fall(reference: int, sample: int, gain: float, raw: Vector2i) -> void:
+	var problem := _mount_native_fx_audio(false)
+	if not problem.is_empty():
+		push_warning(problem)
+		return
+	var played: Dictionary = _native_corpse_audio.play(
+		{"type": 823, "effect_reference": reference, "raw_position": raw},
+		{"sound": sample, "volume": gain, "parameter": 0.5})
+	if played.has("error"):
+		push_warning(str(played["error"]))
+
+
 
 func _native_corpse_listener() -> Dictionary:
 	if _cam == null:
-		return {"error": "native fountain audio requires the actual current camera"}
+		return {"error": "native FX audio requires the actual current camera"}
 	var cell := IsoCamera.world_to_cell(Vector2(_cam.position.x, _cam.position.y))
 	return {"ok": true, "camera_raw": Movement.cell_to_world(cell),
 		"source_zoom": _cam.zoom_scale(), "camera": _cam}
@@ -6461,9 +6528,6 @@ func _native_corpse_listener() -> Dictionary:
 func _advance_native_corpse_consumers(elapsed: float) -> String:
 	if _native_corpse_bound_session != _session or _native_corpse_fx == null:
 		return ""
-	if _native_corpse_last_tick == _sim.tick:
-		return ""
-	_native_corpse_last_tick = _sim.tick
 	var context := _session.native_source_context
 	var environment: Dictionary = NativeCorpseEnvironment.advance(
 		context[NativeCorpseEnvironment.CONTEXT_KEY], elapsed)
@@ -6483,11 +6547,7 @@ func _advance_native_corpse_consumers(elapsed: float) -> String:
 	var advanced: Dictionary = _native_corpse_fx.update(clock)
 	if advanced.has("error"):
 		return str(advanced["error"])
-	problem = _reconcile_native_corpse_presence()
-	if problem != "":
-		return problem
-	var audio: Dictionary = _native_corpse_audio.update(clock)
-	return str(audio["error"]) if audio.has("error") else ""
+	return _reconcile_native_corpse_presence()
 
 
 func _reconcile_native_corpse_presence() -> String:
