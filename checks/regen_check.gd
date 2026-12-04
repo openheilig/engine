@@ -261,6 +261,14 @@ func _table() -> void:
 	var ids := arts.ids()
 	expect(ids.size() == 94, "read %d arts, retail scans 94" % ids.size())
 	expect(arts.has(1000) and not arts.has(1), "the id index is not keyed by art id")
+	expect(arts.positioned_spell(1, 1) == {"target_mode": 3, "range_steps": 90} \
+			and arts.positioned_spell(1, 80) == {"target_mode": 3, "range_steps": 200},
+			"the mounted Teleport consumes native 10-unit steps and applies its authored range cap")
+	expect(arts.positioned_spell(26, 1) == {"target_mode": 3, "meteor_count": 3} \
+			and arts.positioned_spell(26, 3) == {"target_mode": 3, "meteor_count": 4},
+			"Meteor derives its spawn count from both authored parameters, not the ordinary status-duration cap")
+	expect(arts.positioned_spell(2, 1).is_empty() and arts.positioned_spell(26, -1).is_empty(),
+			"an unrelated spell or invalid rank cannot acquire a positioned effect contract")
 
 	# EVERY art must produce a usable clock: positive, finite, and rising.
 	for id in ids:

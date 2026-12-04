@@ -60,6 +60,7 @@ var _by_id := {}
 var _profile_definitions: Dictionary = {}
 var _skill_targets: Dictionary = {}
 var _presentation: Dictionary = {}
+var _positioned_rows: Dictionary[int, Vector3i] = {}
 
 
 func _init(install: String) -> void:
@@ -116,6 +117,8 @@ func _init(install: String) -> void:
 			_presentation[id]["status_base"] = bytes.decode_u16(at + 118)
 			_presentation[id]["status_step"] = bytes.decode_u16(at + 120)
 			_presentation[id]["status_cap"] = bytes.decode_u16(at + 130)
+			if id in [1, 26]:
+				_positioned_rows[id] = Vector3i(bytes[at + 60], bytes.decode_u16(at + 122), bytes.decode_u16(at + 124))
 	#81F596E copies these exact terminated art-id arrays for concentration skills.
 	for spec: Array in [[20, 0x086E6518, 18], [25, 0x086E6408, 68], [28, 0x086E63DC, 11]]:
 		var targets: Array[int] = []
@@ -242,3 +245,19 @@ func status_duration(art_id: int, rank: int) -> float:
 	if not row.has("status_base"): return 0.0
 	var value := (int(row["status_base"]) + int(row["status_step"]) * rank) & 0xffff
 	return float(mini(value, int(row["status_cap"]))) if int(row["status_cap"]) != 0 else float(value)
+
+
+## 82FB128 uses parameter0 as Teleport's cap on 10-unit steps, but divides
+## parameter0 by parameter1 for Meteor. Keep the unsigned cap after the ratio.
+func positioned_spell(art_id: int, rank: int) -> Dictionary:
+	if not found or not _positioned_rows.has(art_id) or rank < 0 or rank > 65535: return {}
+	var row := _positioned_rows[art_id]
+	if row.x != 3: return {}
+	if art_id == 1: return {"target_mode": row.x, "range_steps": int(status_duration(art_id, rank))}
+	var fields: Dictionary = _presentation[art_id]
+	var numerator: int = int(fields["status_base"]) + int(fields["status_step"]) * rank
+	var divisor := row.y + row.z * rank
+	@warning_ignore("integer_division")
+	var count := (numerator / divisor if divisor != 0 else numerator) & 0xffff
+	var cap: int = fields["status_cap"]
+	return {"target_mode": row.x, "meteor_count": mini(count, cap) if cap != 0 else count}
