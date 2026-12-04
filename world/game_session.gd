@@ -9822,7 +9822,7 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 	if state["context"].has("script_ritual_barriers"):
 		var barriers: Variant = state["context"]["script_ritual_barriers"]
 		if not barriers is Dictionary \
-				or barriers.size() > QuestCast.RITUAL_BARRIERS.size() + QuestCast.MINE_EFFECTS.size() + 8:
+				or barriers.size() > QuestCast.RITUAL_BARRIERS.size() + QuestCast.MINE_EFFECTS.size() + 25:
 			return "saved ritual barriers are malformed"
 		for label: Variant in barriers:
 			var class_cell := quest_log.opening_barrier_cell(label) if label is String else QuestCast.NO_CELL
@@ -9889,9 +9889,13 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 						or not effect["age"] is float or not is_finite(effect["age"]) or effect["age"] < 0.0 or effect["age"] > 1.0e9:
 					return "saved Quest 14 effect differs from its authored actor or position"
 				continue
-			if not QuestCast.RITUAL_BARRIERS.has(label): return "unknown saved ritual barrier"
+			var trap_cell := QuestCast.tuktuk_barrier_cell(label) if label is String else Vector3i.ZERO
+			if trap_cell != Vector3i.ZERO and (not quest_log._owns_glorb_source() \
+					or not snap["quest_entered"].any(func(q): return q == 24)):
+				return "saved Tuktuk barrier lacks its authored quest"
+			if trap_cell == Vector3i.ZERO and not QuestCast.RITUAL_BARRIERS.has(label): return "unknown saved ritual barrier"
 			var row: Variant = barriers[label]
-			var cell: Vector3i = QuestCast.RITUAL_BARRIERS[label]
+			var cell: Vector3i = QuestCast.RITUAL_BARRIERS.get(label, trap_cell)
 			if not SaveState._keys(row, ["ref", "raw", "support", "layer", "age"]) \
 					or not _save_integer(row["ref"], 17, int(state["next_reference"]) - 1) \
 					or row["raw"] != Movement.cell_center(Vector2i(cell.x, cell.y)) \
@@ -10056,7 +10060,7 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 	var scripted_effects: Dictionary = state["context"].get("script_ritual_barriers", {})
 	for label: String in scripted_effects:
 		if label != QuestCast.MINE_EXIT and not QuestCast.MINE_EFFECTS.has(label) and QuestCast.ChapterOne.effect_raw(label) == Vector2i.ZERO \
-				and quest_log.opening_barrier_cell(label) == QuestCast.NO_CELL:
+				and quest_log.opening_barrier_cell(label) == QuestCast.NO_CELL and QuestCast.tuktuk_barrier_cell(label) == Vector3i.ZERO:
 			continue
 		var effect: Dictionary = scripted_effects[label]
 		if effect.is_empty(): continue

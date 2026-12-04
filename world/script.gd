@@ -1147,6 +1147,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 			if rec.get("offset") == 62511: return host.teleport_mine_hero(rec, true)
 			if rec.get("offset") in [65151,66444,66582]: return host.teleport_chapter_return(rec, true)
 			if rec.get("offset") == 66769: return host.teleport_mine_exit(rec, true)
+			if rec.get("offset") in [70349, 70372]: return host.teleport_tuktuk_party(rec, true)
 			if rec.get("offset") == 1700648: return host.daemon_opening_warp(rec,true)
 			if rec.get("offset") in [30059, 30204]:
 				return host.teleport_stargate_hero(rec, true)

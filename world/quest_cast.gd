@@ -658,6 +658,18 @@ func _base_trigger_record(args: Array, offset: int) -> Dictionary:
 		var upper: Vector2i = places[prefix + "ur"]
 		a = Vector3i(lower.x, lower.y, 0)
 		b = Vector3i(upper.x, upper.y, 0)
+	elif args.size() == 3 and args[0][1] in ["trg_nuknukwald_eingang", "trg_nuknukwald_ausgang"]:
+		var label: String = args[0][1]
+		if not _owns_glorb_source() or session._source_bootstrap == null \
+				or args != [[1, label], [12, label + "_ll"], [13, label + "_ur"]]: return {}
+		var callback := _base_trigger_procedure(label)
+		if callback.get("quest") != 24 or callback.get("name") != "OMO24" + label: return {}
+		var places: Dictionary = session._source_bootstrap.places
+		if not places.has(label + "_ll") or not places.has(label + "_ur"): return {}
+		var lower: Vector2i = places[label + "_ll"]
+		var upper: Vector2i = places[label + "_ur"]
+		a = Vector3i(lower.x, lower.y, 0)
+		b = Vector3i(upper.x, upper.y, 0)
 	elif offset == 66686:
 		if not _owns_glorb_source() or args != [[1,MINE_EXIT],[4,Vector3i(1167,4230,0)]] \
 				or _base_trigger_procedure(MINE_EXIT).get("offset") != 66769: return {}
@@ -739,7 +751,9 @@ func source_event_uses_live_births(procedure: Dictionary) -> bool:
 			or (procedure.get("name") == "OMO-1trg_dimensionstor1" \
 			and procedure.get("offset") == 62511 and procedure.get("length") == 42) \
 			or (procedure.get("name") == "OMO15start_anim_hq_15" \
-			and procedure.get("offset") == 65365 and procedure.get("length") == 68)
+			and procedure.get("offset") == 65365 and procedure.get("length") == 68) \
+			or (procedure.get("name") == "OMO24trg_barrieren_setzen" and procedure.get("quest") == 24 \
+			and procedure.get("offset") == 69491 and procedure.get("length") == 858)
 	if session == null or not session.campaign.is_empty() or session.start_class != GameSession.START_CLASS:
 		return false
 	if procedure.get("name") == "OMO5002Hinterhalt5002":
@@ -2518,6 +2532,34 @@ func teleport_mine_exit(record: Dictionary, apply: bool) -> bool:
 	return true
 
 
+func teleport_tuktuk_party(record: Dictionary, apply: bool) -> bool:
+	var destination := Vector2i(337, 982)
+	if not _owns_glorb_source() or not is_running(24) or script_mode != 0 \
+			or dialogue.owner_id != session.player_id or record["length"] != 23 \
+			or record["args"] != [[1, "HERO"], [4, Vector3i(destination.x, destination.y, 0)]]:
+		return false
+	var hero: ActorState = session.registry.get_actor(session.player_id)
+	if not session._native_alive(hero): return false
+	var followers: Array[ActorState] = []
+	for reference: int in hero.native_runtime["relations924"]:
+		var follower: ActorState = session._actor_by_source_reference(reference)
+		if not session._native_alive(follower) or follower.native_runtime["owner_ref"] != hero.native_reference \
+				or (int(follower.native_runtime["flags500"]) & 0x104) != 0x100:
+			return false
+		followers.append(follower)
+	if not _warp_script_hero(destination, hero.facing, apply, true): return false
+	if apply:
+		var raw: Vector2i = hero.native_movement.world_position
+		for follower in followers:
+			follower.native_pursuit.clear()
+			follower.native_runtime["recovery701"] = raw.x
+			follower.native_runtime["recovery705"] = raw.y
+			follower.native_runtime["recovery709"] = 0
+			follower.native_runtime["recovery_anchors_owned"] = true
+			session._companion_catch_up(follower, hero)
+	return true
+
+
 func _warp_script_hero(destination: Vector2i, facing: Vector2, apply: bool, companion_owned := false) -> bool:
 	var hero: ActorState = session.registry.get_actor(session.player_id)
 	if not session._native_alive(hero) or (not companion_owned and not hero.native_runtime.get("relations924", []).is_empty()): return false
@@ -3065,7 +3107,37 @@ static func _opening_barrier_offset(offset: int) -> bool:
 		or (offset >= 1702040 and offset <= 1702680 and (offset-1702040) % 40 == 0)
 
 
+static func tuktuk_barrier_cell(label: String) -> Vector3i:
+	if not label.begins_with("tp_hq_24") or label.length() != 9: return Vector3i.ZERO
+	var index := label.unicode_at(8) - 97
+	if index < 0 or index >= 17: return Vector3i.ZERO
+	if index >= 10: return Vector3i(417 + index, 1170, 0)
+	@warning_ignore("integer_division")
+	return Vector3i(818 + index / 5, 1064 + index % 5, 0)
+
+
+func _tuktuk_barrier(args: Array, apply: bool) -> bool:
+	var label: String = args[0][1]
+	var cell := tuktuk_barrier_cell(label)
+	if cell == Vector3i.ZERO or not _owns_glorb_source() or not is_running(24) \
+			or args != [[1, label], [2, 854], [4, cell]]: return false
+	var effects: Dictionary = session.native_source_context.get("script_ritual_barriers", {})
+	if effects.has(label): return false
+	if apply:
+		effects[label] = {"ref": session._allocate_native_reference(),
+			"raw": Movement.cell_center(Vector2i(cell.x, cell.y)), "support": 0, "layer": 0, "age": 0.0}
+		session.native_source_context["script_ritual_barriers"] = effects
+	elif source_live_births:
+		_fill_admission[-1]["births"]["next_reference"] += 1
+	return true
+
+
+static func _is_tuktuk_barrier(args: Array) -> bool:
+	return args.size() == 3 and args[0][0] == 1 and str(args[0][1]).begins_with("tp_hq_24")
+
+
 func create_script_object(args: Array, offset: int = -1) -> bool:
+	if _is_tuktuk_barrier(args): return _tuktuk_barrier(args, true)
 	if _opening_barrier_offset(offset): return _opening_barrier(args,offset,true)
 	if offset in [1702793,1700781]: return _birth_daemon_chest(args,offset,true)
 	if offset == 66664: return _mine_exit_object(args, true)
@@ -3650,6 +3722,8 @@ func owns_prison_source() -> bool:
 func validate_delete_npc(handle: String) -> bool:
 	if opening_barrier_cell(handle) != NO_CELL:
 		return session.native_source_context.get("script_ritual_barriers",{}).has(handle)
+	if tuktuk_barrier_cell(handle) != Vector3i.ZERO and _owns_glorb_source():
+		return session.native_source_context.get("script_ritual_barriers", {}).has(handle)
 	if MINE_EFFECTS.has(handle) and _owns_glorb_source():
 		return session.native_source_context.get("script_ritual_barriers", {}).has(handle)
 	if handle.nocasecmp_to(PRISON_HANDLE) == 0 and session != null \
@@ -3664,7 +3738,8 @@ func validate_delete_npc(handle: String) -> bool:
 
 
 func delete_npc(handle: String) -> bool:
-	if (MINE_EFFECTS.has(handle) or opening_barrier_cell(handle) != NO_CELL) and validate_delete_npc(handle):
+	if (MINE_EFFECTS.has(handle) or opening_barrier_cell(handle) != NO_CELL \
+			or tuktuk_barrier_cell(handle) != Vector3i.ZERO) and validate_delete_npc(handle):
 		session.native_source_context["script_ritual_barriers"].erase(handle)
 		if session.native_source_context["script_ritual_barriers"].is_empty():
 			session.native_source_context.erase("script_ritual_barriers")
@@ -3825,6 +3900,8 @@ func validate_script_record(record: Dictionary) -> bool:
 		return teleport_stargate_hero(record, false)
 	if record["op"] == ScriptVM.OP_TELEPORT and record.get("offset") == 66769:
 		return teleport_mine_exit(record, false)
+	if record["op"] == ScriptVM.OP_TELEPORT and record.get("offset") in [70349, 70372]:
+		return teleport_tuktuk_party(record, false)
 	if record["op"] == ScriptVM.OP_TELEPORT and record["offset"] == 1700648:
 		return daemon_opening_warp(record,false)
 	if record["op"] == ScriptVM.OP_CAST_EFFECT and record["offset"] == 1701014:
@@ -3867,6 +3944,7 @@ func validate_script_record(record: Dictionary) -> bool:
 				return false
 			record["quest_ground_plan"] = plan
 			return true
+		if _is_tuktuk_barrier(record["args"]): return _tuktuk_barrier(record["args"], false)
 		if record["args"].size() == 3 and record["args"][0] == [1, RITUAL_GATE]:
 			if not ritual_gate(record["args"], false): return false
 			if source_live_births and not session.native_source_context.get("script_ritual_barriers", {}).has(RITUAL_GATE):
