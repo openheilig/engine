@@ -1,0 +1,2 @@
+FAIL resident-group-owner: uncorrected scheduler, mounted two-sector batch
+CHECK FAILED: second Enter birth uses its own MakeGroup offset, not the first sector's

@@ -1,0 +1,2 @@
+id	kind	property	covers	covers_hash	command	level	red	status	checked_at	commit	ran_hash
+resident-group-owner	invariant	Every named MakeGroup birth in a multi-sector entry batch cites the declaring record in its own Enter procedure.	world/game_session.gd,checks/makegroup_name_check.gd	b6b023087930791f	godot --headless --path . --script checks/makegroup_name_check.gd -- --install="${INSTALL:?point INSTALL at owned Gold data}"	sampled	verify/red/resident-group-owner.txt	holds	2026-12-04T17:18:49Z	6c8cfaf	b6b023087930791f

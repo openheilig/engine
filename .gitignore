@@ -45,6 +45,10 @@
 !tools/checks_runner.py
 !tools/graphical_child.py
 !tools/test_checks_runner.py
+# Verification claims and their reviewed negative controls, not raw game logs.
+!/verify/ledger.tsv
+!/verify/history.tsv
+!/verify/red/resident-group-owner.txt
 # Reviewed public-checkout documentation frames only; .gdignore excludes them
 # from Godot's resource scan and normal export asset discovery.
 !docs/screenshots/seraphim-chapel-linux.png
@@ -77,3 +81,4 @@ tmp/
 /vendor/
 /.codegraph/
 /.remember/
+/.100x/

@@ -1,0 +1,4 @@
+ts	id	event	commit	hash	note	result
+2026-12-04T17:18:13Z	resident-group-owner	add	6c8cfaf	b6b023087930791f	Every named MakeGroup birth in a multi-sector entry batch cites the declaring record in its own Enter procedure.	unchecked
+2026-12-04T17:18:13Z	resident-group-owner	run	6c8cfaf	b6b023087930791f	exit 0, 6.4 s	holds
+2026-12-04T17:18:49Z	resident-group-owner	run	6c8cfaf	b6b023087930791f	exit 0, 6 s	holds
