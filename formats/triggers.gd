@@ -8,21 +8,42 @@ signal state_changed(trigger_id: int, previous: int, state: int)
 
 const TABLE_OFF := 0x10c
 const RECORD_SIZE := 16
+## Authored Porto door triggers: the Sector53039/53040 batch plus the
+## Sector49043 shop door. Only these hold a live door reference.
+const PORTO_DOOR_NAMES := ["770", "771", "772", "773", "774", "775", "776", "735"]
 var _records := PackedByteArray()
 ## Script-created cTrigger records share the raw identity/state namespace.
 ## LGP 080EFC44/082A42B4 allocate type|0x80; 0825244E keys layer0/1 alike.
 var _script_records: Array[Dictionary] = []
 var _script_names: Dictionary = {}
 var _script_patches: Dictionary = {}
+var navigation_revision := 0
 
 static func script_patch_key(cell: Vector2i, layer: int) -> int:
 	return (cell.x << 18) | (cell.y << 4) | (layer if layer > 1 else 0)
 
+func has_script_patches() -> bool:
+	return not _script_patches.is_empty()
+
 func script_trigger_at(cell: Vector2i, layer: int) -> int:
 	return int(_script_patches.get(script_patch_key(cell, layer), -1))
 
+func script_patch_cells(area: Rect2i, layer: int) -> Array[Vector2i]:
+	var cells: Array[Vector2i] = []
+	var key_layer := layer if layer > 1 else 0
+	for key: int in _script_patches:
+		if (key & 15) != key_layer: continue
+		var cell := Vector2i(key >> 18, (key >> 4) & 0x3fff)
+		if area.has_point(cell): cells.append(cell)
+	return cells
+
 func script_trigger_names() -> Dictionary:
 	return _script_names.duplicate()
+
+func script_trigger_reference(name: String) -> int:
+	var id: int = _script_names.get(name, -1)
+	return _script_records[id - count()]["ref"] if id >= count() else 0
+
 
 func create_script_trigger(name: String, flags: int, value: int) -> int:
 	if name.is_empty() or flags not in [0x81, 0x82] or value < 0 or value > 0xffff:
@@ -46,6 +67,7 @@ func patch_script_trigger(name: String, cells: Array) -> bool:
 		if _script_patches.get(key, -1) == id:
 			break
 		_script_patches[key] = id
+		navigation_revision += 1
 	return true
 
 func snapshot_script_triggers() -> Dictionary:
@@ -69,8 +91,26 @@ func validate_script_triggers(value: Variant) -> bool:
 		for field: String in ["self", "flags", "ref", "state", "prerequisite"]:
 			if not _script_integer(rec.get(field)):
 				return false
-		if rec["self"] != count() + i or int(rec["flags"]) not in [0x81, 0x82] or rec["ref"] != 0 or rec["prerequisite"] != 0 or rec["state"] < 0 or rec["state"] > 0xffff:
+		if rec["self"] != count() + i or int(rec["flags"]) not in [0x81, 0x82, 0x2081] \
+				or rec["ref"] < 0 or rec["ref"] > 0x7fffffff \
+				or rec["prerequisite"] != 0 or rec["state"] < 0 or rec["state"] > 0xffff:
 			return false
+		if rec["ref"] != 0 or rec["flags"] == 0x2081:
+			var porto := false
+			for name: String in PORTO_DOOR_NAMES:
+				if value["names"].get(name, -1) == rec["self"]:
+					porto = true
+					break
+			if rec["ref"] <= 16 or rec["flags"] == 0x82 \
+					or (not porto and value["names"].get("740", -1) != rec["self"] \
+						and value["names"].get("chest701", -1) != rec["self"] \
+						and value["names"].get("chest_demon4", -1) != rec["self"] \
+						and value["names"].get("chest_demon2", -1) != rec["self"] \
+						and value["names"].get("811", -1) != rec["self"] \
+						and value["names"].get("860", -1) != rec["self"] \
+						and value["names"].get("83", -1) != rec["self"] \
+						and value["names"].get("43", -1) != rec["self"]):
+				return false
 	for name: Variant in value["names"]:
 		var id: Variant = value["names"][name]
 		if not name is String or name.is_empty() or name != name.to_lower() or not _script_integer(id) or id < count() or id >= count() + value["records"].size():
@@ -102,19 +142,26 @@ func restore_script_triggers(value: Variant) -> bool:
 	_script_patches.clear()
 	for patch: Array in value["patches"]:
 		_script_patches[script_patch_key(Vector2i(int(patch[0]), int(patch[1])), int(patch[2]))] = int(patch[3])
+	navigation_revision += 1
 	return true
 
-func _init(path: String) -> void:
-	var file := FileAccess.open(Pak.resolve(path), FileAccess.READ)
+func _init(path: String, member_offset: int = 0, member_length: int = -1) -> void:
+	var embedded := member_length != -1
+	var file := FileAccess.open(path if embedded else Pak.resolve(path), FileAccess.READ)
 	if file == null:
 		push_error("Triggers: cannot open %s" % path)
 		return
+	var length := member_length if embedded else file.get_length()
+	if member_offset < 0 or length < TABLE_OFF or member_offset > file.get_length() - length:
+		push_error("Triggers: invalid member bounds in %s" % path)
+		return
+	if member_offset != 0: file.seek(member_offset)
 	var header := file.get_buffer(TABLE_OFF)
 	if header.size() != TABLE_OFF or header.decode_u32(0) != 0x01475254:
 		push_error("Triggers: invalid TRG v1 header in %s" % path)
 		return
 	var bytes := header.decode_u32(4) * RECORD_SIZE
-	if bytes > file.get_length() - TABLE_OFF:
+	if bytes > length - TABLE_OFF or (embedded and bytes != length - TABLE_OFF):
 		push_error("Triggers: truncated record table in %s" % path)
 		return
 	_records = file.get_buffer(bytes)
@@ -154,11 +201,96 @@ func replace_state(trigger_id: int, value: int) -> bool:
 	if previous != value:
 		if trigger_id >= count():
 			_script_records[trigger_id - count()]["state"] = value
+			if ((previous ^ value) & 1) != 0 and not _script_patches.is_empty():
+				navigation_revision += 1
 		else:
 			_records.encode_u16(trigger_id * RECORD_SIZE + 10, value)
 		state_changed.emit(trigger_id, previous, value)
 	return true
 
+
+func bind_bellevue_door(trigger: int, reference: int) -> bool:
+	if trigger != _script_names.get("740", -1) or trigger < count() \
+			or not has_trigger(trigger) or reference <= 16:
+		return false
+	var row := _script_records[trigger - count()]
+	if row["flags"] != 0x81 or row["ref"] != 0:
+		return false
+	row["ref"] = reference
+	return true
+
+
+func bind_porto_door(trigger: int, reference: int) -> bool:
+	if trigger < count() or not has_trigger(trigger) or reference <= 16 \
+			or not PORTO_DOOR_NAMES.any(
+				func(name: String) -> bool: return _script_names.get(name, -1) == trigger):
+		return false
+	var row := _script_records[trigger - count()]
+	if row["flags"] != 0x81 or row["ref"] != 0:
+		return false
+	row["ref"] = reference
+	return true
+
+
+func use_porto_door(trigger: int, reference: int, sender: int) -> bool:
+	if sender < 1 or sender > 16 or reference <= 16 or trigger < count() or not has_trigger(trigger):
+		return false
+	if not PORTO_DOOR_NAMES.any(
+			func(name: String) -> bool: return _script_names.get(name, -1) == trigger):
+		return false
+	var row := _script_records[trigger - count()]
+	if row["ref"] != reference or row["flags"] not in [0x81, 0x2081]: return false
+	# Linux 81629B6: class6/kind34/action33 marks player eligibility before toggling.
+	row["flags"] |= 0x2000
+	if (state(trigger) & 1) != 0: return close_door(trigger)
+	if (state(trigger) & 0x8000) != 0: return false
+	return open_door(trigger)
+
+func bind_region16_door(trigger: int, reference: int) -> bool:
+	if trigger < count() or not has_trigger(trigger) or reference <= 16 or _script_names.get("811", -1) != trigger:
+		return false
+	var row := _script_records[trigger - count()]
+	if row["flags"] != 0x81 or row["ref"] != 0: return false
+	row["ref"] = reference
+	return true
+
+
+func bind_script_chest(name: String, trigger: int, reference: int) -> bool:
+	if name not in ["chest701","chest_demon4","chest_demon2"] or trigger != _script_names.get(name, -1) or trigger < count() \
+			or not has_trigger(trigger) or reference <= 16:
+		return false
+	var row := _script_records[trigger - count()]
+	if row["flags"] != 0x81 or row["ref"] != 0: return false
+	row["ref"] = reference
+	return true
+
+
+func bind_region22_door(trigger: int, reference: int) -> bool:
+	if trigger != _script_names.get("860", -1) or trigger < count() \
+			or not has_trigger(trigger) or reference <= 16:
+		return false
+	var row := _script_records[trigger - count()]
+	if row["flags"] != 0x81 or row["ref"] != 0: return false
+	row["ref"] = reference
+	return true
+
+func bind_prutuk_door(name: String, trigger: int, reference: int) -> bool:
+	if name not in ["83","43"] or trigger != _script_names.get(name, -1) \
+			or trigger < count() or not has_trigger(trigger) or reference <= 16: return false
+	var row := _script_records[trigger - count()]
+	if row["flags"] != 0x81 or row["ref"] != 0: return false
+	row["ref"] = reference
+	return true
+
+
+func toggle_bellevue_door(trigger: int, reference: int) -> bool:
+	if trigger != _script_names.get("740", -1) or trigger < count() or not has_trigger(trigger):
+		return false
+	var row := _script_records[trigger - count()]
+	if reference <= 16 or row["ref"] != reference or (row["state"] & 0xc000) != 0:
+		return false
+	row["flags"] |= 0x2000
+	return close_door(trigger) if row["state"] & 1 else open_door(trigger)
 ## W2: the whole state array for save/snapshot. 2268 u16 states -- trivial
 ## to carry whole, and matching retail's own save-everything shape.
 func snapshot_states() -> PackedInt32Array:

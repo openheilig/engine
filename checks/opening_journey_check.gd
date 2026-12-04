@@ -99,7 +99,7 @@ func _init() -> void:
 		return
 	var hero := session.registry.get_actor(session.player_id)
 	expect(hero.native_motion.active == 0 and hero.native_motion.sample_active == 0,
-		"the installed opening self-dialogue has no constructed hero animation control")
+		"the authored opening self-dialogue has no constructed animation control")
 	var cleared: Dictionary = runtime.choose(0, int(dream["revision"]))
 	if not expect(cleared["ok"], "%s OK refuses: %s" % [DREAM, cleared["error"]]):
 		finish()
@@ -109,7 +109,7 @@ func _init() -> void:
 		finish()
 		return
 	session.after_tick()
-	expect(hero.native_motion.active == 0, "queued Help keeps the startup control unconstructed")
+	expect(hero.native_motion.active == 0, "queued tutorial help keeps the startup control absent")
 	var help_request := session.take_dialogue_request()
 	var help := runtime.open_definition(help_request["definition"], help_request["owner_id"])
 	if not expect(help["ok"] and not session.game_active, "installed Help owns the pause"):
@@ -121,6 +121,25 @@ func _init() -> void:
 	session.sim.tick_once(session.registry, hero.cell)
 	expect(resumed["ok"] and hero.native_motion.sample_active == 2 \
 		and hero.native_runtime["secondary"] == 0, "the actual resume choice releases startup and samples idle")
+	# Exercise the authored chapel-to-outside route through the actual walk owner.
+	var exit := Vector2i(3226, 2521)
+	var interior := session.sim.interior
+	interior.place_focus(hero.cell, hero.native_type, 1)
+	hero.support_ref = interior.support_ref()
+	hero.support_layer = interior.support_layer()
+	session.sim.focus_actor_id = hero.id
+	session.sim.path_window = PathWindow.new(session.sim.walk)
+	session.move_command(exit)
+	for step in 90:
+		session.sim.tick_once(session.registry, hero.cell)
+		session.after_tick()
+	expect(hero.support_ref == 758530, "the running tutorial blocks the chapel exit")
+	session.steer_command(Vector2(exit) - hero.cell, Vector2(exit) + Vector2(0.5, 0.5))
+	for step in 90:
+		session.sim.tick_once(session.registry, hero.cell)
+		session.after_tick()
+	expect(hero.support_ref == 758530, "held steering cannot bypass the chapel exit lock")
+	session.end_steering()
 
 	# --- the Novice's request accepts into quest 9 ---
 	var book_before: int = session.quest_log.lines.size()
@@ -144,4 +163,11 @@ func _init() -> void:
 			"accepting %s wrote no quest-book line" % ASK):
 		finish()
 		return
+	session.move_command(exit)
+	for step in 600:
+		session.sim.tick_once(session.registry, hero.cell)
+		session.after_tick()
+		if Movement.native_cell(hero.native_movement.world_position) == exit: break
+	expect(Movement.native_cell(hero.native_movement.world_position) == exit and hero.support_ref == 0,
+		"the novice's actual acceptance opens ordinary travel to the exterior")
 	finish(0)

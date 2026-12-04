@@ -1,41 +1,157 @@
 class_name RetailCursor
-extends RefCounted
-## Sacred's own mouse pointer, read from the retail install at runtime.
-##
-## texture.pak carries 30 MOUSE_*.TGA entries: the main pointer, the eight
-## edge-scroll direction arrows (MOUSE_DIRN/NE/E/...), and context cursors for
-## traders, blacksmiths, stairs, dialogue, riding and combos. Only the main
-## pointer is wired up here -- the rest need the gameplay systems that decide
-## WHEN to show them, so they belong to the phases that add those systems.
-##
-## The art is a 64x64 power-of-two texture with the pointer occupying the
-## top-left 32x32; the remaining three quarters are fully transparent. The tip
-## sits at exactly pixel (0,0), so the hotspot is the origin -- verified by
-## dumping the alpha channel, not assumed from the shape.
-##
-## ponytail: no caching of the id. The scan is measured at boot and printed as
-## `cursor  <name>  id=N  <ms>ms`; if that number ever becomes uncomfortable the
-## upgrade path is a user:// cache keyed on the pak's size+mtime, not a
-## hardcoded index (which would silently break on a differently-built install).
-
-const NAME := "MOUSE_MAIN.TGA"
-
-## texture.pak blob names occupy a NUL-padded 32-byte field at the start of the
-## entry. Sacred.Pak.blob()'s `extra` parameter exists because this header lies
-## OUTSIDE the index's recorded size.
+extends CanvasLayer
+## 83C245A / 83C14C8: one software image, full 64px quad, signed offsets.
+## Held images replace the world pointer; admission glow never applies to them.
+const MAIN := "MOUSE_MAIN.TGA"
+const NAME := MAIN
 const NAME_FIELD := 32
-
-## The opaque region of the 64x64 source. Cropping keeps hotspot coordinates
-## unchanged (the content starts at 0,0), and hands the OS a 32x32 cursor
-## instead of one that is three-quarters empty.
 const SIZE := 32
+const OFFSETS := {"MOUSE_DIRNW.TGA": Vector2(0, 0), "MOUSE_DIRN.TGA": Vector2(-16, 0),
+	"MOUSE_DIRNE.TGA": Vector2(-32, 0), "MOUSE_DIRW.TGA": Vector2(0, -16),
+	"MOUSE_DIRE.TGA": Vector2(-40, -16), "MOUSE_DIRSW.TGA": Vector2(0, -32),
+	"MOUSE_DIRS.TGA": Vector2(-16, -40), "MOUSE_DIRSE.TGA": Vector2(-32, -32),
+	"MOUSE_PUSHPIN.TGA": Vector2(-16, -16)}
+
+var current_name := ""
+var texture: Texture2D
+var image_size := Vector2(64, 64)
+var image_offset := Vector2.ZERO
+var glowing := false
+var held := false
+var missing := PackedStringArray()
+var _pak: Sacred.Pak
+var _images: Dictionary = {}
+var _names: Dictionary = {}
+var _canvas := Control.new()
+var _glow := Control.new()
+var _mouse_mode := Input.MOUSE_MODE_VISIBLE
+var _owns_pointer := false
+
+func _init() -> void:
+	# Godot reserves layer1024 for embedded windows; the pointer stays above.
+	layer = 1025
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var additive := CanvasItemMaterial.new()
+	additive.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	_glow.material = additive
+	_canvas.draw.connect(_draw_image)
+	_glow.draw.connect(_draw_glow)
+	add_child(_canvas)
+	_canvas.add_child(_glow)
+
+func _ready() -> void:
+	get_viewport().size_changed.connect(rescale)
+	rescale()
+
+func rescale() -> void:
+	var viewport_size := get_viewport().get_visible_rect().size
+	if viewport_size.x > 0.0 and viewport_size.y > 0.0:
+		# Scale the artwork about the pointer, never the pointer coordinates.
+		_canvas.scale = RetailChrome.reference_canvas(viewport_size).get_scale() \
+			* get_window().content_scale_factor
 
 
-## Installs the OS cursor and returns the texture for the gameplay canvas.
-##
-## Never fatal, by design: this is cosmetic, and a retail install that is
-## missing or has a differently-named entry must not stop the engine booting.
-## On any failure the platform default cursor stays, and the caller prints why.
+func configure(pak: Sacred.Pak) -> bool:
+	_pak = pak
+	if pak == null or not pak.is_open():
+		return false
+	select(MAIN, false)
+	if texture == null:
+		return false
+	if DisplayServer.get_name() != "headless" and not _owns_pointer:
+		_mouse_mode = Input.mouse_mode
+		Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
+		_owns_pointer = true
+	return true
+
+func _exit_tree() -> void:
+	if _owns_pointer:
+		Input.mouse_mode = _mouse_mode
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouse:
+		move_to(event.position)
+
+func move_to(pointer: Vector2) -> void:
+	_canvas.position = pointer
+
+func _image(id: int) -> Texture2D:
+	if id <= 0 or id >= _pak.count():
+		return null
+	if not _images.has(id):
+		var image := Sacred.decode_texture(_pak, id)
+		_images[id] = ImageTexture.create_from_image(image) if image != null else null
+	return _images[id]
+
+func select(name: String, admitted: bool) -> void:
+	name = name.to_upper()
+	if not _names.has(name):
+		_names[name] = Sacred.TextureFormat.find_model_texture(_pak, name)
+	var next := _image(int(_names[name]))
+	# 80BD654 keeps the base image when a contextual name lookup returns zero.
+	if next == null and name != MAIN:
+		if not name in missing:
+			missing.append(name)
+			push_warning("RetailCursor: unavailable retail image " + name)
+		name = MAIN
+		next = _image(int(_names.get(MAIN, -1)))
+	_set_image(next, Vector2(64, 64), OFFSETS.get(name, Vector2.ZERO), admitted, false)
+	current_name = name
+
+func hold(image: Dictionary) -> void:
+	var next: Texture2D = image.get("texture")
+	if image.has("id"):
+		next = _image(int(image["id"]))
+	_set_image(next, image["size"], image["offset"], false, true)
+	current_name = ""
+
+func _set_image(next: Texture2D, size: Vector2, offset: Vector2,
+		admitted: bool, carrying: bool) -> void:
+	if texture == next and image_size == size and image_offset == offset \
+			and glowing == admitted and held == carrying:
+		return
+	texture = next
+	image_size = size
+	image_offset = offset
+	glowing = admitted
+	held = carrying
+	_canvas.queue_redraw()
+	_glow.queue_redraw()
+
+func _draw_image() -> void:
+	if texture != null:
+		_canvas.draw_texture_rect(texture, Rect2(image_offset, image_size), false)
+
+func _draw_glow() -> void:
+	if texture == null or not glowing or held:
+		return
+	# 83C14C8 repeats the same image 49 times at alpha08, no invented icon.
+	for x in range(-6, 7, 2):
+		for y in range(-6, 7, 2):
+			_glow.draw_texture_rect(texture, Rect2(image_offset + Vector2(x, y), image_size),
+				false, Color(1, 1, 1, 8.0 / 255.0))
+
+## 80BD654 -> 819BB0A / 819BA46: raw descriptor+30, not animation mode.
+static func attack_image(first_mode: int, second_mode: int, object_flags: int) -> String:
+	if first_mode in [13, 14] or second_mode in [13, 14]:
+		return "MOUSE_GUN.TGA"
+	if (first_mode in [7, 12] or second_mode in [7, 12]) and (object_flags & 0x2000) == 0:
+		return "MOUSE_ATTACKA.TGA"
+	return "MOUSE_ATTACK.TGA"
+
+## Service priority differs from 82A8D7C's floating NPC marker priority.
+static func npc_image(flags512: int, flags500: int, reference: int, dialogue: bool) -> String:
+	if flags512 & 0x2000: return "MOUSE_TRADER.TGA"
+	if flags512 & 0x4000: return "MOUSE_COMBO.TGA"
+	if flags512 & 0x1000: return "MOUSE_BLACKSMITH.TGA"
+	if flags512 & 0x04000000: return "MOUSE_HORSETRADER.TGA"
+	if dialogue and (flags512 & 0x10) == 0 and (flags500 & 0x40000) == 0 and reference > 16:
+		return "MOUSE_DIALOG04.TGA"
+	return MAIN
+
+## Public OS-cursor boot path for the gameplay canvas pointer.
 static func apply(tex_pak: Sacred.Pak) -> ImageTexture:
 	if tex_pak == null or not tex_pak.is_open():
 		return null
@@ -58,22 +174,10 @@ static func apply(tex_pak: Sacred.Pak) -> ImageTexture:
 	return texture
 
 
-## Restores the platform cursor, releasing the texture handed to the Input
-## singleton. Call before shutdown.
-##
-## Not optional housekeeping: Input keeps the ImageTexture alive past
-## RenderingServer teardown, so skipping this leaks its RID at exit. MEASURED,
-## not assumed -- a windowed --quit-after run with the cursor applied printed
-## `2 RIDs of type "Texture" were leaked`, and the identical run with the
-## RetailCursor.apply() call removed printed no leak lines at all.
 static func clear() -> void:
 	Input.set_custom_mouse_cursor(null, Input.CURSOR_ARROW)
 
 
-## texture.pak has no name index, so this is a linear scan reading the 32-byte
-## name field of each entry. Exact match on the NUL-terminated name, NOT a
-## prefix compare: a prefix would let a longer entry sharing the same opening
-## characters win.
 static func find_named(pak: Sacred.Pak, name: String) -> int:
 	var want := name.to_ascii_buffer()
 	var n := want.size()

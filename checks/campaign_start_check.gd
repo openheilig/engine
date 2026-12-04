@@ -21,6 +21,13 @@ func _init() -> void:
 			expect(session.error.is_empty(), "%s difficulty %d: %s" % [hero_class, difficulty, session.error])
 			expect(session.start_class == hero_class and session.ambient.difficulty == difficulty,
 				"selected hero and difficulty reach authoritative session state")
+			if hero_class == "type_npc_elve" and session.error.is_empty():
+				var elf := session.registry.get_actor(session.player_id)
+				var view_body := session.native_models().index_of(app._player_model)
+				expect(view_body >= 0 and view_body == elf.native_motion.model_entry,
+					"the Wood Elf gameplay rig must play the equipped bow controls on the same body")
+			if hero_class == "type_npc_darkelve" and difficulty == 0 and session.error.is_empty():
+				_check_dark_elf_crowd(session)
 			expect(Start.validate({"campaign": "underworld", "class": hero_class,
 				"difficulty": difficulty, "hero_path": ""}, install) != "", "Underworld never silently substitutes a level-one hero")
 	app.free()
@@ -54,9 +61,21 @@ func _init() -> void:
 	var menu := Menu.new()
 	menu.install_path = install
 	menu.open_from_menu("campaign", [], "underworld")
-	expect(menu._campaign_setup.visible and menu._campaign_setup._campaign.selected == 1
+	expect(menu._campaign_setup.visible and menu._campaign_setup.campaign == "underworld"
 		and not menu._main_menu_button.visible and not menu._save_page_button.visible,
 		"the main menu's Underworld Campaign opens campaign setup on Underworld, without in-game commands")
+	var panel = menu._campaign_setup
+	var captured: Array[Dictionary] = []
+	panel.selected.connect(func(request: Dictionary) -> void: captured.append(request))
+	var picker := panel.get_node_or_null("ImportHeroFile") as FileDialog
+	if expect(picker != null and panel._empty_slots[0].visible
+			and not panel.get_node("ImportHero").visible, "Underworld exposes import through an empty roster slot"):
+		var verified_export := install.path_join("save/hero07.pax")
+		picker.file_selected.emit(verified_export)
+		picker.file_selected.emit(install.path_join("save/no-such-hero.pax"))
+		panel._begin.pressed.emit()
+		expect(captured.size() == 1 and captured[0]["class"] == "type_npc_daemonin" \
+			and captured[0]["hero_path"] == verified_export, "invalid imports do not replace the exact valid export handed to Start")
 	var returned := [false]
 	menu.menu_returned.connect(func() -> void: returned[0] = true)
 	menu._campaign_setup.cancelled.emit()
@@ -66,3 +85,17 @@ func _init() -> void:
 		"pause menu exposes resume/save/return, not campaign creation")
 	menu.free()
 	finish()
+
+func _check_dark_elf_crowd(session: GameSession) -> void:
+	var reason: String = preload("res://checks/native_item_fixture.gd").bind(session)
+	if not expect(reason.is_empty(),reason): return
+	var hero := session.registry.get_actor(session.player_id)
+	var geometry = session._source_event_adapter
+	var ordinary: Dictionary = geometry._crowd_bypass(hero)
+	if not expect(ordinary.get("bypass") == false,"stock Dark Elf does not bypass occupied cells or refuse ordinary navigation"): return
+	session.ambient.hero_set_counts[26] = 6
+	expect(geometry._crowd_bypass(hero).get("bypass") == false,"six set pieces do not bypass the crowd")
+	session.ambient.hero_set_counts[26] = 7
+	expect(geometry._crowd_bypass(hero).get("bypass") == true,"the seventh set piece activates the authored crowd bypass")
+	hero.native_movement.state252 = 11
+	expect(geometry._crowd_bypass(hero).get("bypass") == false,"the native primary11 exclusion still wins")

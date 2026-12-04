@@ -5,7 +5,10 @@ const Balance := preload("res://formats/balance.gd")
 const WILDLIFE := [513, 514, 515, 516, 520, 521, 522, 523, 524, 525, 526, 527, 528, 530, 531, 532, 533, 540, 541, 544, 560, 561, 562, 563, 565, 566, 589, 590, 592, 593]
 const CELL_SCALE := 53.66563
 const I32_MISSING := -2147483649
-const LEADERS := [259, 260, 304, 305, 306, 307, 308, 313, 314, 187, 205, 206, 207, 208, 253, 254, 255, 326, 319, 320, 321, 327, 567, 512, 568, 569, 570, 43, 37, 67, 48, 258, 118, 76, 146, 140, 141, 342, 343, 349, 212]
+## Native explicit leader type sets (00018.c:1066-1233); class 14/9 rows of
+## any other type lead through the same shared counter.
+const LEADER_CLASS14_TYPES := [259, 260, 304, 305, 306, 307, 308, 313, 314]
+const LEADER_CLASS9_TYPES := [187, 205, 206, 207, 208, 253, 254, 255]
 
 static func _pair(value: Variant) -> Variant:
 	if value is Vector2i:
@@ -22,6 +25,28 @@ static func _cell_draw(lower: Vector2i, upper: Vector2i, draw: Callable) -> Vect
 	if upper.y > lower.y:
 		y += int(draw.call()) % (upper.y - lower.y + 1)
 	return Vector2i(x, y)
+
+
+## Native leader bookkeeping between equipment realization and the first
+## placement attempt (00018.c:1066-1113): the shared counter v291 starts at
+## zero, so the first row of the class-14/class-9 sets is its leader, and the
+## drawn size (rand()%2+3, halved in dungeon regions) reloads it. The size
+## draw is consumed only on the crossing row. Native's other counter and
+## always-leader sets (00018.c:1115-1233: v290/v289, types 326/567/43/37/
+## 67/48/258/118/76/146/140/141/349/342/343/212) stay deliberately unmounted:
+## the lane arms only the all-207/208 witness, whose rows reach v291 alone.
+static func _leader_quota(type_id: int, source_class: int, counters: Array,
+		dungeon: bool, random_draw: Callable) -> int:
+	if not (source_class == 14 or type_id in LEADER_CLASS14_TYPES
+			or source_class == 9 or type_id in LEADER_CLASS9_TYPES):
+		return 0
+	var before: int = counters[0]
+	if before > 0:
+		counters[0] = before - 1
+		return 0
+	var drawn := int(random_draw.call()) % 2 + 3
+	counters[0] = drawn / 2 if dungeon else drawn
+	return counters[0]
 
 static func _corners(args: Array, sector: Vector2i) -> Array[Vector2i]:
 	var lower := Vector2i(-1, 0)
@@ -242,8 +267,8 @@ static func _prepare(args: Array, ctx: Dictionary, balance: RefCounted, class_of
 			var source_class: int = class_of.call(type_id)
 			if source_class < 0:
 				return _failure("FillSector missing owned creature class for type%d" % type_id)
-			# provisional (parity-ledger): leaders spawn alone (no group followers),
-			# equipment/motion helper branch and hero-relation level branch not applied.
+			# Parity-ledger note: the equipment/motion helper branch and the
+			# hero-relation level branch are not applied to unarmed types.
 			classes[type_id] = source_class
 	var diff := Balance.difficulty_index(ctx["difficulty"])
 	var tuning: Dictionary = {}
@@ -266,7 +291,9 @@ static func _prepare(args: Array, ctx: Dictionary, balance: RefCounted, class_of
 static func validate_context(args: Array, ctx: Dictionary, balance: RefCounted, class_of: Callable) -> String:
 	return _prepare(args, ctx, balance, class_of)["error"]
 
-static func plan(args: Array, ctx: Dictionary, balance: RefCounted, class_of: Callable, admit: Callable, random_draw: Callable) -> Dictionary:
+static func plan(args: Array, ctx: Dictionary, balance: RefCounted, class_of: Callable, admit: Callable,
+		random_draw: Callable, equip: Callable = Callable(),
+		group_occupied: Callable = Callable()) -> Dictionary:
 	var prepared := _prepare(args, ctx, balance, class_of)
 	if not prepared["ok"]:
 		return prepared
@@ -352,6 +379,8 @@ static func plan(args: Array, ctx: Dictionary, balance: RefCounted, class_of: Ca
 	var multiplier: float = tuning[2432] if classes[entries[0].x] in [3, 6, 4] else tuning[2440]
 	var requested := maxi(1, int(area * int(chosen * multiplier) / normalizer))
 	var rows: Array[Dictionary] = []
+	# Native group counter v291 starts at zero (00018.c:891).
+	var counters := [0]
 	for _index: int in requested:
 		var roll := int(random_draw.call()) % total
 		var cumulative := 0
@@ -363,23 +392,101 @@ static func plan(args: Array, ctx: Dictionary, balance: RefCounted, class_of: Ca
 				type_id = entry.x
 				membership = entry.z
 				break
-		var row := {"type": type_id, "cell": lower, "membership": membership}
+		# Native rows start at the zero cell; only a placement writes one.
+		var row := {"type": type_id, "cell": Vector2i.ZERO, "membership": membership,
+			"queue": 0, "quota": 0, "group": 0}
+		if equip.is_valid():
+			# 827FC1E: the MakeGroup weapon pool resolves per row at planning,
+			# ahead of the first placement attempt (00018.c:1048 before :1234),
+			# so its draws and reserved identities precede every cell draw.
+			var staged_equip: Dictionary = equip.call(type_id, level)
+			if staged_equip.has("error"):
+				return _failure(str(staged_equip["error"]))
+			if not staged_equip.is_empty():
+				row["equip"] = staged_equip
+		if group_occupied.is_valid():
+			# Leader bookkeeping follows equipment creation and precedes the
+			# first placement attempt (00018.c:1066-1233).
+			var quota := _leader_quota(type_id, int(classes[type_id]), counters,
+				bool(ctx["region_dungeon"]), random_draw)
+			if quota > 0:
+				row["queue"] = 1
+				row["quota"] = quota
 		var placed := false
 		for _attempt: int in 50:
 			var cell := _cell_draw(lower, upper, random_draw)
+			if not admit.call(cell, true, type_id):
+				continue
+			if row["queue"] == 1:
+				# A leader keeps 2000 cells from every earlier leader row,
+				# including failed ones parked at the zero cell
+				# (00018.c:1279-1295).
+				var clear := true
+				for prior: Dictionary in rows:
+					if prior["queue"] != 1:
+						continue
+					var delta: Vector2i = cell - prior["cell"]
+					if int(sqrt(float(delta.x * delta.x + delta.y * delta.y))) <= 1999:
+						clear = false
+						break
+				if not clear:
+					continue
 			row["cell"] = cell
-			if admit.call(cell, true, type_id):
-				placed = true
-				break
+			placed = true
+			break
 		if not placed:
+			# First-placement failure destroys the row's created items but keeps
+			# the cursor, the reserved identities, the consumed draws and the
+			# original queue/quota flags (00018.c:1308-1333).
 			row["type"] = 0
+			row.erase("equip")
 		rows.append(row)
-	# Even retired rows consume this pass; a successful fallback never revives type0.
+	# Second pass (00018.c:1338-1486): a same-class row joins the first
+	# quota-carrying leader with fresh 5000..10000 identities; everything
+	# else keeps the uniform rectangle fallback.
 	for row: Dictionary in rows:
+		if row["queue"] != 0:
+			continue
+		var attached := false
+		if group_occupied.is_valid():
+			var leader: Dictionary = {}
+			var follower_class: int = int(classes.get(row["type"], -1))
+			for candidate: Dictionary in rows:
+				if candidate["queue"] == 1 and candidate["quota"] > 0 \
+						and int(classes.get(candidate["type"], -1)) == follower_class:
+					leader = candidate
+					break
+			if not leader.is_empty():
+				for _attempt: int in 50:
+					var cell := Vector2i(leader["cell"].x + int(random_draw.call()) % 5 - 2,
+						leader["cell"].y + int(random_draw.call()) % 5 - 2)
+					if not admit.call(cell, false, row["type"]):
+						continue
+					if leader["group"] == 0:
+						# The leader's identity is drawn once for its first
+						# accepted follower and reused (00018.c:1379-1416).
+						while true:
+							var drawn := int(random_draw.call()) % 5001 + 5000
+							if not group_occupied.call(drawn):
+								leader["group"] = drawn
+								leader["group_anchor"] = leader["cell"]
+								break
+					row["group"] = leader["group"]
+					row["group_anchor"] = leader["cell"]
+					row["cell"] = cell
+					row["queue"] = 2
+					leader["quota"] -= 1
+					attached = true
+					break
+		if attached:
+			continue
+		# Even retired rows consume this fallback; a successful fallback never
+		# revives type0 (00018.c:1425-1482).
 		for _attempt: int in 50:
 			var cell := _cell_draw(lower, upper, random_draw)
 			if admit.call(cell, false, row["type"]):
 				row["cell"] = cell
+				row["queue"] = 2
 				break
 	for row: Dictionary in rows:
 		var type_id: int = row["type"]
@@ -406,8 +513,18 @@ static func plan(args: Array, ctx: Dictionary, balance: RefCounted, class_of: Ca
 		var level_cap: int = ctx["level_cap_by_sector"][birth_sector]
 		birth_level = mini(birth_level, level_cap)
 		birth_level &= 0xffff
-		births.append({"type": type_id, "cell": cell,
+		var birth := {"type": type_id, "cell": cell,
 			"world_position": Vector2i(int((cell.x + 0.5) * CELL_SCALE), int((cell.y + 0.5) * CELL_SCALE)),
 			"level": birth_level, "facing_degrees": facing, "membership": int(row["membership"]),
-			"alert": alert, "source_flags": 0})
+			"alert": alert, "source_flags": 0}
+		if row.has("equip"):
+			birth["equip"] = row["equip"]
+		if group_occupied.is_valid():
+			# The row's group identity publishes with the birth
+			# (00018.c:1379-1421 assigns it; :1757-1763 stores it on the
+			# creature and registers it in the script group map).
+			birth["group"] = int(row["group"])
+			if int(row["group"]) > 0:
+				birth["group_anchor"] = row["group_anchor"]
+		births.append(birth)
 	return _success(births, context)

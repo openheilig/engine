@@ -1,19 +1,11 @@
-extends Control
+extends "res://view/retail_text_surface.gd"
 ## cUI_Tooltip on the native 1024x768 canvas. Parent owns world suspension.
 ## No outside-modal or Escape/Skip mapping is established by the native handler.
 signal result_ready(result: Dictionary)
 signal closed
-const TooltipFont := preload("res://view/tooltip_font.gd")
 var runtime: RefCounted
 var source_owner_id := 0
 var native_layout: Dictionary = {}
-var metric_qualification := "retail font has not been mounted"
-var _font := TooltipFont.new()
-var _ui: RefCounted
-var _pak: Sacred.Pak
-var _cache: Dictionary = {}
-var _art: Dictionary = {}
-var _mount_error := "retail font/art have not been configured"
 var _result: Dictionary = {}
 var _body := ""
 var _speaker := ""
@@ -25,6 +17,7 @@ var _busy := false
 var _await_release := false
 var _hover := -1
 var _navigation_focus := false
+var _keyboard_highlight := false
 var _buttons: Array[Button] = []
 var _body_layout: Dictionary = {}
 var _body_origin := Vector2.ZERO
@@ -49,26 +42,6 @@ func reconcile_hardware_release() -> void:
 	if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 		_await_release = false
 
-func configure_retail(install: String, tex_pak, ui_elements) -> Dictionary:
-	_ui = ui_elements
-	_font.gfx = _ui
-	_pak = tex_pak
-	_art.clear()
-	_cache.clear()
-	_mount_error = ""
-	if not _font.mount(install.path_join("font/antqs__.ttf")):
-		_mount_error = _font.error
-	elif _ui == null or not _ui.found() or _pak == null or not _pak.is_open():
-		_mount_error = "owned tooltip gfx table/texture archive is unavailable"
-	else:
-		for id in [22, 35, 56]: # native border gfx21/34/55 -> one-based sheet catalog
-			if not _load_art(id):
-				_mount_error = "owned tooltip border element %d is unavailable" % id
-				break
-	metric_qualification = _font.qualification
-	return {"ok": _mount_error.is_empty(), "error": _mount_error,
-		"nominal": TooltipFont.NOMINAL, "height": _font.height, "space": _font.space,
-		"metric_qualification": metric_qualification}
 
 func show_dialogue(handle: String) -> Dictionary:
 	if not _admitted():
@@ -98,6 +71,8 @@ func _deliver(result: Dictionary) -> Dictionary:
 	_hover = -1
 	_navigation_focus = false
 	_clear_buttons()
+	_hover = -1
+	_keyboard_highlight = false
 	_active = false
 	source_owner_id = int(result.get("owner_id", 0))
 	if not result.get("ok", false) or (result.get("texts", []).is_empty() and result.get("choices", []).is_empty()):
@@ -247,20 +222,40 @@ func _input(event: InputEvent) -> void:
 		return
 	if not visible or not _active:
 		return
+	if event is InputEventJoypadButton and not _buttons.is_empty() \
+			and event.button_index in [JOY_BUTTON_A, JOY_BUTTON_DPAD_LEFT, JOY_BUTTON_DPAD_RIGHT,
+				JOY_BUTTON_DPAD_UP, JOY_BUTTON_DPAD_DOWN]:
+		get_viewport().set_input_as_handled()
+		if not event.pressed: return
+		var selected := maxi(0, _buttons.find(get_viewport().gui_get_focus_owner() as Button))
+		if event.button_index == JOY_BUTTON_A:
+			_buttons[selected].pressed.emit()
+		else:
+			var prev: bool = event.button_index in [JOY_BUTTON_DPAD_LEFT, JOY_BUTTON_DPAD_UP]
+			_keyboard_highlight = true
+			_navigation_focus = true
+			_buttons[wrapi(selected + (-1 if prev else 1), 0, _buttons.size())].grab_focus()
+			queue_redraw()
+		return
 	if event is InputEventKey or event is InputEventJoypadButton or event is InputEventJoypadMotion:
 		if not _navigation_focus and (event.is_action_pressed("ui_focus_next")
 				or event.is_action_pressed("ui_focus_prev")
 				or event.is_action_pressed("ui_left") or event.is_action_pressed("ui_right")
 				or event.is_action_pressed("ui_up") or event.is_action_pressed("ui_down")):
 			_navigation_focus = true
+			_keyboard_highlight = true
 			queue_redraw()
 	elif event is InputEventMouseMotion:
 		_navigation_focus = false
+		_keyboard_highlight = false
 		var point: Vector2 = get_global_transform_with_canvas().affine_inverse() * event.position
 		_hover = -1
 		for record: Dictionary in native_layout["choices"]:
 			if _inclusive(record["rect"], point):
 				_hover = int(record["index"])
+		queue_redraw()
+	elif event is InputEventKey and event.pressed:
+		_keyboard_highlight = true
 		queue_redraw()
 	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		var point: Vector2 = get_global_transform_with_canvas().affine_inverse() * event.position
@@ -286,64 +281,6 @@ func _draw() -> void:
 	_font.draw(self, _body_layout, _body_origin, _body_width, _draw_inline_icon)
 	for record: Dictionary in native_layout["choices"]:
 		var index := int(record["index"])
-		var highlighted := index == _hover or (_navigation_focus and index < _buttons.size() and _buttons[index].has_focus())
+		var highlighted := index == _hover or ((_navigation_focus or _keyboard_highlight) and index < _buttons.size() and _buttons[index].has_focus())
 		_font.draw(self, record["highlight"] if highlighted else record["layout"],
 			record["rect"].position, int(record["rect"].size.x), _draw_inline_icon)
-
-func _load_art(id: int) -> bool:
-	if _art.has(id):
-		return true
-	if not _ui.has(id):
-		return false
-	var texture: Texture2D = _ui.sheet(id, _pak, _cache)
-	if texture == null:
-		return false
-	_art[id] = texture
-	return true
-
-func _draw_piece(id: int, destination: Rect2, flip_x: bool = false, flip_y: bool = false,
-		u_start: float = 0.0, u_end: float = 0.0, v_end: float = 0.0,
-		color: Color = Color.WHITE) -> void:
-	var texture: Texture2D = _art[id]
-	var source := Rect2(_ui.rect(id))
-	# Native UV offsets are fractions of the FULL sheet, not of the element.
-	var sheet := texture.get_size()
-	source.position.x += u_start * sheet.x
-	source.size.x += (u_end - u_start) * sheet.x
-	source.size.y += v_end * sheet.y
-	var uv := [source.position / sheet, Vector2(source.end.x, source.position.y) / sheet,
-		source.end / sheet, Vector2(source.position.x, source.end.y) / sheet]
-	if flip_x:
-		uv = [uv[1], uv[0], uv[3], uv[2]]
-	if flip_y:
-		uv = [uv[3], uv[2], uv[1], uv[0]]
-	draw_polygon(PackedVector2Array([destination.position, Vector2(destination.end.x, destination.position.y),
-		destination.end, Vector2(destination.position.x, destination.end.y)]),
-		PackedColorArray([color, color, color, color]), PackedVector2Array(uv), texture)
-
-func _draw_border() -> void:
-	var horizontal := Vector2(_ui.rect(22).size)
-	var vertical := Vector2(_ui.rect(35).size)
-	var corner := Vector2(_ui.rect(56).size)
-	_draw_piece(22, Rect2(4, -4, size.x - 4, horizontal.y), false, false, 0.0, -1.0 / 256.0)
-	_draw_piece(22, Rect2(4, size.y - 3, size.x - 4, horizontal.y), false, true, 0.0, -1.0 / 256.0)
-	_draw_piece(35, Rect2(-4, 0, vertical.x, size.y), false, false, 0.0, 0.0, -1.0 / 256.0)
-	_draw_piece(35, Rect2(size.x, 0, vertical.x, size.y), false, false, 0.0, 0.0, -1.0 / 256.0)
-	_draw_piece(56, Rect2(Vector2(size.x - 24, -11), corner))
-	_draw_piece(56, Rect2(Vector2(-13, -11), corner), true, false, -1.0 / 256.0, -1.0 / 256.0)
-	_draw_piece(56, Rect2(Vector2(size.x - 24, size.y - 8), corner), false, true)
-	_draw_piece(56, Rect2(Vector2(-13, size.y - 8), corner), true, true, -1.0 / 256.0, -1.0 / 256.0)
-
-func _draw_inline_icon(id: int, at: Vector2, color: Color) -> float:
-	id = 205 if id > 1885 else id # recovered native inline-gfx fallback, not a substitute portrait
-	id += 1 # native inline gfx index -> existing one-based sheet catalog
-	if not _load_art(id):
-		push_error("owned inline tooltip gfx element %d unavailable" % id)
-		return 0.0
-	var dimensions := Vector2(_ui.rect(id).size)
-	var top := 4 if dimensions.x <= _font.height else 0
-	var bottom := 4 if dimensions.y <= _font.height else 0
-	var icon_size := Vector2(minf(dimensions.x, _font.height),
-		minf(dimensions.y, _font.height) + bottom - top)
-	_draw_piece(id, Rect2(at + Vector2(0, top), icon_size), false, false, 0.0, 0.0, 0.0, color)
-	return icon_size.x

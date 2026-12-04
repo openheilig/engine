@@ -36,9 +36,24 @@ var _peak := {"static_bytes": 0, "video_bytes": 0, "texture_bytes": 0, "buffer_b
 var _seen: int = 0
 var _running: bool = false
 var _spikes: Array[Dictionary] = []
+enum Lane { MESH_DECODE, SURFACE_SUBMIT, FLOOR_SYNC, CROP_PIXELS }
+static var enabled := false
+static var counters := Vector4.ZERO
+var _phases := [PackedFloat64Array(), PackedFloat64Array(), PackedFloat64Array(), PackedFloat64Array()]
+
+static func begin() -> int:
+	return Time.get_ticks_usec() if enabled else 0
+
+static func elapsed(lane: int, started: int) -> void:
+	if started != 0:
+		counters[lane] += (Time.get_ticks_usec() - started) * 0.001
 
 
 func start() -> void:
+	enabled = true
+	counters = Vector4.ZERO
+	for lane in 4:
+		_phases[lane] = PackedFloat64Array()
 	_phys.clear()
 	_frame.clear()
 	_wall.clear()
@@ -64,18 +79,23 @@ func _push(delta: float) -> bool:
 	var now := Time.get_ticks_usec()
 	var wall_ms := float(now - _last_usec) / 1000.0
 	_last_usec = now
+	var measured := counters
+	counters = Vector4.ZERO
 	if _seen <= warmup:
 		return false
 	_phys.append(Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0)
 	var ms: float = delta * 1000.0
 	_frame.append(ms)
 	_wall.append(wall_ms)
+	for lane in 4:
+		_phases[lane].append(measured[lane])
 	_sample_memory()
 	if maxf(ms, wall_ms) > spike_ms:
 		_spikes.append({"frame": _seen, "ms": ms, "wall_ms": wall_ms, "t_ms": Time.get_ticks_msec()})
 	if _frame.size() < sample:
 		return false
 	_running = false
+	enabled = false
 	_write()
 	return true
 
@@ -93,6 +113,10 @@ func report() -> Dictionary:
 		"physics_ms": percentiles(_phys),
 		"frame_ms": percentiles(_frame),
 		"wall_ms": percentiles(_wall),
+		"rig_mesh_decode_ms": percentiles(_phases[0]),
+		"rig_surface_submit_cpu_ms": percentiles(_phases[1]),
+		"floor_sync_cpu_ms": percentiles(_phases[2]),
+		"actor_crop_pixels": percentiles(_phases[3]),
 		"warmup_frames": warmup,
 		"sample_frames": sample,
 		"gpu_split": "unavailable",
@@ -117,7 +141,7 @@ static func process_identity() -> Dictionary:
 		"cpu": "%s x%d" % [OS.get_processor_name(), OS.get_processor_count()],
 		"display_server": DisplayServer.get_name(),
 		"adapter": "%s / %s" % [RenderingServer.get_video_adapter_vendor(), RenderingServer.get_video_adapter_name()],
-		"rendering_method": str(ProjectSettings.get_setting("rendering/renderer/rendering_method", "")),
+		"rendering_method": RenderingServer.get_current_rendering_method(),
 		"vsync_mode": DisplayServer.window_get_vsync_mode() if DisplayServer.get_name() != "headless" else -1,
 		"window_size": [window_size.x, window_size.y],
 		"max_physics_steps_per_frame": Engine.max_physics_steps_per_frame,

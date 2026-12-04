@@ -33,8 +33,8 @@ func _init() -> void:
 	var yaws: Array[float] = []
 	var aligns: Array[float] = []
 	var names := PackedStringArray()
-	for tree in Main.CLASS_MODEL:
-		var mesh: String = Main.CLASS_MODEL[tree]
+	for tree in Main.CampaignStart.MODELS:
+		var mesh: String = Main.CampaignStart.MODELS[tree]
 		var e := models.index_of(mesh)
 		if e < 0:
 			continue
@@ -89,7 +89,7 @@ func _init() -> void:
 	# gets called. Build a real rig and turn it through the four cardinal cell
 	# directions -- the angles must be DISTINCT, 90 degrees apart, and turn the
 	# same way round, which a sign error or a transposed axis all break.
-	var pv := PlayerView.new(models, Main.CLASS_MODEL["type_npc_seraphim"])
+	var pv := PlayerView.new(models, Main.CampaignStart.MODELS["type_npc_seraphim"])
 	expect(pv.node != null, "the test body did not build")
 	if pv.node != null:
 		get_root().add_child(pv.node)

@@ -17,7 +17,7 @@ func _init() -> void:
 
 func _run() -> void:
 	if not expect(RenderingServer.get_rendering_device() != null,
-			"native recovery glow requires actual Forward+/Vulkan pixels"):
+			"native recovery glow requires actual RenderingDevice/Vulkan pixels"):
 		finish()
 		return
 	viewport = SubViewport.new()
@@ -130,8 +130,35 @@ func _run() -> void:
 	mesh.material_overlay = null
 	var retired := _center(await _image())
 	expect(retired == Color(0, 0, 0, 0), "retirement clears alpha-zero glow RGB as well as coverage: %s" % retired)
+	await _check_uploaded_skin_bounds()
 	viewport.free()
 	finish()
+
+func _check_uploaded_skin_bounds() -> void:
+	var models := Sacred.Models.new(Sacred.Pak.new(Sacred.find_install().path_join("pak/models.pak")))
+	var view := ModelView.new()
+	viewport.add_child(view)
+	if not expect(view.setup(models, models.index_of("WOLF.GRN"), false), "authored weighted model mounts"):
+		return
+	view.scale = Vector3.ONE * 0.02
+	var skeleton := view.get_node("Skeleton") as Skeleton3D
+	var body := skeleton.get_node("Mesh") as MeshInstance3D
+	var skin_capture := Capture.new()
+	viewport.add_child(skin_capture)
+	skin_capture.capture(view)
+	if not expect(body.mesh.has_meta(&"source_skin_bounds"), "uploaded skin carries CPU bounds; first capture needs no GPU readback"):
+		return
+	await process_frame
+	while not skin_capture.color_ready():
+		await process_frame
+	view.prepare_render()
+	var fast: Rect2i = skin_capture.sync(camera)
+	var fast_pick: Rect2i = skin_capture.pick_bounds()
+	# Clear the seed and invalidate to acquire the renderer's independently decoded weights.
+	body.mesh.emit_changed()
+	expect(not body.mesh.has_meta(&"source_skin_bounds"), "mesh edits invalidate the source bounds")
+	expect(fast.has_area() and skin_capture.sync(camera) == fast and skin_capture.pick_bounds() == fast_pick,
+		"CPU bounds and GPU-readback bounds agree at the crop and picking boundary")
 
 func _image() -> Image:
 	await process_frame

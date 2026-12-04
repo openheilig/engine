@@ -22,18 +22,72 @@ const HandMode := preload("res://world/talk_command.gd")
 const Common := preload("res://formats/common.gd")
 const AmbientState := preload("res://world/ambient_state.gd")
 const AmbientFill := preload("res://world/fill_sector.gd")
+const ArmalionSource := preload("res://formats/armalion_source.gd")
+const ArmalionBootstrap := preload("res://world/armalion_bootstrap.gd")
+const ArmalionWave := preload("res://world/armalion_local_wave.gd")
+const ArmalionCurve := preload("res://world/armalion_move_curve.gd")
+const ArmalionPlacedScript := preload("res://world/armalion_placed_script.gd")
+const ArmalionArrow := preload("res://world/armalion_arrow.gd")
+const ArmalionClock := preload("res://world/armalion_clock.gd")
+const ArmalionPursuit := preload("res://world/armalion_pursuit.gd")
+signal armalion_effect_requested(stream: AudioStreamMP3)
+signal armalion_notice_requested(text: String)
+signal armalion_dialogue_changed(state: Dictionary)
+signal armalion_actors_changed()
+signal armalion_placement_effect(actor_id: int, seed: int)
+signal armalion_music_requested(stream: AudioStreamMP3)
+signal armalion_scene_changed(state: Dictionary)
+signal armalion_actor_morphed(id: int)
+signal armalion_attack_parried(attacker_id: int, defender_id: int)
+signal armalion_arrow_impact(attacker_id: int, target_id: int, damage: int)
+var _armalion_source: ArmalionSource
+var _armalion_triggers: RefCounted
+var _armalion_placed_script: ArmalionPlacedScript
+var _armalion_npc_clock := 0.0
+var _armalion_npc_seen: Dictionary[int, float] = {}
+var _armalion_npc_scan_due: Dictionary[int, float] = {}
+var _armalion_arrow_geometry := ArmalionArrow.new()
+var _armalion_pursuit := ArmalionPursuit.new()
+var armalion_arrow_anchor: Callable
+var armalion_arrow_intersection: Callable
+var armalion_clock_seconds := ArmalionClock.START
+var _armalion_curve: ArmalionCurve
+var _armalion_route := PackedVector2Array()
+var _armalion_goal := Vector2i.ZERO
+var _armalion_leg := 0
+var _armalion_leg_origin := Vector2i.ZERO
+var _armalion_distance := 0.0
+var _armalion_stop := 0.0
+var _armalion_pace := Vector2.ZERO
+var _armalion_blend_age := 0.0
+var _armalion_entering_speed := 0.0
 const NativeRealization := preload("res://world/item_realization.gd")
 const NativeLoot := preload("res://world/loot_roll.gd")
+const GroundLootMotion := preload("res://world/ground_loot_motion.gd")
 const NativeReward := preload("res://world/kill_reward.gd")
 const NativeSourceItems := preload("res://world/source_item_metadata.gd")
 const NativeSourceEvents := preload("res://world/source_event_metadata.gd")
 const NativeCorpseMetadata := preload("res://world/corpse_source_metadata.gd")
 const NativeCorpseEffects := preload("res://world/native_corpse_fx.gd")
+const NativeStargate := preload("res://world/native_stargate.gd")
+var _stargate_images: Array[Image] = []
+var _stargate_assets_checked := false
+var _stargate_rng := RandomNumberGenerator.new()
+const NativeMorphSigil := preload("res://world/native_morph_sigil.gd")
+const NativeMorphBurst := preload("res://world/native_morph_burst.gd")
+const REGION19_MORPH_FX := "region19_morph_fx"
+var region19_surface_sampler: Callable
 const NativeObjectPopulation := preload("res://world/source_object_population.gd")
 const AttackArt := preload("res://world/attack_art.gd")
-const PositionedTeleport := preload("res://world/native_positioned_teleport.gd")
 const PositionedMeteor := preload("res://world/native_positioned_meteor.gd")
-signal meteor_fall(id: int, sample: int, gain: float, point: Vector2i)
+const PositionedTeleport := preload("res://world/native_positioned_teleport.gd")
+const WoodElfBow := preload("res://world/wood_elf_bow.gd")
+const NativePistolGround := preload("res://world/native_pistol_ground.gd")
+signal pistol_gunfire_started(shot: Dictionary, volume: float)
+const InventoryGrid := preload("res://world/inventory_grid.gd")
+const MerchantQuote := preload("res://world/merchant_quote.gd")
+const MerchantStock := preload("res://world/merchant_stock.gd")
+const EquipmentSlots := preload("res://world/equipment_slots.gd")
 ## Native loadHero slot repair, independently equal in LGP/Gold ENG/RUS.
 ## Serialized default items can be deliberately absent from C7/C8.
 const DEFAULT_WEAR := {Vector2i(1, 0): 4007, Vector2i(2, 2): 4054,
@@ -45,8 +99,23 @@ var start_class := START_CLASS
 var start_template := START_TEMPLATE
 var campaign: String = ""
 var explored_map_cells: Array[Vector2i] = []
-signal item_picked_up
+signal item_picked_up(text: String, raw: Vector2i, layer: int, tint: Color, gold: bool)
+signal meteor_fall(reference: int, sample: int, gain: float, raw: Vector2i)
+signal ritual_barrier_sound(reference: int, raw: Vector2i)
+signal ground_item_emitted(instance_id: int, origin_cell: Vector2)
 signal container_opened(trigger: String)
+signal hero_chest_opened
+signal hero_weapon_swing(weapon_mode: int, world_position: Vector2i)
+signal hero_weapon_contact(profile: int, slot: int, world_position: Vector2i)
+signal hero_footstep(profile: int, slot: int, world_position: Vector2i)
+signal creature_voice(type: int, slot: int, world_position: Vector2i)
+signal civilian_reply(actor: ActorState)
+signal armalion_speech_requested(stream: AudioStreamMP3)
+signal merchant_interaction(actor_id: int, refusal: String)
+signal bow_released(reference: int, origin: Vector2i)
+signal bow_contact(reference: int, target_id: int, damage: int)
+signal mount_refused(reason: String)
+var _mount_approach_id := ActorRegistry.INVALID_ID
 var registry: ActorRegistry
 var quest_log: QuestCast
 var dialogue_runtime: RefCounted
@@ -76,11 +145,18 @@ var _motion_models: Sacred.Models
 var _hand_mode: RefCounted
 var _hero_items_revision := -1
 var _hero_stats_level := -1
+## Live actor ids restored with a RETAINED legacy hand control (an in-flight
+## melee). Cheap admission for the retirement boundary: only these actors
+## ever pay the durable-item re-derivation, and each drops out once converted.
+var _legacy_hand_retire_ids := {}
 var tick := 0
 var tick_hz: int = Sim.TICK_HZ
 ## Music/view residency is transient; script-entry history belongs to the session.
 var _sector_current := Vector2i(-1, -1)
 var _sector_visited: Dictionary[Vector2i, bool] = {}
+const REGION_LIFETIME := "script_region_lifetime"
+const REGION_DISCOVERY := "physical_region_discovery"
+var _region_script_ids := PackedByteArray()
 var game_active := true
 var _talk: RefCounted
 var _dialogue_requests: Array[Dictionary] = []
@@ -90,17 +166,24 @@ var _native_sectors: Sacred.Sectors
 var _native_factions: Sacred.Factions
 var _native_sets: Sacred.Sets
 var _ambient_profiles: Dictionary = {}
+var _native_pools: Sacred.Equipment
 var _ambient_actor_ids: Dictionary[int, bool] = {}
 var _ambient_overrides_proven_empty := false
 ## Explicit external native runtime inputs are data-only and durable.
 var native_source_context: Dictionary = {"rune_feature_enabled": true, "cell_entry_serial": 0,
-	"groups29968": {}}
+	"groups29968": {}, REGION_DISCOVERY: {}}
 var native_definition_metadata: Callable
 var native_event_metadata: Callable
 var native_next_reference: int = 17
 var native_encounter_quest: int = -1
+var _materialized_cast := Vector4i(-1, -1, -1, -1)
 var native_callbacks: Array[Dictionary] = []
 var native_pending_events: Array[Dictionary] = []
+var bow_arrows: Array[Dictionary] = []
+## Runtime binding samples the actual retained animation control, not a render-clock pose.
+var native_pose_anchor: Callable
+var native_muzzle_anchor: Callable
+## Durable once-only receipts. Ordinary damage and presentation events are not history.
 var native_transitions: Array[Dictionary] = []
 ## Full source identities outlive both spatial membership and object presence.
 var native_retired_actors: Array[Dictionary] = []
@@ -118,6 +201,7 @@ var native_last_accessory_ref: int = 0
 var native_currency: Array[Dictionary] = []
 var native_pending_currency_ref: int = 0
 var loot_dirty: bool = false
+var _ground_motion_active := false
 var _native_armour: Sacred.Armour
 var _source_levels: Sacred.SpawnLevels
 var _source_item_adapter: RefCounted
@@ -134,6 +218,37 @@ func _talk_command() -> RefCounted:
 	_bind_sim_hooks()
 	return _talk
 
+func _emit_hero_footfalls(actor: ActorState, contacts: int) -> void:
+	if sim.walk == null or actor.support_layer != 0 or (actor.native_flags & 2) != 0:
+		return
+	var cell := Movement.native_cell(actor.native_movement.world_position)
+	var surface := sim.walk.footstep_surface(cell.x, cell.y)
+	if surface < 0:
+		return
+	if actor.id != player_id:
+		if not actor.native_movement.is_horse or local_move_actor() != actor \
+				or actor.native_type not in [72, 261, 550, 551, 552, 553, 554, 555, 556, 557, 558]:
+			return
+		var hoof_slot := 1
+		match surface:
+			0x50, 0x90, 0xa0: hoof_slot = 2
+			0xb0, 0xc0, 0xd0: hoof_slot = 5
+		for i in contacts:
+			hero_footstep.emit(105, hoof_slot, actor.native_movement.world_position)
+		return
+	var slot := 1
+	match surface:
+		0x10, 0xc0, 0xf0: slot = 6
+		0x20: slot = 3
+		0x90, 0xa0: slot = 2
+		0x50: slot = 4
+		0x60, 0x70, 0x80, 0xb0, 0xd0: slot = 5
+		0xe0: slot = 7
+	var profile := 103 if actor.native_type in [1, 6, 7, 9] else 102
+	for i in contacts:
+		hero_footstep.emit(profile, slot, actor.native_movement.world_position)
+
+
 ## The per-actor dispatch Sim needs for ANY ordered action -- defence, hostile
 ## targeting, pursuit and the melee swing all arrive through primary_actor_tick.
 ## It used to be wired only by _talk_command(), so a session that attacked
@@ -144,11 +259,20 @@ func _bind_sim_hooks() -> void:
 	if sim == null:
 		return
 	sim.primary_actor_tick = _before_actor_tick
+	sim.hero_footfalls = _emit_hero_footfalls
 	sim.actor_committed = _after_native_actor_step
 	sim.destination_command = _talk_destination
 	sim.destination_result = _talk_movement_result
 	sim.pursuit_draw = ambient.draw
 	sim.pursuit_admission = _native_navigation_admission
+	sim.pursuit_door_query = _initial_pursuit_door
+	sim.restrict_focus_support = _chapel_exit_locked
+
+
+func _chapel_exit_locked(actor: ActorState) -> bool:
+	# The novice's installed exit01 choice closes Quest 1 and starts Quest 9.
+	return actor.support_ref == 758530 and campaign.is_empty() and start_class == START_CLASS \
+		and quest_log.is_running(1)
 
 func enqueue_dialogue(definition: String, owner: int, handle: String) -> void:
 	if handle.is_empty():
@@ -187,17 +311,35 @@ func _bind_talk_equipment(equipment: Array) -> String:
 			return reason
 	return ""
 
+## LGP idle speech banks; the base campaign has no NPCUWR stock dialogue pages.
+static func civilian_voice_bank(type: int) -> Vector2i:
+	if type in [233, 687] or (type >= 645 and type <= 651) or (type >= 657 and type <= 663) \
+			or (type >= 672 and type <= 676) or type in [685, 686]:
+		return Vector2i(13450, 47)
+	if type in [220, 221, 232] or (type >= 239 and type <= 244) or (type >= 640 and type <= 644) \
+			or (type >= 652 and type <= 656) or (type >= 665 and type <= 671) or (type >= 680 and type <= 684):
+		return Vector2i(13600, 58)
+	return Vector2i.ZERO
+
+func _can_reply(actor: ActorState) -> bool:
+	return _native_alive(actor) and actor.id != player_id and not is_hostile(actor.id) \
+		and (civilian_voice_bank(actor.native_type) != Vector2i.ZERO or actor.native_type in [677, 678, 679])
+
+func can_talk_to(actor: ActorState) -> bool:
+	if not _native_alive(actor) or actor.id == player_id: return false
+	var entry := quest_log.entry(quest_log.handle_for_actor(actor.id))
+	return int(entry.get("dialogue", 0)) > 0 or _is_merchant(actor) or _can_reply(actor)
+
+
 func request_talk(actor_id: int) -> Dictionary:
 	var handle := quest_log.handle_for_actor(actor_id)
 	var entry := quest_log.entry(handle)
 	var hero := registry.get_actor(player_id)
 	var actor := registry.get_actor(actor_id)
-	# Report the clause that actually failed: the same guard, but a reason a
-	# reader can act on instead of one sentence covering six different faults.
-	if entry.is_empty():
-		return {"ok": false, "error": "talk target has no quest-log entry for its handle"}
-	if int(entry.get("dialogue", 0)) <= 0:
-		return {"ok": false, "error": "talk target entry declares no source dialogue"}
+	var scripted := int(entry.get("dialogue", 0)) > 0
+	var merchant := _is_merchant(actor)
+	if not scripted and not merchant and not _can_reply(actor):
+		return {"ok": false, "error": "talk target has no dialogue or spoken reply"}
 	if actor == null or hero == null:
 		return {"ok": false, "error": "talk target or hero is not a live registry actor"}
 	if actor.id == hero.id:
@@ -220,19 +362,21 @@ func request_talk(actor_id: int) -> Dictionary:
 			return {"ok": false, "error": mode["error"]}
 	cancel_talk()
 	cancel_attack(player_id)
-	native_pending_currency_ref = 0
 	var result: Dictionary = _talk_command().request(hero, actor, hero.native_type, actor.native_type,
 		equipment[0], equipment[1], equipment[2], equipment[3])
 	if result.get("outcome") == "error":
 		return {"ok": false, "error": result["error"]}
-	pending_pickup_id = NO_PICKUP
+	_cancel_loot_approach()
 	_stop_talk_movement()
 	_sync_talk_action()
 	return {"ok": true, "queued": true}
 
+
 func _stop_talk_movement() -> void:
+	_mount_approach_id = ActorRegistry.INVALID_ID
 	sim.pending_goal_actor_id = ActorRegistry.INVALID_ID
 	sim.pending_goal = PathWindow.NO_GOAL
+	sim.point_destination_raw = PathWindow.NO_GOAL
 	sim.pending_goal_tick = -1
 	if sim.path_window != null:
 		sim.path_window.clear_goal()
@@ -269,6 +413,8 @@ func _before_talk_tick(actor_id: int) -> void:
 	var entry := quest_log.entry(handle)
 	var hero := registry.get_actor(player_id)
 	var actor := registry.get_actor(_talk.target_id)
+	var merchant := _is_merchant(actor)
+	var scripted := int(entry.get("dialogue", 0)) > 0
 	var equipment := _talk_equipment(entry)
 	var reason := _bind_talk_equipment(equipment)
 	if not reason.is_empty():
@@ -276,15 +422,23 @@ func _before_talk_tick(actor_id: int) -> void:
 		cancel_talk()
 		return
 	var result: Dictionary = _talk.tick(registry, _talk.secondary,
-		not entry.is_empty() and int(entry.get("dialogue", 0)) > 0,
+		merchant or scripted or _can_reply(actor),
 		equipment, hero.native_type if hero != null else -1, actor.native_type if actor != null else -1)
 	match result["outcome"]:
 		"open":
 			_stop_talk_movement()
-			_begin_talk_control(hero)
-			_begin_talk_control(actor)
-			var index := int(entry["dialogue"])
-			enqueue_dialogue(str(dialogue_runtime.definitions[index]["name"]), actor.id, handle)
+			if merchant:
+				_talk.cancel()
+				merchant_interaction.emit(actor.id, open_merchant(actor.id))
+			elif not scripted:
+				_talk.cancel()
+				if hero.support_ref == actor.support_ref and hero.support_layer == actor.support_layer:
+					civilian_reply.emit(actor)
+			else:
+				_begin_talk_control(hero)
+				_begin_talk_control(actor)
+				var index := int(entry["dialogue"])
+				enqueue_dialogue(str(dialogue_runtime.definitions[index]["name"]), actor.id, handle)
 		"approach":
 			if result.get("move", false):
 				if sim.path_window == null or sim.walk == null or not hero.native_movement.ready() \
@@ -303,7 +457,7 @@ func _before_talk_tick(actor_id: int) -> void:
 	_sync_talk_action()
 
 func _begin_talk_control(actor: ActorState) -> void:
-	if actor.native_motion == null or actor.native_runtime.is_empty():
+	if actor == null or actor.native_motion == null or actor.native_runtime.is_empty():
 		return
 	var reason := actor.native_motion.enter_native_talk(actor.native_type,
 		float(actor.native_runtime["multiplier713"]))
@@ -391,6 +545,59 @@ func validate_talk_lifetime(state: Dictionary, requests: Array, dialogue: Varian
 				return ""
 	return "saved secondary talk has no matching FIFO/presentation owner"
 
+func publish_ritual_barrier(label: String) -> void:
+	var barriers: Dictionary = native_source_context.get_or_add("script_ritual_barriers", {})
+	if barriers.has(label): return
+	var cell: Vector3i = QuestCast.RITUAL_BARRIERS[label]
+	var raw := Movement.cell_center(Vector2i(cell.x, cell.y))
+	var reference := _allocate_native_reference()
+	barriers[label] = {"ref": reference, "raw": raw, "support": 0, "layer": cell.z, "age": 0.0}
+	ritual_barrier_sound.emit(reference, raw)
+
+
+func toggle_ritual_carry(carrier: ActorState, apply: bool) -> bool:
+	var passenger := registry.get_actor(int(quest_log.entry("res:17790").get("actor_id", 0)))
+	if campaign != "underworld" or not _native_alive(carrier) or carrier.native_type != 185 \
+			or not _native_alive(passenger) or passenger.native_type != 224 or passenger.native_motion == null \
+			or passenger.native_motion.descriptor(175).is_empty() or carrier.support_ref != 0 \
+			or carrier.support_layer != 0 or not carrier.native_movement.positioned:
+		return false
+	var owner: int = passenger.native_runtime.get("ritual_carrier", 0)
+	if owner != 0 and owner != carrier.id: return false
+	if not apply: return true
+	if owner == carrier.id:
+		retire_ritual_carry(carrier.id)
+	else:
+		passenger.heading = Vector2.ZERO
+		passenger.native_movement.stop()
+		passenger.native_motion._replace(175, 1.0)
+		passenger.native_runtime["ritual_carrier"] = carrier.id
+		_sync_ritual_carry(carrier)
+	return true
+
+
+func retire_ritual_carry(actor_id: int) -> void:
+	if campaign != "underworld": return
+	var passenger := registry.get_actor(int(quest_log.entry("res:17790").get("actor_id", 0)))
+	if passenger == null or not passenger.native_runtime.has("ritual_carrier"): return
+	if passenger.id != actor_id and passenger.native_runtime["ritual_carrier"] != actor_id: return
+	passenger.native_runtime.erase("ritual_carrier")
+	if passenger.id != actor_id:
+		passenger.native_motion.enter_native_idle()
+		_stamp_native_cell(passenger, true)
+
+
+func _sync_ritual_carry(carrier: ActorState) -> void:
+	if campaign != "underworld" or carrier.native_runtime.get("handle") != "res:17801": return
+	var passenger := registry.get_actor(int(quest_log.entry("res:17790").get("actor_id", 0)))
+	if passenger == null or passenger.native_runtime.get("ritual_carrier") != carrier.id: return
+	passenger.cell = carrier.cell
+	passenger.native_movement.world_position = carrier.native_movement.world_position
+	passenger.support_ref = carrier.support_ref
+	passenger.support_layer = carrier.support_layer
+	_stamp_native_cell(passenger)
+
+
 ## One actor's tasks retain FIFO order independently of other actors.
 func _after_source_tick() -> void:
 	var visited := {}
@@ -403,7 +610,7 @@ func _after_source_tick() -> void:
 			continue
 		visited[handle.to_lower()] = true
 		var entry := quest_log.entry(handle)
-		var actor := registry.get_actor(int(entry.get("actor_id", 0)))
+		var actor := registry.get_actor(player_id if handle.nocasecmp_to("HERO") == 0 else int(entry.get("actor_id", 0)))
 		if actor == null:
 			i += 1
 			continue # Production binding may arrive after the script command.
@@ -413,7 +620,7 @@ func _after_source_tick() -> void:
 		var complete := false
 		match int(command["kind"]):
 			1:
-				if actor.native_movement.state252 in [4, 8]:
+				if actor.native_movement.state252 in [4, 8] or actor.native_runtime.has(PositionedMeteor.ACTION):
 					i += 1
 					continue # Native combat/mounted action exclusion; no task bypass.
 				if sim.walk == null or not actor.native_movement.ready():
@@ -423,10 +630,17 @@ func _after_source_tick() -> void:
 				if int(command["layer"]) == -1:
 					command["layer"] = actor.support_layer
 				var current := actor.native_movement.world_position if actor.native_movement.positioned else Movement.cell_to_world(actor.cell)
-				var target := Movement.cell_center(command["cell"])
+				var raw: Vector2i = command.get("raw", QuestCast.NO_CELL)
+				var target := Movement.cell_center(command["cell"]) if raw == QuestCast.NO_CELL else raw
 				var active := actor.heading != Vector2.ZERO and actor.native_movement.local_target.is_finite()
-				if not active and absi(current.x - target.x) <= 40 and absi(current.y - target.y) <= 40 \
-						and actor.support_layer == int(command["layer"]):
+				var ritual_demon := campaign == "underworld" and handle == "res:17801" and (quest_log.script_mode & 1) != 0
+				if ritual_demon and command["started"] and not actor.native_movement.command_accepted: active = false
+				var distance_ok := (absi(current.x - target.x) <= 40 and absi(current.y - target.y) <= 40) \
+					if raw == QuestCast.NO_CELL else current == target
+				if raw != QuestCast.NO_CELL and (not _native_alive(actor) \
+						or absi(current.x - raw.x) > 2000 or absi(current.y - raw.y) > 2000):
+					complete = true # 08233C34 clears an out-of-range pending movement selector.
+				elif not active and distance_ok and actor.support_layer == int(command["layer"]):
 					complete = true
 				else:
 					command["started"] = true
@@ -435,7 +649,21 @@ func _after_source_tick() -> void:
 					if not active:
 						if int(command["attempts"]) == 0:
 							command["origin"] = [current.x, current.y, actor.support_layer]
-						quest_log._apply_goto(entry, 2 if int(command["attempts"]) == 0 else 1)
+						if ritual_demon:
+							var referent := registry.get_actor(int(quest_log.entry("res:17790").get("actor_id", 0)))
+							if referent != null and command["cell"] == Movement.native_cell(referent.native_movement.world_position):
+								actor.native_pursuit.transient_reference = referent.native_reference
+							var route := NativeRoute.request(actor, target, sim.walk, false, _native_navigation_admission)
+							if route.has("error"): error = route["error"]
+							var points: Array = route["points"]
+							if points.size() >= 2:
+								quest_log._apply_goto({"actor_id": actor.id, "goto_set": true,
+									"cell": Movement.native_cell(points[1])}, 2, points[1])
+							else:
+								actor.heading = Vector2.ZERO
+								actor.native_movement.stop()
+						else:
+							quest_log._apply_goto(entry, 2 if int(command["attempts"]) == 0 else 1, raw)
 						command["attempts"] = int(command["attempts"]) + 1
 						if int(command["attempts"]) > 5:
 							if command["origin"] == [current.x, current.y, actor.support_layer]:
@@ -443,22 +671,84 @@ func _after_source_tick() -> void:
 							else:
 								command["attempts"] = 0
 			2:
+				if command.has("deadline"):
+					if sim.native_ring_dispatch_clock > float(command["deadline"]):
+						quest_log.source_commands.remove_at(i)
+					else:
+						i += 1
+					continue
 				var target := registry.get_actor(int(quest_log.entry(command["target"]).get("actor_id", 0)))
-				complete = not _native_alive(target) or (target.native_movement.state252 == 0 \
+				if command["target"] == "HERO": target = registry.get_actor(player_id)
+				complete = target == null or target.hp <= 0 or (target.native_movement.state252 == 0 \
 					and int(target.native_runtime.get("state336", 0)) == 0 \
 					and not quest_log.source_commands.any(func(task: Dictionary) -> bool:
-						return task["kind"] == 3 and task["started"] and task["handle"] == command["target"]))
+						return task["kind"] == 3 and task.get("started", false) and task["handle"] == command["target"]))
 			3:
-				if not _native_alive(actor):
+				if command.has("carry"):
+					complete = toggle_ritual_carry(actor, true)
+					if not complete: error = "opening demon lost Vilya's carry identity"
+					if complete: quest_log.source_commands.remove_at(i)
+					else: i += 1
+					continue
+				if actor.hp <= 0:
 					complete = true
-				elif actor.native_motion == null or actor.native_motion.descriptor(command["motion"]).is_empty():
-					error = "source animation lost its authored clip"
+				elif actor.native_motion == null:
+					error = "source animation lost its native control owner"
+				elif quest_log.is_demon_missing_motion(actor, command["motion"]):
+					# A zero slot leaves the existing Granny control installed.
+					# Native state 102 exits for an ended or long-running control.
+					var remaining := float(actor.native_motion.control_window()["end"]) - actor.native_motion.elapsed
+					complete = command["started"] and (remaining <= 0.0 or remaining > 150.0)
+					command["started"] = true
 				elif not command["started"]:
 					command["started"] = actor.native_motion.start_script_animation(command["motion"])
+					if not command["started"]: error = "source animation lost its original clip"
 				else:
 					complete = actor.native_motion.script_animation_finished(command["motion"])
 					if complete and actor.native_motion.active == command["motion"]:
 						error = actor.native_motion.enter_native_idle()
+			13:
+				if actor.hp > 0:
+					var rows: Array = native_source_context.get_or_add("script_cast_effect791", [])
+					# Gold task13 creates two detached objects and samples creature+998 once.
+					for subtype in [21, 22]:
+						rows.append({"ref": _allocate_native_reference(), "raw": actor.native_movement.world_position,
+							"support": actor.support_ref, "layer": actor.support_layer, "age": 0.0,
+							"selector": command["selector"], "subtype": subtype, "rate": actor.native_profile["defence"]})
+				complete = true
+			11:
+				publish_ritual_barrier(command["barrier"])
+				complete = true
+			14:
+				complete = quest_log.play_sound(command["sound"])
+			4:
+				if command.has("meteor"):
+					if authored_listener8(actor) == 0x80:
+						complete = quest_log.script_attack(QuestCast.DEMON_METEOR, true)
+						if not complete: error = "opening demon Meteor refused its native cast"
+					elif actor.hp <= 0:
+						complete = true
+					if complete: quest_log.source_commands.remove_at(i)
+					else: i += 1
+					continue
+				var target := registry.get_actor(int(quest_log.entry("res:17205").get("actor_id", 0)))
+				if not _native_alive(actor) or not _native_alive(target):
+					if _native_alive(actor) and (actor.native_target_id != 0 or actor.native_melee.active()):
+						cancel_attack(actor.id)
+					complete = true
+				else:
+					var record := {"op": ScriptVM.OP_ATTACK, "offset": command["offset"], "length": 26,
+						"args": QuestCast.FORCED_DUEL_ARGS}
+					if not quest_log.forced_duel(record, true):
+						error = "Region16 attack task lost its original actor or faction"
+			6:
+				var door := region16_door()
+				if door.is_empty():
+					error = "Region16 door task lost trigger811's live object"
+				else:
+					var store := sim.interior.triggers
+					var trigger: int = door["trigger_id"]
+					complete = store.reset_bits(trigger, 0x8000) and store.open_door(trigger)
 			9:
 				if sim.interior == null:
 					error = "queued source teleport requires mounted authored support"
@@ -528,8 +818,11 @@ func _ambient_context(args: Array, sector: Vector2i, scratch: Vector3i = Vector3
 	if level_cap == -2147483649:
 		return {"error": "FillSector final birth requires its owned LevelKap"}
 	var end := rectangle.end - Vector2i.ONE
-	for y in range(rectangle.position.y >> 6, (end.y >> 6) + 1):
-		for x in range(rectangle.position.x >> 6, (end.x >> 6) + 1):
+	# Follower cells reach two cells past the rectangle (00018.c:1359-1361),
+	# so the birth-sector maps cover one ring beyond it; out-of-grid sectors
+	# keep native's not-found defaults (no dungeon birth, no cap addition).
+	for y in range((rectangle.position.y >> 6) - 1, (end.y >> 6) + 2):
+		for x in range((rectangle.position.x >> 6) - 1, (end.x >> 6) + 2):
 			var coordinates := Vector2i(x, y)
 			var descriptor: Dictionary = _native_sectors.ambient_metadata(coordinates)
 			if descriptor.is_empty():
@@ -705,21 +998,66 @@ func _ambient_profile(type: int, level: int, difficulty: int = -1) -> Dictionary
 
 ## Stage source draws and resolved bodies once for the whole hook's admission.
 ## Only the small ambient/cache state is shadowed; live ActorStates stay owned.
+## `groups` are the admission's opcode-115 declarations, `births` its whole-hook
+## allocator shadow and `fill_offset` the owning Fill record. The equipment lane
+## arms ONLY the mounted Sector12013 witness (see _qualified_pool_records);
+## its weapons resolve per row in native planning order (827FC1E at
+## 00018.c:1048, ahead of the first placement). Every other fill keeps the
+## unarmed stream unchanged.
 func prepare_ambient(args: Array, sector: Vector2i, scratch: Vector3i,
-		environment: Dictionary, staged: RefCounted) -> Dictionary:
+		environment: Dictionary, staged: RefCounted, groups: Array = [],
+		births: Dictionary = {}, fill_offset: int = -1) -> Dictionary:
 	var context := _ambient_context(args, sector, scratch, environment, staged)
 	if context.has("error"):
 		return {"ok": false, "error": context["error"]}
+	var equip := Callable()
+	var group_occupied := Callable()
+	var pool_records := {}
+	if not groups.is_empty() and not births.is_empty():
+		pool_records = _qualified_pool_records(args, groups, sector, fill_offset)
+	var start_reference := int(births.get("next_reference", 0))
+	var start_thresholds: Array = (births.get("thresholds", []) as Array).duplicate()
+	var start_rng: int = staged.rng_state
+	if not pool_records.is_empty():
+		# The armed lane also models the native leader bookkeeping and the
+		# follower attach pass (00018.c:1066-1486); its 5000..10000 identity
+		# draws probe the live group map through _fill_group_occupied.
+		group_occupied = _fill_group_occupied
+		equip = func(type_id: int, level: int) -> Dictionary:
+			return _ambient_pool_equip_row(type_id, level, pool_records, births, staged)
 	var result := AmbientFill.plan(args, context, _native_balance, _ambient_class_of,
-		sim.interior.ambient_admit, staged.draw)
+		sim.interior.ambient_admit, staged.draw, equip, group_occupied)
 	if not result["ok"]:
 		return result
+	if not pool_records.is_empty():
+		result["equip_reference_start"] = start_reference
+		result["equip_reference_end"] = int(births["next_reference"])
+		result["equip_threshold_start"] = start_thresholds
+		result["equip_thresholds"] = births["thresholds"]
+		result["equip_rng_start"] = start_rng
+		# The armed lane's drawn identities; execution publishes only these,
+		# each with its immutable admitted birth cell and owning fill record
+		# (the creature may later travel; restore re-derives the mount).
+		var group_ids := {}
+		for birth: Dictionary in result["births"]:
+			if int(birth.get("group", 0)) > 0:
+				group_ids[int(birth["group"])] = true
+				birth["group_fill"] = fill_offset
+				birth["group_cell"] = birth["cell"]
+		result["group_ids"] = group_ids
 	var prepared: Array[ActorState] = []
 	for birth: Dictionary in result["births"]:
 		var type := int(birth["type"])
 		var profile := _ambient_profile(type, int(birth["level"]))
 		if profile.has("error"):
 			return {"ok": false, "error": profile["error"], "placed": []}
+		var first := 0
+		if birth.has("equip"):
+			# The armed profile keeps the population owner's life and movement
+			# contract, so the unarmed profile already carries them; only the
+			# motion admission needs the worn weapon here. The item/profile
+			# staging itself is atomic at commit (fill_ambient).
+			first = int(birth["equip"]["definition"])
 		var actor := ActorState.new()
 		actor.native_type = type
 		actor.cell = Movement.world_to_cell(birth["world_position"])
@@ -730,7 +1068,7 @@ func prepare_ambient(args: Array, sector: Vector2i, scratch: Vector3i,
 		actor.support_ref = sim.interior.initial_support_ref(birth["cell"], type, 0)
 		if not sim.interior.support_is_valid(actor.support_ref, actor.support_layer):
 			return {"ok": false, "error": "ambient birth has unresolved authored support", "placed": []}
-		var reason := _configure_native_actor(actor, type, int(profile["movement"]), 1, 0, 0)
+		var reason := _configure_native_actor(actor, type, int(profile["movement"]), 1, first, 0)
 		if reason != "":
 			return {"ok": false, "error": reason, "placed": []}
 		prepared.append(actor)
@@ -738,6 +1076,11 @@ func prepare_ambient(args: Array, sector: Vector2i, scratch: Vector3i,
 	result["rng_state"] = staged.rng_state
 	return result
 
+
+func ambient_admission(departure: Vector2i = Vector2i(-1, -1)) -> RefCounted:
+	var staged: RefCounted = ambient.copy()
+	_exit_ambient_sector(departure, staged)
+	return staged
 
 func fill_ambient(args: Array, sector: Vector2i, scratch: Vector3i = Vector3i.ZERO,
 		admitted: Dictionary = {}) -> Dictionary:
@@ -753,8 +1096,47 @@ func fill_ambient(args: Array, sector: Vector2i, scratch: Vector3i = Vector3i.ZE
 			retired.append(id)
 	if registry.count() - retired.size() + prepared.size() > ActorRegistry.MAX_ACTORS:
 		return {"ok": false, "error": "ambient birth exceeds authoritative actor capacity", "placed": []}
-	for id: int in retired:
-		registry.despawn(id)
+	# The whole-hook admission reserved the pool item identities at planning;
+	# execution must find the live allocator, rarity thresholds and RNG stream
+	# exactly where validation left them. Every refusal below precedes every
+	# live mutation; the shadow commit above touched only the private copy.
+	var staged_items: ItemInstances = items
+	var actor_ids: Array[int] = []
+	var actor_references: Array[int] = []
+	if result.has("equip_reference_start"):
+		if native_next_reference != int(result["equip_reference_start"]) \
+				or native_rarity_thresholds != result["equip_threshold_start"] \
+				or ambient.rng_state != int(result["equip_rng_start"]):
+			return {"ok": false, "error": "ambient pool equip lost its admitted allocator/RNG order", "placed": []}
+		staged_items = _stage_items()
+		var first_id := registry.next_id()
+		var first_reference := int(result["equip_reference_end"])
+		for index in prepared.size():
+			actor_ids.append(first_id + index)
+			actor_references.append(first_reference + index)
+		for index in prepared.size():
+			var birth: Dictionary = result["births"][index]
+			if not birth.has("equip"):
+				continue
+			var reason := _stage_equipped_birth(birth, prepared[index], actor_ids[index],
+				actor_references[index], staged_items)
+			if not reason.is_empty():
+				return {"ok": false, "error": reason, "placed": []}
+	if result.has("group_ids"):
+		# A drifted admitted plan may not publish a group identity the
+		# planning draws never produced; refusal precedes every live change.
+		for birth: Dictionary in result["births"]:
+			if int(birth.get("group", 0)) > 0 and (not result["group_ids"].has(int(birth["group"])) \
+					or not birth.get("group_fill") is int or not birth.get("group_cell") is Vector2i \
+					or not birth.get("group_anchor") is Vector2i):
+				return {"ok": false, "error": "ambient pool birth carries an unplanned group identity", "placed": []}
+	if result.has("equip_reference_start"):
+		# Native allocates every row item before the birth loop's creature
+		# references (00018.c:1048 before :2775); publication follows.
+		native_next_reference = int(result["equip_reference_end"])
+		native_rarity_thresholds = result["equip_thresholds"]
+		items = staged_items
+	_retire_ambient_actors(retired)
 	for index in range(staged.actors.size() - 1, -1, -1):
 		if registry.get_actor(int(staged.actors[index]["actor_id"])) == null:
 			staged.actors.remove_at(index)
@@ -764,6 +1146,9 @@ func fill_ambient(args: Array, sector: Vector2i, scratch: Vector3i = Vector3i.ZE
 		var birth: Dictionary = result["births"][index]
 		var id := registry.spawn(body.native_type, body.cell, body.hp, body.hp_max)
 		var actor := registry.get_actor(id)
+		if not actor_ids.is_empty():
+			# The staged ownership was keyed to these exact identities.
+			assert(id == actor_ids[index], "ambient pool birth lost its staged identity")
 		actor.native_type = body.native_type
 		actor.native_flags = body.native_flags
 		actor.native_movement = body.native_movement
@@ -772,15 +1157,46 @@ func fill_ambient(args: Array, sector: Vector2i, scratch: Vector3i = Vector3i.ZE
 		actor.support_ref = body.support_ref
 		actor.support_layer = body.support_layer
 		actor.native_reference = _allocate_native_reference()
-		actor.native_runtime = _constructor_runtime(actor.native_reference, actor.native_type,
-			_ambient_class_of(actor.native_type), actor.native_flags,
-			AmbientFill.birth_flags(actor.native_type, _native_creatures.flags_of(actor.native_type)), 0x20)
-		actor.native_runtime["origin"] = "ambient"
-		actor.native_runtime["level"] = int(birth["level"])
-		actor.native_runtime["hp_cache"] = actor.hp
-		actor.native_profile = _ambient_profile(actor.native_type, int(birth["level"])).duplicate(true)
-		actor.native_profile_revision = items.equipment_revision(id)
-		actor.native_profile_level = int(birth["level"])
+		if not actor_ids.is_empty():
+			assert(actor.native_reference == actor_references[index],
+				"ambient pool birth lost its staged native reference")
+		if birth.has("equip"):
+			# 8281676 attaches the planned pool items at birth; the runtime and
+			# profile were staged with the real item ownership.
+			actor.native_runtime = body.native_runtime
+			actor.native_profile = body.native_profile
+			actor.native_profile_revision = items.equipment_revision(id)
+			actor.native_profile_level = int(birth["level"])
+			actor.hp_max = int(actor.native_profile["hp_max"])
+			actor.hp = actor.hp_max
+		else:
+			actor.native_runtime = _constructor_runtime(actor.native_reference, actor.native_type,
+				_ambient_class_of(actor.native_type), actor.native_flags,
+				AmbientFill.birth_flags(actor.native_type, _native_creatures.flags_of(actor.native_type)), 0x20)
+			actor.native_runtime["origin"] = "ambient"
+			actor.native_runtime["level"] = int(birth["level"])
+			actor.native_runtime["hp_cache"] = actor.hp
+			actor.native_profile = _ambient_profile(actor.native_type, int(birth["level"])).duplicate(true)
+			actor.native_profile_revision = items.equipment_revision(id)
+			actor.native_profile_level = int(birth["level"])
+		if birth.has("group"):
+			# 00018.c:1757-1763: the birth stores its row's group identity
+			# (creature+585) and joins the script group map's bucket; the
+			# admitted birth cell and owning fill record publish with it so a
+			# cold restore can re-derive the mounted cohort provenance.
+			var group := int(birth["group"])
+			actor.native_runtime["group"] = group
+			if group > 0:
+				_register_source_group(group, actor.native_reference)
+				actor.native_runtime["group_fill"] = int(birth["group_fill"])
+				actor.native_runtime["group_cell"] = birth["group_cell"]
+				actor.native_runtime["group_anchor"] = birth["group_anchor"]
+		if birth.has("name_res"):
+			actor.native_runtime["script_name_resource"] = int(birth["name_res"])
+			actor.native_runtime["name_offset"] = int(birth["name_offset"])
+			actor.native_runtime["name_proc"] = str(birth["name_proc"])
+			actor.native_runtime["name_fill"] = int(birth["name_fill"])
+			actor.native_runtime["name_cell"] = birth["name_cell"]
 		_stamp_native_cell(actor, true)
 		staged.actors.append({"actor_id": id, "type": actor.native_type,
 			"level": int(birth["level"]), "facing_degrees": int(birth["facing_degrees"]),
@@ -794,6 +1210,212 @@ func fill_ambient(args: Array, sector: Vector2i, scratch: Vector3i = Vector3i.ZE
 	ambient.commit(staged)
 	_rebuild_ambient_actor_ids()
 	return {"ok": true, "error": "", "placed": placed}
+
+## The armed birth's fallible half, staged on a private container with the
+## precomputed actor identity: item import, native slot, worn transfer, and
+## the equipment-derived runtime/profile. Nothing live changes on refusal.
+func _stage_equipped_birth(birth: Dictionary, body: ActorState, actor_id: int,
+		actor_reference: int, container: ItemInstances) -> String:
+	var equip: Dictionary = birth["equip"]
+	var definition := int(equip["definition"])
+	var item_id := container.import_record({"definition_id": definition, "source_type": definition,
+		"source_ref": int(equip["source_ref"]), "source_flags": int(equip["instance_flags"]),
+		"source_relation": 0, "native_inline": equip["native_inline"],
+		"native_modifiers": equip["native_modifiers"],
+		"native_state": {"realization": equip["realization"]}},
+		ItemInstances.Location.INVENTORY, actor_id)
+	if item_id == 0:
+		return "ambient pool item cannot enter its native container: " + container.error
+	body.id = actor_id
+	body.native_reference = actor_reference
+	var slot := _native_slot(body, container.instance(item_id), container)
+	if slot < 0:
+		return "ambient pool item has no native worn slot"
+	if not container.transfer(item_id, ItemInstances.Location.EQUIPPED, actor_id,
+			actor_reference, slot).is_empty():
+		return "ambient pool item cannot take its native worn slot"
+	var equipment := _native_equipment(body, container)
+	if equipment.has("error"):
+		return str(equipment["error"])
+	body.native_runtime = _constructor_runtime(actor_reference, body.native_type,
+		_ambient_class_of(body.native_type), body.native_flags,
+		AmbientFill.birth_flags(body.native_type, _native_creatures.flags_of(body.native_type)), 0x20)
+	body.native_runtime["origin"] = "ambient"
+	body.native_runtime["level"] = int(birth["level"])
+	body.native_runtime["hp_cache"] = body.hp
+	body.native_runtime = _profile_inputs(body, equipment, container)
+	body.native_runtime["equip_proc"] = str(equip["proc"])
+	body.native_runtime["equip_offset"] = int(equip["offset"])
+	body.native_runtime["equip_fill"] = int(equip["fill"])
+	body.native_runtime["equip_pool"] = int(equip["pool"])
+	body.native_runtime["equip_cell"] = birth["cell"]
+	body.native_runtime["equip_level"] = int(equip["level"])
+	var profile := _equipped_ambient_profile(body, equipment, int(birth["level"]))
+	if profile.has("error"):
+		return str(profile["error"])
+	body.native_profile = profile
+	body.hp_max = int(profile["hp_max"])
+	body.hp = body.hp_max
+	body.native_runtime["hp_cache"] = body.hp
+	return ""
+
+## The ONE mounted witness this lane arms: Sector12013Enter's fill at
+## 2093690, whose population 207/208 is first-declared by the record at
+## 2093440 with pair (pool 202, chance 80) and two zero-chance pairs, no ECS
+## pick and no 0x8b byte (whose rand()%51<=level draws at 00018.c:2722-2764
+## this port does not model). Native ALSO draws a per-leader group-size
+## counter between equipment creation and the first placement (00018.c:891,
+## 1091-1112) and attaches followers with fresh group identities in its
+## second pass (00018.c:1338-1486); the port's planner models neither, so no
+## other cohort may use this path.
+const EQUIP_WITNESS_SECTOR := Vector2i(12, 13)
+const EQUIP_WITNESS_FILL_OFFSET := 2093690
+const EQUIP_WITNESS_RECORD_OFFSET := 2093440
+const EQUIP_WITNESS_POOL := 202
+const EQUIP_WITNESS_POPULATION := [207, 208]
+## 827FC1E's fixed main-hand replacement family for these types
+## (00018.c:2573-2587): a non-family (shield) pool pick is replaced by ONE
+## modulo-5 draw from this set.
+const EQUIP_FAMILY_MAIN := [3651, 3652, 3655, 3656, 3657]
+## The native creation-identity floor: no reference below it is a pool birth.
+const EQUIP_REFERENCE_FLOOR := 17
+
+## The mounted witness Fill's rectangle, re-derived from the mounted Enter
+## procedure (never trusted from a save); an empty string means the mounted
+## tree carries no such Fill record.
+func _decode_witness_fill_bounds(visited: Array) -> Variant:
+	if dialogue_runtime == null:
+		return ""
+	var entered := false
+	for pair: Array in visited:
+		if int(pair[0]) == EQUIP_WITNESS_SECTOR.x and int(pair[1]) == EQUIP_WITNESS_SECTOR.y:
+			entered = true
+			break
+	if not entered:
+		return ""
+	var procedure: Dictionary = dialogue_runtime.table.procedure(
+		Sacred.SectorScheduler.proc_name(EQUIP_WITNESS_SECTOR.x, EQUIP_WITNESS_SECTOR.y, "Enter"))
+	if procedure.is_empty():
+		return ""
+	var records: Array = dialogue_runtime.vm.decode(dialogue_runtime.code,
+		int(procedure["offset"]), int(procedure["length"]))
+	for record: Dictionary in records:
+		if int(record.get("op", -1)) != ScriptVM.OP_FILL_SECTOR \
+				or int(record.get("offset", -1)) != EQUIP_WITNESS_FILL_OFFSET:
+			continue
+		var population := AmbientFill.population_types(record["args"])
+		if population.size() == 2 and population.has(207) and population.has(208):
+			return AmbientFill.bounds(record["args"], EQUIP_WITNESS_SECTOR)
+	return ""
+
+func _qualified_pool_records(args: Array, groups: Array, sector: Vector2i, fill_offset: int) -> Dictionary:
+	if sector != EQUIP_WITNESS_SECTOR or fill_offset != EQUIP_WITNESS_FILL_OFFSET:
+		return {}
+	_open_native_readers()
+	if _native_pools == null:
+		_native_pools = Sacred.Equipment.new(install)
+	if not _native_pools.found:
+		return {}
+	var population: Array[int] = AmbientFill.population_types(args)
+	if population.size() != EQUIP_WITNESS_POPULATION.size():
+		return {}
+	for type: int in population:
+		if not EQUIP_WITNESS_POPULATION.has(type):
+			return {}
+	var records := {}
+	for type: int in population:
+		var first := {}
+		for group: Dictionary in groups:
+			if (group["types"] as PackedInt32Array).has(type):
+				first = group
+				break
+		if first.is_empty() or int(first.get("ecs", 1)) != 0 or int(first.get("byte8b", -1)) != 0 \
+				or int(first.get("offset", -1)) != EQUIP_WITNESS_RECORD_OFFSET:
+			return {}
+		var pairs: Array = first.get("pairs", [])
+		if pairs.size() != 3 or not (pairs[0] is Vector2i and pairs[1] is Vector2i and pairs[2] is Vector2i):
+			return {}
+		var main: Vector2i = pairs[0]
+		if main.x != EQUIP_WITNESS_POOL or main.y <= 0 or main.y > 100 \
+				or (pairs[1] as Vector2i).y != 0 or (pairs[2] as Vector2i).y != 0:
+			return {}
+		var members := _native_pools.members_of(main.x)
+		if members.is_empty():
+			return {}
+		for member: int in members:
+			var payload := _native_weapons.native_payload(_native_items.weapon_row_of(member))
+			if payload.size() != ItemInstances.NATIVE_PAYLOAD_SIZE \
+					or _realization_readers(payload).has("error"):
+				return {}
+		records[type] = {"pairs": pairs, "members": members, "offset": int(first["offset"])}
+	return records
+
+## One planned row's MakeGroup weapon resolution (827FC1E, 00018.c:2032-2101):
+## all three modulo-100 chances are drawn even when their chance is zero, a
+## hit lane reads its pool with one index draw (single-member pools draw
+## nothing), a non-family main pick is replaced by ONE modulo-family draw,
+## then the native realization runs on the shared staged stream with the
+## pre-placement base level and reserves the next creation identity.
+func _ambient_pool_equip_row(type_id: int, level: int, records: Dictionary,
+		births: Dictionary, staged: RefCounted) -> Dictionary:
+	var record: Dictionary = records.get(type_id, {})
+	if record.is_empty():
+		return {}
+	var pairs: Array = record["pairs"]
+	var picks := [0, 0, 0]
+	for slot in 3:
+		var pair: Vector2i = pairs[slot]
+		if int(staged.draw.call()) % 100 >= pair.y:
+			continue
+		var pool := (record["members"] as PackedInt32Array) if slot == 0 \
+			else _native_pools.members_of(pair.x)
+		if pool.size() == 1:
+			picks[slot] = pool[0]
+		elif pool.size() > 1:
+			picks[slot] = pool[int(staged.draw.call()) % pool.size()]
+	var main: int = picks[0]
+	if main == 0:
+		return {}
+	if not EQUIP_FAMILY_MAIN.has(main):
+		main = EQUIP_FAMILY_MAIN[int(staged.draw.call()) % EQUIP_FAMILY_MAIN.size()]
+	var descriptor := _native_weapons.native_payload(_native_items.weapon_row_of(main))
+	if descriptor.size() != ItemInstances.NATIVE_PAYLOAD_SIZE:
+		return {"error": "pool weapon %d lacks its native constructor payload" % main}
+	var readers := _realization_readers(descriptor)
+	if readers.has("error"):
+		return {"error": str(readers["error"])}
+	var thresholds: Array = births["thresholds"]
+	if thresholds.is_empty():
+		thresholds = readers["rarity_thresholds"].duplicate()
+		births["thresholds"] = thresholds
+	readers["rarity_thresholds"] = thresholds
+	var realization := NativeRealization.realize(level, 0, descriptor.decode_u32(0), 0,
+		descriptor, false, 2, false, 0, readers, staged.draw)
+	if realization.has("error"):
+		return {"error": str(realization["error"])}
+	births["thresholds"] = realization["rarity_thresholds"]
+	var reference := int(births["next_reference"])
+	births["next_reference"] = reference + 1
+	return {"definition": main, "source_ref": reference,
+		"native_inline": realization["native_inline"], "native_modifiers": realization["native_modifiers"],
+		"instance_flags": int(realization["instance_flags"]), "realization": realization,
+		"pool": int((pairs[0] as Vector2i).x), "offset": int(record["offset"]), "level": level}
+
+## The commit-shape equipped profile for an ambient birth: the full derived
+## profile for its actual equipment, keeping the population owner's spawn
+## life and movement contract (the same override _refresh_actor_profile and
+## the restore comparison apply).
+func _equipped_ambient_profile(actor: ActorState, equipment: Dictionary, level: int) -> Dictionary:
+	var profile := ActorStats.native_profile(_native_creatures, actor.native_type, level,
+		_native_balance, ambient.difficulty, equipment["equipped"], actor.native_runtime)
+	if profile.has("error"):
+		return profile
+	var birth := _ambient_profile(actor.native_type, level)
+	if birth.has("error"):
+		return {"error": str(birth["error"])}
+	profile["hp_max"] = int(birth["hp_max"])
+	profile["movement"] = int(birth["movement"])
+	return profile
 
 func _ambient_placement(actor: ActorState) -> Dictionary:
 	return {"actor_id": actor.id, "creature": actor.native_type,
@@ -845,6 +1467,7 @@ func _exit_ambient_sector(sector: Vector2i, staged: RefCounted = null) -> void:
 	var cache: Dictionary = state.sector_state(sector, int(metadata["region_id"]), int(metadata["initial_timer_ms"]),
 		_ambient_environment_values(sector, metadata, {}, state))
 	cache["retained"].clear()
+	var retired: Array[int] = []
 	for index in range(state.actors.size() - 1, -1, -1):
 		var source: Dictionary = state.actors[index]
 		var actor := registry.get_actor(int(source["actor_id"]))
@@ -873,11 +1496,126 @@ func _exit_ambient_sector(sector: Vector2i, staged: RefCounted = null) -> void:
 				actor.flags &= ~ActorState.FLAG_ALIVE
 		else:
 			if staged == null:
-				registry.despawn(actor.id)
+				retired.append(actor.id)
 			state.actors.remove_at(index)
 	if staged == null:
+		_retire_ambient_actors(retired)
 		_rebuild_ambient_actor_ids()
 
+
+func _retire_ambient_actors(ids: Array[int]) -> void:
+	if ids.is_empty(): return
+	var retired: Dictionary[int, bool] = {}
+	var references: Dictionary[int, bool] = {}
+	for id in ids:
+		var actor := registry.get_actor(id)
+		if actor == null: continue
+		retired[id] = true
+		if actor.native_reference != 0: references[actor.native_reference] = true
+		# A retired member leaves its group bucket (native leaves the stale id
+		# to its own collision scan; this port keeps the map equal to live
+		# membership, which the save validation demands).
+		var group := int(actor.native_runtime.get("group", 0))
+		if group != 0:
+			var members: Array = native_source_context["groups29968"].get(group, [])
+			members.erase(actor.native_reference)
+			if members.is_empty():
+				native_source_context["groups29968"].erase(group)
+		# A retired body takes its still-owned worn and carried instances with
+		# it: the id is despawned, never reissued, and an orphaned equipped row
+		# would fail the absent-owner restore check. Dropped or other owners'
+		# gear is untouched.
+		var owned: Array[int] = []
+		for instance: ItemInstances.Instance in items.all_instances():
+			if instance.owner_id == id and instance.location in [ItemInstances.Location.EQUIPPED,
+					ItemInstances.Location.INVENTORY]:
+				owned.append(instance.instance_id)
+		for item_id: int in owned:
+			items.despawn(item_id)
+		items.equipment_revisions.erase(id)
+		registry.despawn(id)
+	# Cache eviction happens between actor ticks; saving here must not
+	# preserve an attack or an undispatched hit against a removed body.
+	for id: int in registry.ids():
+		var actor := registry.get_actor(id)
+		if retired.has(actor.native_target_id) or retired.has(actor.native_melee.target_id) \
+				or references.has(actor.native_pursuit.live_reference) \
+				or retired.has(int(actor.native_runtime.get("art_action", {}).get("target", 0))) \
+				or retired.has(int(actor.native_runtime.get("stationary_attack", {}).get("target", 0))):
+			cancel_attack(id)
+			# A retained corpse still owns its death control, not a renewed attack.
+			if actor.native_death_consumed: actor.native_target_id = 0
+	for i in range(native_pending_events.size() - 1, -1, -1):
+		var hit := native_pending_events[i]
+		if retired.has(int(hit["source_id"])) or retired.has(int(hit["target_id"])):
+			native_pending_events.remove_at(i)
+	# Reward and generation effects are committed separately. Their receipts
+	# cannot outlive an evicted ambient body; authored death history is retained.
+	for i in range(native_transitions.size() - 1, -1, -1):
+		var row := native_transitions[i]
+		if (row["kind"] == "reward" and references.has(row["event"]["source_ref"])) \
+				or (row["kind"] in ["generation", "generation_refused"] and retired.has(row["victim"])):
+			native_transitions.remove_at(i)
+
+
+## shortcut: only full ordinary region triples verified for this source tree
+## dispatch; expand as the remaining hook and lifecycle gates pass.
+func _qualified_script_region(physical: int) -> int:
+	if physical < 0 or _content_identity.get("sha256") != "623e3d9a44eaf823f4af0f6d1ab3989921d60acb9ee4b984d9c4bde45845de3e":
+		return -1
+	if _region_script_ids.is_empty():
+		_region_script_ids = Sacred.Sectors.region_script_ids(install)
+	if physical >= _region_script_ids.size(): return -1
+	var script := int(_region_script_ids[physical])
+	if campaign == "underworld":
+		return 26 if script == 26 and start_class in ["type_npc_zwerg", "type_npc_daemonin"] else -1
+	if not campaign.is_empty() or start_class != START_CLASS: return -1
+	return script if script in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 110, 111] else -1
+
+
+func _plan_region_transition(sector: Vector2i, vec: Sacred.Vectoren, code: PackedByteArray,
+		vm: ScriptVM) -> Dictionary:
+	var physical := map_region(sector)
+	var script := _qualified_script_region(physical)
+	var state: Dictionary = native_source_context.get(REGION_LIFETIME, {})
+	var active := int(state.get("active", -1))
+	if dialogue_runtime == null or dialogue_runtime.table != vec:
+		return {} if state.is_empty() else {"error": "region transition lacks the active script table"}
+	var known: Dictionary = state.get("known", {})
+	if active == script:
+		if script < 0 or known.has(physical): return {}
+		known = known.duplicate()
+		known[physical] = script
+		return {"state": {"active": script, "known": known}}
+	var hooks := {}
+	if active >= 0:
+		var leaving := Sacred.SectorScheduler.transition_records(vec, code, "Region%dExit" % active, vm)
+		if not leaving["ok"]:
+			return {"error": "Region%dExit has a malformed source span" % active}
+		var exit_ready := vm.prepare_records(leaving["records"], quest_log, PackedInt32Array(),
+			dialogue_runtime._resolve_named_call)
+		if not exit_ready["ok"]:
+			return {"error": "Region%dExit requires an unqualified effect owner" % active}
+		for record: Dictionary in exit_ready["records"]:
+			if record["op"] == ScriptVM.OP_NOP: continue
+			# These writes commute with the already restricted, inert SectorExit
+			# and ambient retirement. Select destination branches after the write.
+			if record["op"] != ScriptVM.OP_RESET_VAR_BIT or record["offset"] not in [1167312, 1167756] \
+					or record["args"] != [[1, "DQ_AktivRgn"], [11, 13]]:
+				return {"error": "Region%dExit requires an unqualified effect owner" % active}
+			var prefix: Array = hooks.get_or_add("Exit", [])
+			prefix.append(record)
+	if script >= 0:
+		var phases: Array[String] = ["Enter"]
+		if not known.values().has(script): phases.push_front("Init")
+		for phase: String in phases:
+			var name := "Region%d%s" % [script, phase]
+			var body := Sacred.SectorScheduler.transition_records(vec, code, name, vm)
+			if not body["ok"]: return {"error": name + " has a malformed source span"}
+			hooks[phase] = body["records"]
+		known = known.duplicate()
+		known[physical] = script
+	return {"hooks": hooks, "state": {"active": script, "known": known}}
 
 ## 80DB27C: initialize the newly resident slots first, then interleave
 ## new-window Enter and old-window Exit in native slot order.
@@ -894,11 +1632,25 @@ func enter_sector(sector: Vector2i, vec: Sacred.Vectoren, code: PackedByteArray,
 			previous[i] = Vector2i(-1, -1)
 	if sector == _sector_current and previous == current:
 		return {"ok": true, "entered": false, "ran": false, "placed": []}
+	var vm := ScriptVM.new()
+	var region := _plan_region_transition(sector, vec, code, vm)
+	if region.has("error"): return {"ok": false, "error": region["error"]}
 	var first := not _sector_visited.has(sector)
 	var phases: Array[Dictionary] = []
+	var hooks: Dictionary = region.get("hooks", {})
+	if hooks.has("Exit"):
+		phases.append({"sector": sector, "name": "RegionExit", "raw": hooks["Exit"]})
+	var bootstrap := quest_log.prince_guard_bootstrap(vm)
+	if not bootstrap["ok"]: return {"ok": false, "error": "sector bootstrap refused"}
+	if not bootstrap["records"].is_empty():
+		phases.append({"sector": sector, "name": "Bootstrap", "raw": bootstrap["records"]})
+	if hooks.has("Init"):
+		phases.append({"sector": sector, "name": "RegionInit", "raw": hooks["Init"]})
 	for coordinate: Vector2i in current:
 		if coordinate.x >= 0 and not _sector_visited.has(coordinate):
 			phases.append({"sector": coordinate, "name": "Init"})
+	if hooks.has("Enter"):
+		phases.append({"sector": sector, "name": "RegionEnter", "raw": hooks["Enter"]})
 	for i in current.size():
 		if current[i].x >= 0 and not previous.has(current[i]):
 			phases.append({"sector": current[i], "name": "Enter"})
@@ -912,7 +1664,6 @@ func enter_sector(sector: Vector2i, vec: Sacred.Vectoren, code: PackedByteArray,
 	cast.source_live_births = true
 	cast.ambient_placed.clear()
 	cast.fill_error = ""
-	var vm := ScriptVM.new()
 	var result := _run_sector_phases(phases, vec, code, cast, vm)
 	cast.source_sector = previous_sector
 	cast.source_live_births = previous_birth_mode
@@ -921,6 +1672,9 @@ func enter_sector(sector: Vector2i, vec: Sacred.Vectoren, code: PackedByteArray,
 		cast.ambient_placed.clear()
 		return result
 	_sector_current = sector
+	if region.has("state"): native_source_context[REGION_LIFETIME] = region["state"]
+	var physical := map_region(sector)
+	if physical >= 0: native_source_context[REGION_DISCOVERY][physical] = true
 	for coordinate: Vector2i in current:
 		if coordinate.x >= 0:
 			_sector_visited[coordinate] = true
@@ -954,15 +1708,25 @@ func _run_sector_phases(phases: Array[Dictionary], vec: Sacred.Vectoren, code: P
 		var name: String = phase["name"]
 		cast.source_sector = coordinate
 		cast._fill_admission[-1]["scratch"] = Vector3i.ZERO
-		var proc := vec.procedure(Sacred.SectorScheduler.proc_name(coordinate.x, coordinate.y, name))
-		var records: Array = []
-		var admitted := true
-		if not proc.is_empty():
-			var plan := vm.prepare(code, int(proc["offset"]), int(proc["length"]), cast,
-				Sacred.SectorScheduler.SKIP_OPS)
-			admitted = plan["ok"]
-			records = plan["records"]
-			ran = true
+		var raw: Array = phase.get("raw", [])
+		var ran_phase := not raw.is_empty()
+		if not phase.has("raw"):
+			var body := Sacred.SectorScheduler.transition_records(vec, code,
+				Sacred.SectorScheduler.proc_name(coordinate.x, coordinate.y, name), vm)
+			if not body["ok"]:
+				cast.end_script_validation()
+				return {"ok": false, "error": "malformed sector %s %s" % [coordinate, name]}
+			raw = body["records"]
+			ran_phase = not body["spans"].is_empty()
+		if name in ["RegionInit", "RegionEnter"]:
+			for record: Dictionary in raw:
+				record["region_phase"] = true
+		var resolver := Callable(dialogue_runtime, "_resolve_named_call") if name.begins_with("Region") and dialogue_runtime != null else Callable()
+		var plan := Sacred.SectorScheduler._prepare_sector(vm, raw, cast, resolver) if name != "Exit" \
+			else vm.prepare_records(raw, cast, Sacred.SectorScheduler.SKIP_OPS)
+		var admitted: bool = plan["ok"]
+		var records: Array = plan.get("records", [])
+		ran = ran or ran_phase
 		if name == "Exit" and admitted:
 			for record: Dictionary in records:
 				if int(record["op"]) != ScriptVM.OP_NOP and not Sacred.SectorScheduler.SKIP_OPS.has(int(record["op"])):
@@ -1079,6 +1843,8 @@ static func _validate_sector_state(state: Variant) -> Dictionary:
 ## Bind the fully composed early-boot profile before snapshot/restore. A live
 ## session cannot change definition identity; switching mods creates a session.
 func bind_content_profile(profile: RefCounted) -> String:
+	if native_source_context.has("armalion_build"):
+		return "session is already bound to an Armalion content profile"
 	if profile == null or not profile.ok():
 		return "session requires a valid resolved content profile"
 	if not install.is_empty() and not profile.matches_install(install):
@@ -1092,6 +1858,1214 @@ func bind_content_profile(profile: RefCounted) -> String:
 func content_identity() -> Dictionary:
 	return _content_identity.duplicate(true)
 
+
+
+## The caller owns the CRT state at ACS entry; no fixture seed is installed
+## as a gameplay default.
+func run_armalion_init(source: ArmalionSource, crt_state: int) -> Dictionary:
+	if source.build != "2001-09-20" or not _armalion_fresh_owners() or crt_state < 0 or crt_state > 0xffffffff:
+		return {"ok": false, "error": "Armalion init requires fresh shared owners and the original CRT state"}
+	var plan := ArmalionBootstrap.prepare(source, registry)
+	return _commit_armalion_births(source, plan, crt_state) if plan["ok"] else plan
+
+
+## The original selected actor is created before the September ACS init.
+func run_armalion_september_character(source: ArmalionSource, type: int, crt_state: int) -> Dictionary:
+	if source.build != "2001-09-20" or not _armalion_fresh_owners() or crt_state < 0 or crt_state > 0xffffffff:
+		return {"ok": false, "error": "September selection requires fresh owners and the original CRT state"}
+	var player := ArmalionBootstrap.prepare_selected_character(source, type)
+	if not player["ok"]: return player
+	var motion := ActorMotion.from_armalion_character(source.models, player["model"]["entry"], 0, true)
+	if motion == null:
+		return {"ok": false, "error": "September character lacks its original idle and locomotion descriptors"}
+	var triggers := source.open_trigger_state()
+	if triggers == null or triggers.count() == 0:
+		return {"ok": false, "error": "September local travel requires its original trigger table"}
+	var plan := ArmalionBootstrap.prepare(source, registry, player)
+	if not plan["ok"]: return plan
+	var result := _commit_armalion_births(source, plan, crt_state)
+	if result["ok"]:
+		player_id = result["born"][0]
+		registry.get_actor(player_id).native_motion = motion
+		_bind_armalion_world(source, triggers)
+	return result
+
+## Native December selection and its init fallback own their inputs before
+## publishing the real body, gear and inventory to shared state.
+func run_armalion_december_character(source: ArmalionSource, type: int) -> Dictionary:
+	if source.build != "2001-12-11" or not _armalion_fresh_owners():
+		return {"ok": false, "error": "Armalion character selection requires fresh shared owners"}
+	var player := ArmalionBootstrap.prepare_selected_character(source, type)
+	if not player["ok"]: return player
+	var plan := ArmalionBootstrap.prepare(source, registry)
+	if not plan["ok"]: return plan
+	if not plan["actors"].is_empty() or not plan["lookup"].is_empty():
+		return {"ok": false, "error": "the December selected start requires the original inert init"}
+	var group := source.december_starter_hand_group(source.item_definition_by_id(player["equipment"][10]["type"]))
+	var motion := ActorMotion.from_armalion_character(source.models, player["model"]["entry"], group)
+	if motion == null:
+		return {"ok": false, "error": "the original December character locomotion control cannot bind"}
+	var triggers := source.open_trigger_state()
+	if triggers == null or triggers.count() == 0:
+		return {"ok": false, "error": "December local travel requires its original trigger table"}
+	plan["actors"].append(player)
+	var result := _commit_armalion_births(source, plan, -1)
+	if result["ok"]:
+		player_id = result["born"][0]
+		registry.get_actor(player_id).native_motion = motion
+		_bind_armalion_world(source, triggers)
+	return result
+
+
+func _bind_armalion_world(source: ArmalionSource, triggers: RefCounted) -> void:
+	_armalion_source = source
+	_armalion_triggers = triggers
+	if source.build == "2001-09-20":
+		_armalion_placed_script = ArmalionPlacedScript.new(source, "de" if source.variant == "de" else "us", triggers)
+
+
+## Local routing proposes waypoints without committing occupancy.
+func plan_armalion_route(goal: Vector2i) -> PackedVector2Array:
+	var hero := _armalion_hero()
+	if hero == null: return PackedVector2Array()
+	var origin := Movement.native_cell(hero.native_movement.world_position)
+	var blocked: Dictionary[Vector2i, bool] = {}
+	for id: int in registry.ids():
+		var cell: Variant = _armalion_blocking_cell(hero, id, hero.support_ref)
+		if cell is Vector2i and cell != origin: blocked[cell] = true
+	var destination := _armalion_floor_step(hero, origin, goal, true, _armalion_source.world_patch(goal, hero.support_layer))
+	var entry_blocked := false
+	if destination.z >= 0 or destination.w >= 0:
+		var landing := _armalion_landing(destination, goal)
+		for id: int in registry.ids():
+			if _armalion_blocking_cell(hero, id, destination.x) == landing:
+				entry_blocked = true
+				break
+	var enter := func(cell: Vector2i) -> bool:
+		if cell == goal: return destination.x >= 0 and not entry_blocked and not blocked.has(cell)
+		return not blocked.has(cell) and _armalion_floor_step(hero, origin, cell, false,
+			_armalion_source.world_patch(cell, hero.support_layer)).x >= 0
+	return ArmalionWave.september_route(origin, goal, enter) if _armalion_source.build == "2001-09-20" \
+		else ArmalionWave.route(origin, goal, enter)
+
+
+## September event3 and December event4 use their own authored pace rows.
+func request_armalion_move(target: Vector2i, mode: int) -> bool:
+	return _request_armalion_move(target, mode, 0)
+
+
+func _request_armalion_move(target: Vector2i, mode: int, referent: int) -> bool:
+	var hero := _armalion_hero()
+	if _armalion_actions_locked(): return false
+	if hero == null or hero.native_motion == null or items == null or mode not in [1, 2]:
+		return false
+	var row := 65 if mode == 1 else 68
+	if _armalion_source.build == "2001-12-11":
+		var hand_group := -1
+		for item: ItemInstances.Instance in items.equipped_by(hero.id):
+			if item.slot == 9: return false
+			if item.slot == 10:
+				hand_group = _armalion_source.december_starter_hand_group(_armalion_source.item_definition_by_id(item.definition_id))
+		if hand_group < 0 or hand_group != hero.native_motion.weapon_mode: return false
+		row = (72 if mode == 1 else 80) + hand_group
+	var target_cell := Movement.native_cell(target)
+	var route := plan_armalion_route(target_cell)
+	if route.size() < 2: return false
+	var travel := _armalion_source.models.armalion_travel_fields(hero.native_motion.model_entry, row)
+	if travel.x <= 0 or travel.y <= 0 or not hero.native_motion.begin_armalion_pose(mode, 1.0):
+		return false
+	_clear_armalion_weapon_actions()
+	_armalion_entering_speed = _armalion_current_speed() if not _armalion_route.is_empty() else 0.0
+	_armalion_pace = Vector2(float(travel.x) / 100.0, float(travel.y) / 1000.0)
+	_armalion_blend_age = 0.0
+	if _armalion_curve == null: _armalion_curve = ArmalionCurve.new()
+	_armalion_route = route
+	var admitted := Vector2i(route[-1])
+	_armalion_goal = target if admitted == target_cell else Movement.cell_center(admitted)
+	_armalion_leg = 1
+	hero.native_target_id = referent
+	_armalion_begin_leg(hero.native_movement.world_position, referent != 0)
+	return true
+
+
+## September GetInteractionEvent converts the picked target into offense or talk.
+func request_armalion_interaction(id: int) -> bool:
+	if not armalion_hostile_target(id): return request_armalion_talk(id)
+	var hero := _armalion_hero()
+	var target := registry.get_actor(id)
+	if _armalion_actions_locked() or hero.native_motion == null or target.support_ref != hero.support_ref:
+		return false
+	var weapon := _armalion_melee_weapon(hero)
+	var bow := _armalion_source.september_ranged_motion(weapon.x)
+	if bow >= 0:
+		var draw: Array = native_source_context.get("armalion_draws", {}).get(hero.id, [])
+		if not draw.is_empty() and draw[0] == id and not draw[4]: return true
+		return _begin_armalion_draw(hero, target, weapon.x, bow)
+	if _armalion_source.september_melee_motion(weapon.x, weapon.y != 0, -1) < 0: return false
+	var active: Array = native_source_context.get("armalion_melee", [])
+	if not active.is_empty() and active[0] == id: return true
+	if _armalion_close_for_talk(hero, target, 1.5): return _begin_armalion_melee(hero, target, weapon)
+	return _request_armalion_move(target.native_movement.world_position, 2, id)
+
+
+func _armalion_melee_weapon(actor: ActorState) -> Vector2i:
+	var right := 0
+	var left := 0
+	for item: ItemInstances.Instance in items.equipped_by(actor.id):
+		if item.slot == 10: right = item.definition_id
+		elif item.slot == 9: left = item.definition_id
+	if right == 0 and _armalion_source.september_ranged_motion(left) >= 0: right = left
+	var shield: bool = left != 0 and _armalion_source.item_definition_by_id(left).get("category", 0) == 13
+	return Vector2i(right, int(shield))
+
+
+static func _armalion_combat_rate(motion: int) -> float:
+	return 1.5 if motion in [128, 129, 130, 136, 137, 193, 194, 195, 196, 198] else 1.0
+
+
+## 473870 emits event0x100 operand2; 42E2C0 chooses defense flags4 at contact.
+func request_armalion_defense(id: int) -> bool:
+	if _armalion_actions_locked() or not armalion_hostile_target(id): return false
+	var hero := _armalion_hero()
+	var target := registry.get_actor(id)
+	if hero.native_motion == null or target.support_ref != hero.support_ref \
+			or not _armalion_close_for_talk(hero, target, 1.5):
+		return false
+	var weapon := _armalion_melee_weapon(hero)
+	var pose := _armalion_source.september_defense_motion(weapon.x, weapon.y != 0)
+	var active: Array = native_source_context.get("armalion_defense", [])
+	if not active.is_empty() and active[0] == id and active[1] == weapon.x: return true
+	if not hero.native_motion.begin_armalion_combat_pose(pose, _armalion_combat_rate(pose)): return false
+	_clear_armalion_weapon_actions()
+	_armalion_route.clear()
+	hero.native_target_id = 0
+	_face_armalion_target(hero, target)
+	native_source_context["armalion_defense"] = [id, weapon.x, pose]
+	return true
+
+
+func _clear_armalion_weapon_actions() -> void:
+	native_source_context.erase("armalion_melee")
+	native_source_context.erase("armalion_defense")
+	_forget_armalion_draw(player_id)
+
+
+static func _armalion_defense_expired(actor: ActorState, npc := false) -> bool:
+	var pose := actor.native_motion.active
+	var clock := actor.native_motion.descriptor(pose)
+	var age_ms := (actor.native_motion.elapsed - actor.native_motion.active_start) * 1000.0
+	var end: float = clock.get("duration_ms", 0.0)
+	return age_ms + 0.000001 >= (end - 100.0 if npc else end / _armalion_combat_rate(pose) - 50.0)
+
+
+func _begin_armalion_melee(hero: ActorState, target: ActorState, weapon: Vector2i) -> bool:
+	var motion := _armalion_source.september_melee_motion(weapon.x, weapon.y != 0, -1)
+	if motion == 0:
+		var seed := _armalion_next_crt()
+		motion = _armalion_source.september_melee_motion(weapon.x, false, ((seed >> 16) & 0x7fff) % 101)
+		if not hero.native_motion.begin_armalion_combat_pose(motion, _armalion_combat_rate(motion)): return false
+		native_source_context["armalion_facing_rng_state"] = seed
+	elif not hero.native_motion.begin_armalion_combat_pose(motion, _armalion_combat_rate(motion)):
+		return false
+	_clear_armalion_weapon_actions()
+	_armalion_route.clear()
+	hero.native_target_id = 0
+	_face_armalion_target(hero, target)
+	native_source_context["armalion_melee"] = [target.id, weapon.x, motion, 0.0, false]
+	return true
+
+
+static func _face_armalion_target(hero: ActorState, target: ActorState) -> void:
+	var facing := Vector2(target.native_movement.world_position - hero.native_movement.world_position).normalized()
+	if not facing.is_zero_approx():
+		hero.facing = facing
+		hero.native_movement.previous_direction = facing
+
+
+func _armalion_next_crt() -> int:
+	return (214013 * int(native_source_context["armalion_facing_rng_state"]) + 2531011) & 0xffffffff
+
+
+func _tick_armalion_melee(hero: ActorState, elapsed: float) -> void:
+	var action: Array = native_source_context["armalion_melee"]
+	var descriptor := hero.native_motion.descriptor(action[2])
+	var rate := _armalion_combat_rate(action[2])
+	action[3] += elapsed * 1000.0
+	if not action[4] and action[3] + 0.000001 >= float(descriptor["contact_ms"]) - 50.0:
+		action[4] = true
+		var victim := registry.get_actor(action[0])
+		if armalion_hostile_target(action[0]) and victim.support_ref == hero.support_ref \
+				and _armalion_close_for_talk(hero, victim, 1.5) and _armalion_melee_weapon(hero).x == action[1]:
+			_resolve_armalion_melee(hero, victim, action[1])
+			if victim.hp == 0 and victim.native_runtime.get("armalion_on_death", 0) == 0:
+				victim.flags &= ~ActorState.FLAG_ALIVE
+				armalion_actors_changed.emit()
+			_tick_armalion_callbacks(hero, 0.0)
+	if _armalion_actions_locked() or action[3] + 0.000001 >= float(descriptor["duration_ms"]) / rate - 50.0:
+		native_source_context.erase("armalion_melee")
+		hero.native_motion.begin_armalion_pose(0, 1.0)
+
+
+func _resolve_armalion_melee(attacker: ActorState, victim: ActorState, weapon: int) -> void:
+	var npc := victim.id != player_id
+	var defending: bool = native_source_context.get("armalion_npc_guard", {}).has(victim.id) if npc \
+		else native_source_context.has("armalion_defense")
+	if defending and not _armalion_defense_expired(victim, npc):
+		# 42D3D0 dispatches the parry before either random stream advances.
+		armalion_attack_parried.emit(attacker.id, victim.id)
+		return
+	var defender_level: int = victim.native_runtime["level"]
+	var parry := _armalion_source.september_parry(victim.native_type, defender_level,
+		_armalion_current_settings(victim) if victim.id == player_id else PackedByteArray())
+	if parry < 0: return
+	_apply_armalion_physical(victim, attacker.native_runtime["level"], _roll_armalion_power(attacker, weapon), parry)
+
+
+func _roll_armalion_power(attacker: ActorState, weapon: int) -> int:
+	var params := _armalion_source.september_weapon_parameters(weapon)
+	var hero_attack := attacker.id == player_id
+	var settings := _armalion_current_settings(attacker) if hero_attack else PackedByteArray()
+	var innate := 0 if hero_attack else _armalion_source.september_innate_power(attacker.native_type, attacker.native_runtime["level"])
+	if innate < 0 or params.x < 0 or params.x >= 12: return 0
+	var roll := _armalion_random_byte() % (100 * params.z + 1)
+	var skill := maxi(0, settings.decode_s8(0x3c + params.x)) if hero_attack else 0
+	@warning_ignore("integer_division")
+	return (innate + params.y * roll + 100 * params.w) * (100 + skill * 10) / 100
+
+
+func _armalion_random_byte() -> int:
+	var index := (int(native_source_context.get("armalion_weapon_roll_index", 0)) + 1) & 255
+	native_source_context["armalion_weapon_roll_index"] = index
+	return _armalion_source.september_weapon_random_byte(index)
+
+
+func _apply_armalion_physical(victim: ActorState, level: int, damage: int, parry: int) -> void:
+	if damage <= 0 or parry < 0: return
+	var defender_level: int = victim.native_runtime["level"]
+	var armor := 0
+	for item: ItemInstances.Instance in items.equipped_by(victim.id):
+		if item.slot != 0 and item.slot != 1 and item.slot != 9: continue
+		if item.slot == 9 and _armalion_source.item_definition_by_id(item.definition_id).get("category", 0) != 13:
+			continue
+		var points := _armalion_source.september_armor_points(item.definition_id)
+		if points >= 0: armor += points
+	# 421CF0's stock event7 receiver passes the attacker level word twice.
+	var chance := clampi(int((200.0 * level / (level + defender_level)) * (float(level) / (level + parry))), 5, 95)
+	var seed := _armalion_next_crt()
+	native_source_context["armalion_facing_rng_state"] = seed
+	if ((seed >> 16) & 0x7fff) % 101 >= chance or damage < 100: return
+	@warning_ignore("integer_division")
+	victim.hp = maxi(0, victim.hp - maxi(0, damage - armor / 4))
+	if victim.hp == 0:
+		_forget_armalion_npc_action(victim.id)
+		_forget_armalion_draw(victim.id)
+		var pursuits: Dictionary = native_source_context.get("armalion_pursuits", {})
+		pursuits.erase(victim.id)
+
+
+func _forget_armalion_npc_action(id: int) -> void:
+	var actions: Dictionary = native_source_context.get("armalion_npc_melee", {})
+	actions.erase(id)
+	if actions.is_empty(): native_source_context.erase("armalion_npc_melee")
+	var guards: Dictionary = native_source_context.get("armalion_npc_guard", {})
+	guards.erase(id)
+	if guards.is_empty(): native_source_context.erase("armalion_npc_guard")
+	var retreats: Dictionary = native_source_context.get("armalion_retreats", {})
+	retreats.erase(id)
+	if retreats.is_empty(): native_source_context.erase("armalion_retreats")
+
+
+func _forget_armalion_draw(id: int) -> void:
+	var draws: Dictionary = native_source_context.get("armalion_draws", {})
+	draws.erase(id)
+	if draws.is_empty(): native_source_context.erase("armalion_draws")
+
+
+static func _armalion_bow_rate(hero: bool, motion: int) -> float:
+	if not hero: return 1.0
+	return 3.0 if motion == 140 else 1.5
+
+
+func _armalion_shot_floor(cell: Vector2i, layer: int) -> bool:
+	var patch := _armalion_source.world_patch(cell, layer)
+	return not patch.is_empty() and _armalion_source._armalion_floor_passes(patch, _armalion_triggers)
+
+
+func _begin_armalion_draw(actor: ActorState, target: ActorState, weapon: int, pose: int) -> bool:
+	if not armalion_arrow_anchor.is_valid() or not armalion_arrow_intersection.is_valid(): return false
+	var from: Vector3 = armalion_arrow_anchor.call(actor, "")
+	var to: Vector3 = armalion_arrow_anchor.call(target, "")
+	if not _armalion_arrow_geometry.in_sight(from, to, _armalion_shot_floor.bind(actor.support_layer)):
+		return false
+	if not actor.native_motion.begin_armalion_combat_pose(pose, _armalion_bow_rate(actor.id == player_id, pose)):
+		return false
+	if actor.id == player_id:
+		_clear_armalion_weapon_actions()
+		_armalion_route.clear()
+		actor.native_target_id = 0
+	_face_armalion_target(actor, target)
+	var draws: Dictionary = native_source_context.get("armalion_draws", {})
+	draws[actor.id] = [target.id, weapon, pose, 0.0, false]
+	native_source_context["armalion_draws"] = draws
+	return true
+
+
+func _tick_armalion_arrows(hero: ActorState, elapsed: float) -> Dictionary:
+	# Impact is resolved on the subsequent world update, not at release or ray sampling.
+	var flights: Dictionary = native_source_context.get("armalion_flights", {})
+	if armalion_arrow_anchor.is_valid() and armalion_arrow_intersection.is_valid():
+		for serial: int in flights.keys():
+			var shot: Array = flights[serial]
+			var target := registry.get_actor(shot[1])
+			if target == null or target.hp <= 0:
+				flights.erase(serial)
+				continue
+			if shot[9]:
+				flights.erase(serial)
+				var old_hp := target.hp
+				var parry := _armalion_source.september_parry(target.native_type, target.native_runtime["level"],
+					_armalion_current_settings(target) if target.id == player_id else PackedByteArray())
+				_apply_armalion_physical(target, shot[3], shot[2], parry)
+				if target.hp == 0 and target.native_runtime.get("armalion_on_death", 0) == 0:
+					target.flags &= ~ActorState.FLAG_ALIVE
+					armalion_actors_changed.emit()
+				armalion_arrow_impact.emit(shot[0], target.id, old_hp - target.hp)
+				_tick_armalion_callbacks(hero, 0.0)
+				continue
+			shot[6] -= elapsed
+			if shot[6] <= 0.0:
+				flights.erase(serial)
+				continue
+			var at: Vector3 = shot[4]
+			var direction: Vector3 = shot[5]
+			var steps := maxi(1, ceili(ArmalionArrow.SPEED * elapsed / ArmalionArrow.SIGHT_STEP))
+			for i in steps:
+				if target.support_ref == shot[8]:
+					var hit: Vector3 = armalion_arrow_intersection.call(target, at, direction)
+					if ArmalionArrow.contacts_mesh(at, hit):
+						shot[4] = hit
+						shot[9] = true
+						break
+				at = ArmalionArrow.advance(at, direction, elapsed / steps)
+				if not _armalion_shot_floor(_armalion_arrow_geometry.ground_cell(at), shot[7]):
+					shot[6] = 0.0
+					break
+			if not shot[9]:
+				shot[4] = at
+				if shot[6] <= 0.0: flights.erase(serial)
+	var draws: Dictionary = native_source_context.get("armalion_draws", {})
+	var stepping := {}
+	for id: int in draws.keys():
+		var actor := registry.get_actor(id)
+		var draw: Array = draws[id]
+		if actor == null or actor.hp <= 0 or _armalion_melee_weapon(actor).x != draw[1]:
+			_forget_armalion_draw(id)
+			continue
+		stepping[id] = true
+		if id != player_id: actor.native_motion.advance(elapsed)
+		var clock := actor.native_motion.descriptor(draw[2])
+		var rate := _armalion_bow_rate(id == player_id, draw[2])
+		draw[3] += elapsed * 1000.0
+		var lead := 50.0 if id == player_id else 100.0
+		if not draw[4] and draw[3] + 0.000001 >= float(clock["contact_ms"]) / (rate if draw[2] == 140 else 1.0) - lead:
+			draw[4] = true
+			var target := registry.get_actor(draw[0])
+			if target != null and target.hp > 0 and armalion_arrow_anchor.is_valid():
+				var start: Vector3 = armalion_arrow_anchor.call(actor, "Bip01 R Hand")
+				var aim: Vector3 = armalion_arrow_anchor.call(target, "Bip01 Spine2")
+				var delta := aim - start
+				if delta.is_finite() and not delta.is_zero_approx():
+					var serial := int(native_source_context.get("armalion_arrow_serial", 0)) + 1
+					native_source_context["armalion_arrow_serial"] = serial
+					flights[serial] = [id, target.id, _roll_armalion_power(actor, draw[1]),
+						actor.native_runtime["level"], start, delta.normalized(), ArmalionArrow.LIFE,
+						actor.support_layer, actor.support_ref, false]
+		if draw[3] + 0.000001 >= float(clock["duration_ms"]) / rate - lead:
+			_forget_armalion_draw(id)
+			actor.native_motion.begin_armalion_pose(0, 1.0)
+	if flights.is_empty(): native_source_context.erase("armalion_flights")
+	else: native_source_context["armalion_flights"] = flights
+	return stepping
+
+
+## The original scan only wakes a creature rendered in the previous 1000 ms.
+func observe_armalion_npc(id: int) -> void:
+	if _armalion_placed_script != null:
+		_armalion_npc_seen[id] = _armalion_npc_clock
+
+
+func _armalion_npc_target(attacker: ActorState) -> ActorState:
+	var cell := Movement.native_cell(attacker.native_movement.world_position)
+	var enemies: Array[ActorState] = []
+	var friends := _september_actor_faction(attacker).y
+	for id: int in registry.ids():
+		var target := registry.get_actor(id)
+		if target == attacker or target.hp <= 0 or target.support_ref != attacker.support_ref: continue
+		var diff := (Movement.native_cell(target.native_movement.world_position) - cell).abs()
+		if diff.x > 7 or diff.y > 7: continue
+		var membership := _september_actor_faction(target).x
+		if membership != 0 and (membership & friends) == 0: enemies.append(target)
+	enemies.sort_custom(func(a: ActorState, b: ActorState) -> bool:
+		var ca: Vector2i = a.native_runtime["occupancy_cell"]
+		var cb: Vector2i = b.native_runtime["occupancy_cell"]
+		if ca.x != cb.x: return ca.x < cb.x
+		if ca.y != cb.y: return ca.y < cb.y
+		return a.native_runtime["cell_entry_order"] > b.native_runtime["cell_entry_order"])
+	var closest: ActorState
+	var best := INF
+	for i in mini(5, enemies.size()):
+		var target := enemies[i]
+		var delta := Vector2(target.native_movement.world_position - attacker.native_movement.world_position)
+		var d := Vector2((delta.x - delta.y) * ArmalionCurve.LATTICE_X,
+			(delta.x + delta.y) * ArmalionCurve.LATTICE_Y).length_squared()
+		if d < best:
+			best = d
+			closest = target
+	return closest
+
+
+func _tick_armalion_npc_melee(hero: ActorState, elapsed: float, ranged: Dictionary) -> void:
+	var pursuits: Dictionary = native_source_context.get("armalion_pursuits", {})
+	var guards: Dictionary = native_source_context.get("armalion_npc_guard", {})
+	var retreats: Dictionary = native_source_context.get("armalion_retreats", {})
+	if _armalion_npc_seen.is_empty() and not native_source_context.has("armalion_npc_melee") \
+			and pursuits.is_empty() and guards.is_empty() and retreats.is_empty():
+		return
+	_armalion_npc_clock += elapsed * 1000.0
+	var pending: Dictionary = native_source_context.get("armalion_npc_melee", {})
+	var stepping := pending.keys()
+	for id: int in retreats.keys():
+		stepping.append(id)
+		var runner := registry.get_actor(id)
+		if runner == null or runner.hp <= 0 or not _armalion_pursuit.tick_retreat(self, runner, retreats[id], elapsed):
+			retreats.erase(id)
+			if runner != null and runner.hp > 0: runner.native_motion.begin_armalion_pose(0, 1.0)
+	if retreats.is_empty(): native_source_context.erase("armalion_retreats")
+	for id: int in guards.keys():
+		stepping.append(id)
+		var defender := registry.get_actor(id)
+		if defender == null or defender.hp <= 0:
+			guards.erase(id)
+			continue
+		defender.native_motion.advance(elapsed)
+		if _armalion_defense_expired(defender, true):
+			guards.erase(id)
+			defender.native_motion.begin_armalion_pose(0, 1.0)
+	if guards.is_empty(): native_source_context.erase("armalion_npc_guard")
+	for id: int in stepping:
+		if not pending.has(id): continue
+		var npc := registry.get_actor(id)
+		var action: Array = pending[id]
+		if npc == null or npc.hp <= 0:
+			pending.erase(id)
+			continue
+		npc.native_motion.advance(elapsed)
+		var clock := npc.native_motion.descriptor(action[2])
+		action[3] += elapsed * 1000.0
+		if not action[4] and action[3] + 0.000001 >= float(clock["contact_ms"]) - 50.0:
+			action[4] = true
+			var target := registry.get_actor(action[0])
+			if target != null and target.hp > 0 and npc.support_ref == target.support_ref \
+					and _armalion_close_for_talk(npc, target, 1.5) and _armalion_melee_weapon(npc).x == action[1]:
+				_resolve_armalion_melee(npc, target, action[1])
+				if target.hp == 0 and target.native_runtime.get("armalion_on_death", 0) == 0:
+					target.flags &= ~ActorState.FLAG_ALIVE
+					armalion_actors_changed.emit()
+				_tick_armalion_callbacks(hero, 0.0)
+		if action[3] + 0.000001 >= float(clock["duration_ms"]) - 50.0:
+			pending.erase(id)
+			npc.native_motion.begin_armalion_pose(0, 1.0)
+	for id: int in pursuits.keys():
+		stepping.append(id)
+		var npc := registry.get_actor(id)
+		if npc == null or npc.hp <= 0:
+			pursuits.erase(id)
+			continue
+		var chase: Array = pursuits[id]
+		var target := registry.get_actor(chase[0])
+		npc.native_motion.advance(elapsed)
+		var result := _armalion_pursuit.tick(self, npc, target, chase, elapsed)
+		if result == ArmalionPursuit.Result.MOVING: continue
+		pursuits.erase(id)
+		if result == ArmalionPursuit.Result.CONTACT:
+			var weapon := _armalion_melee_weapon(npc)
+			var pose := _armalion_source.september_melee_motion(weapon.x, weapon.y != 0, -1)
+			if pose >= 0 and _begin_armalion_npc_melee(npc, target, weapon.x, pose, pending): continue
+		npc.native_motion.begin_armalion_pose(0, 1.0)
+		_armalion_npc_scan_due[id] = _armalion_npc_clock + 4000.0
+	if pursuits.is_empty(): native_source_context.erase("armalion_pursuits")
+	for id: int in _armalion_npc_seen:
+		if id in stepping or ranged.has(id): continue
+		var npc := registry.get_actor(id)
+		if npc == null or npc.hp <= 0 or id == player_id: continue
+		if npc.native_motion != null: npc.native_motion.advance(elapsed)
+		if _armalion_npc_clock - _armalion_npc_seen[id] >= 1000.0 \
+				or _armalion_npc_clock < float(_armalion_npc_scan_due.get(id, 0.0)):
+			continue
+		if _armalion_source.september_innate_power(npc.native_type, npc.native_runtime["level"]) < 0: continue
+		var weapon := _armalion_melee_weapon(npc)
+		var bow := _armalion_source.september_ranged_motion(weapon.x)
+		var pose := _armalion_source.september_melee_motion(weapon.x, weapon.y != 0, -1) if bow < 0 else bow
+		if pose < 0: continue
+		var target := _armalion_npc_target(npc)
+		if target == null:
+			_armalion_npc_scan_due[id] = _armalion_npc_clock + 4000.0
+			continue
+		if npc.native_motion == null:
+			npc.native_motion = ActorMotion.from_armalion_character(_armalion_source.models, npc.native_runtime["model"]["entry"], 0, true)
+		if npc.native_motion == null: continue
+		if bow >= 0:
+			if not _begin_armalion_draw(npc, target, weapon.x, bow):
+				_armalion_npc_scan_due[id] = _armalion_npc_clock + 4000.0
+			continue
+		if not _armalion_close_for_talk(npc, target, 1.5):
+			if not _armalion_pursuit.begin(self, npc, target):
+				_armalion_npc_scan_due[id] = _armalion_npc_clock + 4000.0
+			continue
+		_begin_armalion_npc_melee(npc, target, weapon.x, pose, pending)
+	if pending.is_empty(): native_source_context.erase("armalion_npc_melee")
+	else: native_source_context["armalion_npc_melee"] = pending
+
+
+func _begin_armalion_npc_melee(npc: ActorState, target: ActorState, weapon: int, pose: int, pending: Dictionary) -> bool:
+	# 42F360: the low-life CRT draw precedes the reciprocal guard draw.
+	if npc.hp <= 300 and npc.native_type not in [13, 14]:
+		var retreat_seed := _armalion_next_crt()
+		native_source_context["armalion_facing_rng_state"] = retreat_seed
+		if (((retreat_seed >> 16) & 0x7fff) * 5) < 32767:
+			return _armalion_pursuit.begin_retreat(self, npc, target)
+	if _armalion_npc_guard(npc, target, pending): return true
+	var seed := _armalion_next_crt() if pose == 0 else -1
+	if seed >= 0: pose = _armalion_source.september_melee_motion(weapon, false, ((seed >> 16) & 0x7fff) % 101)
+	if not npc.native_motion.begin_armalion_combat_pose(pose, 1.0): return false
+	if seed >= 0: native_source_context["armalion_facing_rng_state"] = seed
+	_face_armalion_target(npc, target)
+	pending[npc.id] = [target.id, weapon, pose, 0.0, false]
+	return true
+
+
+func _armalion_npc_guard(npc: ActorState, target: ActorState, pending: Dictionary) -> bool:
+	var attack: Array = (native_source_context.get("armalion_melee", []) if target.id == player_id \
+		else pending.get(target.id, []))
+	if attack.is_empty() or attack[0] != npc.id or attack[4]: return false
+	var seed := _armalion_next_crt()
+	native_source_context["armalion_facing_rng_state"] = seed
+	if (((seed >> 16) & 0x7fff) * 4) >= 32767: return false
+	var wielded := _armalion_melee_weapon(npc)
+	var pose := _armalion_source.september_defense_motion(wielded.x, wielded.y != 0)
+	if not npc.native_motion.begin_armalion_combat_pose(pose, 1.0): return false
+	_face_armalion_target(npc, target)
+	var guards: Dictionary = native_source_context.get_or_add("armalion_npc_guard", {})
+	guards[npc.id] = [target.id, wielded.x, pose]
+	return true
+
+
+## September 473B71 sends the picked actor as event9; 42E750 approaches
+## until the event9 radius is satisfied, then addresses that actor's script.
+func request_armalion_talk(id: int) -> bool:
+	var hero := _armalion_hero()
+	if hero == null or _armalion_placed_script == null or _armalion_actions_locked():
+		return false
+	var target := _armalion_talk_actor(hero, id)
+	if target == null: return false
+	if _armalion_close_for_talk(hero, target):
+		return _armalion_talk(hero, target)
+	return _request_armalion_move(target.native_movement.world_position, 1, target.id)
+
+
+func _armalion_talk_actor(hero: ActorState, id: int) -> ActorState:
+	var actor := registry.get_actor(id)
+	if actor == null or actor == hero or actor.hp <= 0 or actor.support_ref != hero.support_ref \
+			or actor.native_runtime.get("armalion_build") != "2001-09-20" \
+			or actor.native_runtime.get("dialogue", 0) <= 0:
+		return null
+	return actor
+
+
+## 42A420: a distinct live target is hostile only if its membership is nonzero
+## and absent from the selected actor's friendship byte.
+func armalion_hostile_target(id: int) -> bool:
+	var hero := _armalion_hero()
+	if hero == null or _armalion_source.build != "2001-09-20": return false
+	var target := registry.get_actor(id)
+	if target == null or target == hero or target.hp <= 0 \
+			or target.native_runtime.get("armalion_build") != _armalion_source.build:
+		return false
+	var membership := _september_actor_faction(target).x
+	return membership != 0 and (membership & _september_actor_faction(hero).y) == 0
+
+
+static func _september_actor_faction(actor: ActorState) -> Vector2i:
+	# 427E70 initializes the two bytes independently, then applies ACS modes.
+	var type := actor.native_type
+	var initial := Vector2i(32, 255)
+	if type == 23 or type >= 1 and type <= 12:
+		initial = Vector2i(1, 35)
+	elif type >= 60 and type <= 89:
+		initial = Vector2i(2, 255)
+	elif type >= 13 and type <= 30:
+		initial = Vector2i(16, 50)
+	var faction := initial
+	for change: Array in actor.native_runtime.get("alliance", []):
+		var bits := int(change[1]) & 255
+		match int(change[0]) & 255:
+			0: faction = initial
+			1: faction.y = bits
+			2: faction.y |= bits
+			3: faction.y &= ~bits
+			4: faction.x = bits
+	return faction
+
+
+func _armalion_close_for_talk(hero: ActorState, target: ActorState, reach_scale := 1.0) -> bool:
+	# 419CF0 case1: unscaled projected contact combines the two type radii.
+	var delta := Vector2(target.native_movement.world_position - hero.native_movement.world_position)
+	var projected := Vector2((delta.x - delta.y) * ArmalionCurve.LATTICE_X,
+		(delta.x + delta.y) * ArmalionCurve.LATTICE_Y)
+	var reach := (_armalion_talk_radius(hero.native_type) + _armalion_talk_radius(target.native_type)) * reach_scale
+	return projected.length_squared() <= reach * reach
+
+
+func _armalion_talk_radius(type: int) -> int:
+	match type:
+		17: return 40
+		22: return 45
+		61: return 200
+		_: return 30
+
+
+func _armalion_talk(hero: ActorState, target: ActorState) -> bool:
+	var result := _armalion_placed_script.talk(target.native_runtime["dialogue"],
+		native_source_context.get("armalion_quest_flags", {}), native_source_context["armalion_facing_rng_state"],
+		_armalion_current_settings(hero))
+	if not result.get("ok", false): return false
+	_clear_armalion_weapon_actions()
+	_armalion_route.clear()
+	hero.native_target_id = 0
+	hero.native_motion.begin_armalion_pose(0, 1.0)
+	_face_armalion_target(hero, target)
+	_publish_armalion_dialogue(result, target.id)
+	return true
+
+
+func choose_armalion_dialogue(answer: int) -> bool:
+	var hero := _armalion_hero()
+	var state: Dictionary = native_source_context.get("armalion_dialogue", {})
+	if hero == null or state.is_empty() or _armalion_placed_script == null: return false
+	var actor := _armalion_talk_actor(hero, state["actor"])
+	if actor == null: return false
+	var result := _armalion_placed_script.choose(actor.native_runtime["dialogue"],
+		native_source_context.get("armalion_quest_flags", {}), state, answer, _armalion_current_settings(hero),
+		registry, native_source_context["armalion_lookup"])
+	if not result.get("ok", false):
+		if state["choices"].has(answer): push_warning(result["error"])
+		return false
+	_publish_armalion_dialogue(result, actor.id)
+	return true
+
+
+func _publish_armalion_dialogue(result: Dictionary, actor: int) -> void:
+	native_source_context["armalion_facing_rng_state"] = result["rng"]
+	var state: Dictionary = result["dialogue"]
+	var previous: bool = not native_source_context.get("armalion_dialogue", {}).is_empty()
+	if state.is_empty():
+		native_source_context.erase("armalion_dialogue")
+	else:
+		state["actor"] = actor
+		native_source_context["armalion_dialogue"] = state
+	_publish_armalion_cues(result)
+	if previous or not state.is_empty(): armalion_dialogue_changed.emit(state)
+
+
+## 43E030 / 42A369 ramp open-ground walk/run displacement with the pose.
+func tick_armalion_move(elapsed: float) -> void:
+	var hero := _armalion_hero()
+	if hero == null or hero.native_motion == null or not is_finite(elapsed) or elapsed <= 0.0: return
+	armalion_clock_seconds = ArmalionClock.advance(armalion_clock_seconds, elapsed)
+	hero.native_motion.advance(elapsed)
+	if _armalion_placed_script != null: _tick_armalion_callbacks(hero, elapsed)
+	if _armalion_placed_script != null and not _armalion_actions_locked():
+		var ranged := _tick_armalion_arrows(hero, elapsed)
+		_tick_armalion_npc_melee(hero, elapsed, ranged)
+		if hero.hp <= 0: return
+	if native_source_context.has("armalion_defense"):
+		if _armalion_defense_expired(hero):
+			native_source_context.erase("armalion_defense")
+			hero.native_motion.begin_armalion_pose(0, 1.0)
+		return
+	if native_source_context.has("armalion_melee"):
+		_tick_armalion_melee(hero, elapsed)
+		return
+	if _armalion_route.is_empty(): return
+	_armalion_blend_age = minf(0.25, _armalion_blend_age + elapsed)
+	var next := advance_armalion_base_sample(_armalion_curve, _armalion_distance,
+		elapsed, _armalion_current_speed(), _armalion_stop)
+	if _armalion_route.is_empty(): return
+	if hero.native_target_id != 0 and _armalion_placed_script != null:
+		if armalion_hostile_target(hero.native_target_id):
+			var victim := registry.get_actor(hero.native_target_id)
+			if victim.support_ref == hero.support_ref and _armalion_close_for_talk(hero, victim, 1.5) \
+					and _begin_armalion_melee(hero, victim, _armalion_melee_weapon(hero)):
+				return
+		else:
+			var target := _armalion_talk_actor(hero, hero.native_target_id)
+			if target == null or _armalion_close_for_talk(hero, target):
+				hero.native_target_id = 0
+				if target != null and _armalion_talk(hero, target): return
+				_armalion_route.clear()
+				hero.native_motion.begin_armalion_pose(0, 1.0)
+				return
+	if next > _armalion_distance:
+		_armalion_distance = next
+		if next < _armalion_stop: return
+		_armalion_leg += 1
+		if _armalion_leg < _armalion_route.size():
+			_armalion_begin_leg(hero.native_movement.world_position, hero.native_target_id != 0)
+			return
+	_armalion_route.clear()
+	if _armalion_placed_script != null: hero.native_target_id = 0
+	hero.native_motion.begin_armalion_pose(0, 1.0)
+
+
+func _armalion_current_speed() -> float:
+	return lerpf(_armalion_entering_speed, _armalion_pace.x, _armalion_blend_age * 4.0)
+
+
+func _armalion_begin_leg(origin: Vector2i, targeted: bool) -> void:
+	_armalion_leg_origin = origin
+	var final := _armalion_leg == _armalion_route.size() - 1
+	var from := _armalion_curve.project_base(Vector2(origin))
+	var target := _armalion_goal if final else Movement.cell_center(Vector2i(_armalion_route[_armalion_leg]))
+	var direction := _armalion_curve.project_base(Vector2(target)) - from
+	var angle := direction.angle()
+	# shortcut: use the 44B62C aligned curve for each admitted flat leg;
+	# switch to retained turn curves at the original moving-state handoff.
+	_armalion_curve.bind(from, angle, angle, _armalion_pace.y)
+	_armalion_distance = 0.0
+	# 44A170 tests the final move-to against speed / turning radius.
+	var reach := _armalion_pace.x / _armalion_pace.y if final and not targeted else 0.0
+	_armalion_stop = Vector2(maxf(0.0, direction.length() - reach), 0).x
+
+
+## Retain the previous curve distance when the sampled point does not commit.
+func advance_armalion_base_sample(curve: ArmalionCurve, progress: float,
+		elapsed: float, speed: float, stop_at: float) -> float:
+	if curve == null or not is_finite(progress) or not is_finite(elapsed) \
+			or not is_finite(speed) or not is_finite(stop_at) or progress < 0.0 \
+			or elapsed <= 0.0 or speed <= 0.0 or stop_at <= progress:
+		return progress
+	var next := curve.advance_distance(progress, elapsed, speed, stop_at)
+	return next if next > progress and commit_armalion_base_sample(curve, next) else progress
+
+
+## 423A40 commits one admitted cell step after rechecking the live floor and occupants.
+func commit_armalion_base_sample(curve: ArmalionCurve, distance: float) -> bool:
+	var hero := _armalion_hero()
+	if hero == null or curve == null or not is_finite(distance) or distance < 0.0:
+		return false
+	var pose := curve.sample(distance)
+	var world := curve.unproject_base(Vector2(pose.x, pose.y))
+	var before := hero.native_movement.world_position
+	var delta := (world - Vector2(before)).abs()
+	if not world.is_finite() or maxf(delta.x, delta.y) > Movement.CELL_TO_WORLD:
+		return false
+	var candidate := Vector2i(world)
+	var cell := Movement.native_cell(candidate)
+	var prior := Movement.native_cell(before)
+	var threshold := _armalion_route.is_empty() or cell == Vector2i(_armalion_route[-1])
+	var ground := _armalion_source.world_patch(cell, hero.support_layer)
+	var next := _armalion_floor_step(hero, prior, cell, threshold, ground)
+	if next.x < 0: return false
+	var landing := _armalion_landing(next, cell)
+	var portal: bool = next.w >= 0 and ground["surface"] == 64
+	if portal:
+		candidate = Movement.cell_center(landing)
+	elif landing != cell:
+		var scale := Movement.WORLD_TO_CELL
+		var first := Vector2i(ceili(landing.x / scale), ceili(landing.y / scale))
+		var last := Vector2i(ceili((landing.x + 1) / scale), ceili((landing.y + 1) / scale)) - Vector2i.ONE
+		# Neighboring cells can round to different native integer widths.
+		candidate = (candidate + Movement.cell_center(landing) - Movement.cell_center(cell)).clamp(first, last)
+	if cell != prior:
+		for id: int in registry.ids():
+			if _armalion_blocking_cell(hero, id, next.x) == landing \
+					or ((next.z >= 0 or portal) and _armalion_blocking_cell(hero, id, hero.support_ref) == cell):
+				return false
+	var direction := curve.unproject_base(Vector2(pose.z, pose.w)).normalized()
+	if not direction.is_finite() or direction.is_zero_approx(): return false
+	var previous_selector := _armalion_source.building_visibility(prior).x \
+		if portal and hero.support_layer > 0 else -1
+	_commit_armalion_occupancy(hero, prior, landing, candidate, direction, next, cell != prior)
+	# 445C35 and the portal's event11/idle dispatch discard the previous route.
+	if next.w >= 0:
+		_armalion_route.clear()
+		hero.native_motion.begin_armalion_pose(0, 1.0)
+	if previous_selector != next.z and _armalion_triggers != null and _armalion_triggers.has_trigger(previous_selector):
+		_armalion_triggers.replace_state(previous_selector, 1)
+	if next.z >= 0:
+		_armalion_triggers.replace_state(next.z, 1 << next.y)
+	if cell != prior and _armalion_placed_script != null and ground.get("surface") == 65:
+		var placed := _armalion_source.september_step_script(ground)
+		if placed != 0:
+			_publish_armalion_cues(_armalion_placed_script.enter(placed, ground["sector"],
+				native_source_context.get("armalion_quest_flags", {}), _armalion_current_settings(hero),
+				registry, native_source_context["armalion_lookup"]))
+	return true
+
+
+func _commit_armalion_pursuit_sample(actor: ActorState, curve: ArmalionCurve, distance: float, probe_only := false) -> bool:
+	var pose := curve.sample(distance)
+	var world := curve.unproject_base(Vector2(pose.x, pose.y))
+	var before := actor.native_movement.world_position
+	var change := (world - Vector2(before)).abs()
+	if not world.is_finite() or maxf(change.x, change.y) > Movement.CELL_TO_WORLD: return false
+	var candidate := Vector2i(world)
+	var prior := Movement.native_cell(before)
+	var cell := Movement.native_cell(candidate)
+	if cell != prior:
+		for id: int in registry.ids():
+			if _armalion_blocking_cell(actor, id, actor.support_ref) == cell: return false
+	var floor := _armalion_source.world_patch(cell, actor.support_layer)
+	var step := _armalion_floor_step(actor, prior, cell, false, floor)
+	if step.x != actor.support_ref or step.y != actor.support_layer or step.w >= 0: return false
+	if probe_only: return true
+	var facing := curve.unproject_base(Vector2(pose.z, pose.w)).normalized()
+	if not facing.is_finite() or facing.is_zero_approx(): return false
+	_commit_armalion_occupancy(actor, prior, cell, candidate, facing, step, cell != prior)
+	return true
+
+
+func _commit_armalion_occupancy(actor: ActorState, prior: Vector2i, landing: Vector2i,
+		candidate: Vector2i, direction: Vector2, support: Vector4i, crossed: bool) -> void:
+	if crossed:
+		actor.native_movement.older_cell = prior
+		actor.native_movement.previous_cell = landing
+	actor.native_movement.world_position = candidate
+	actor.native_movement.previous_direction = direction
+	actor.cell = Movement.world_to_cell(candidate)
+	actor.facing = direction
+	actor.support_ref = support.x
+	actor.support_layer = support.y
+	_stamp_native_cell(actor)
+
+
+func _armalion_current_settings(hero: ActorState) -> PackedByteArray:
+	return hero.native_runtime.get("armalion_progression", hero.native_runtime["armalion_character_settings"])
+
+func _armalion_actions_locked() -> bool:
+	return not native_source_context.get("armalion_dialogue", {}).is_empty() \
+		or native_source_context.get("armalion_scene", {}).get("locked", false)
+
+
+func _tick_armalion_callbacks(hero: ActorState, elapsed: float) -> void:
+	if native_source_context.has("armalion_timers"):
+		var timers: Array = native_source_context["armalion_timers"]
+		var remaining := timers.size()
+		var index := 0
+		while index < remaining:
+			var entry: Array = timers[index]
+			entry[1] = maxf(0.0, float(entry[1]) - elapsed)
+			if entry[1] > 0.0000001:
+				index += 1
+				continue
+			timers.remove_at(index)
+			remaining -= 1
+			_run_armalion_callback(hero, entry[0])
+		if timers.is_empty(): native_source_context.erase("armalion_timers")
+	if not native_source_context.has("armalion_death_watch"): return
+	var watched: Array = native_source_context["armalion_death_watch"]
+	var index := 0
+	var changed := false
+	while index < watched.size():
+		var victim := registry.get_actor(watched[index])
+		if victim == null or victim.native_death_consumed:
+			watched.remove_at(index)
+			continue
+		if victim.hp > 0:
+			index += 1
+			continue
+		# 429650/43639D run the owned function once on the actual dead actor.
+		victim.native_death_consumed = true
+		victim.flags &= ~ActorState.FLAG_ALIVE
+		changed = true
+		watched.remove_at(index)
+		_run_armalion_callback(hero, victim.native_runtime["armalion_on_death"])
+	if watched.is_empty(): native_source_context.erase("armalion_death_watch")
+	if changed: armalion_actors_changed.emit()
+
+
+func _run_armalion_callback(hero: ActorState, script_id: int) -> void:
+	var result := _armalion_placed_script.callback(script_id, native_source_context.get("armalion_quest_flags", {}),
+		_armalion_current_settings(hero), registry, native_source_context["armalion_lookup"])
+	if result.get("ok", false):
+		_publish_armalion_cues(result)
+	else:
+		push_warning(result["error"])
+
+
+func _publish_armalion_cues(result: Dictionary) -> void:
+	if result.has("quest_flags"): native_source_context["armalion_quest_flags"] = result["quest_flags"]
+	if result.has("diary"): native_source_context.get_or_add("armalion_diary", []).append_array(result["diary"])
+	if result.has("timers"): native_source_context.get_or_add("armalion_timers", []).append_array(result["timers"])
+	if result.has("actor_changes"):
+		var changes: Dictionary = result["actor_changes"]
+		for id: int in changes:
+			var actor := registry.get_actor(id)
+			var update: Dictionary = changes[id]
+			var morphed := update.has("type")
+			if update.has("dialogue"): actor.native_runtime["dialogue"] = update["dialogue"]
+			if morphed:
+				actor.native_type = update["type"]
+				actor.native_runtime["model"] = update["model"]
+				actor.native_runtime["alliance"] = []
+				if id != player_id:
+					_forget_armalion_npc_action(id)
+					actor.native_motion = null
+			if update.has("alliance"): actor.native_runtime["alliance"].append_array(update["alliance"])
+			if update.has("life"):
+				actor.hp = update["life"]["hp"]
+				actor.hp_max = update["life"]["hp_max"]
+				actor.native_runtime["level"] = update["life"]["level"]
+			if morphed:
+				armalion_actor_morphed.emit(id)
+	if result.has("scene"):
+		var scene: Dictionary = native_source_context.get_or_add("armalion_scene", {})
+		scene.merge(result["scene"], true)
+		if scene.get("locked", false):
+			_clear_armalion_weapon_actions()
+			var hero := registry.get_actor(player_id)
+			_armalion_route.clear()
+			hero.native_target_id = 0
+			hero.native_motion.begin_armalion_pose(0, 1.0)
+		if scene.get("lock") == 1: scene.erase("center")
+		armalion_scene_changed.emit(scene)
+	if result.has("stats"):
+		var hero := registry.get_actor(player_id)
+		var stats: PackedByteArray = result["stats"]
+		if int(stats[0x28]) > int(hero.native_runtime["level"]):
+			hero.hp = stats.decode_u32(8)
+			hero.hp_max = stats.decode_u32(12)
+		hero.native_runtime["level"] = int(stats[0x28])
+		hero.native_runtime["armalion_progression"] = stats
+	if result.has("birth_plan"):
+		var plan: Dictionary = result["birth_plan"]
+		var spawned := _commit_armalion_births(_armalion_source, plan, native_source_context["armalion_facing_rng_state"])
+		assert(spawned["ok"], "previously admitted actor effects must commit")
+		armalion_actors_changed.emit()
+		var seed: int = native_source_context["armalion_facing_rng_state"]
+		for i in spawned["born"].size():
+			if not plan["actors"][i].has("placement_effect"): continue
+			armalion_placement_effect.emit(spawned["born"][i], seed)
+			for _draw in ArmalionBootstrap.PLACEMENT_RANDOM_DRAWS: seed = (214013 * seed + 2531011) & 0xffffffff
+		native_source_context["armalion_facing_rng_state"] = seed
+	if result.has("music"):
+		native_source_context["armalion_music_slot"] = result["music"]["slot"]
+		armalion_music_requested.emit(result["music"]["stream"])
+	for speech: AudioStreamMP3 in result.get("speech", []):
+		armalion_speech_requested.emit(speech)
+	for effect: AudioStreamMP3 in result.get("effects", []):
+		armalion_effect_requested.emit(effect)
+	for notice: String in result.get("notices", []):
+		armalion_notice_requested.emit(notice)
+
+
+func _armalion_hero() -> ActorState:
+	if _armalion_source == null or registry == null: return null
+	var hero := registry.get_actor(player_id)
+	if hero == null or hero.hp <= 0 or not hero.native_movement.positioned \
+			or hero.native_runtime.get("armalion_build") != _armalion_source.build:
+		return null
+	if (hero.support_layer == 0) != (hero.support_ref == 0):
+		return null
+	return hero
+
+
+# Return support, layer, parent trigger and linear landing cell (-1 means unchanged).
+func _armalion_floor_step(actor: ActorState, from: Vector2i, cell: Vector2i, threshold: bool, patch: Dictionary) -> Vector4i:
+	const DENIED := Vector4i(-1, 0, -1, -1)
+	var same := Vector4i(actor.support_ref, actor.support_layer, -1, -1)
+	var open: bool = not patch.is_empty() and patch.get("support_ref", 0) == actor.support_ref \
+		and _armalion_source.armalion_base_floor_open(patch, _armalion_triggers)
+	if open and cell != from and patch["surface"] == 64:
+		var link := _armalion_source.december_portal_link(patch, _armalion_triggers)
+		if link.z < 0: return same
+		var landing := Vector2i(link.x, link.y)
+		var floor := _armalion_source.world_patch(landing, link.z)
+		if not _armalion_source.armalion_base_floor_open(floor, _armalion_triggers): return DENIED
+		var trigger := _armalion_source.building_visibility(landing).x if link.z > 0 else -1
+		if link.z > 0 and not _armalion_triggers.has_trigger(trigger): return DENIED
+		return Vector4i(floor.get("support_ref", 0), link.z, trigger, landing.y * 6400 + landing.x)
+	if open and cell != from and patch.has("stair_delta"):
+		# 44E09F / 4628ED: surfaces 66/67 change one storey, 68/69 change two.
+		var stair: int = patch["surface"] - 66
+		var layer := maxi(0, actor.support_layer + (stair / 2 + 1) * (1 if (stair & 1) == 0 else -1))
+		var landing := cell if layer == 0 else cell + (patch["stair_delta"] as Vector2i)
+		var trigger := _armalion_source.building_visibility(cell).x
+		var floor := _armalion_source.world_patch(landing, layer)
+		if not _armalion_triggers.has_trigger(trigger) \
+				or _armalion_source.building_visibility(landing).x != trigger \
+				or not _armalion_source.armalion_base_floor_open(floor, _armalion_triggers):
+			return DENIED
+		return Vector4i(floor.get("support_ref", 0), layer, trigger, landing.y * 6400 + landing.x)
+	if actor.support_layer == 0:
+		if open: return same
+		if not _armalion_source.armalion_door_floor_open(patch, _armalion_triggers): return DENIED
+		if patch["surface"] == 29: return same
+		# 44DA65 / 46229A: the admitted exterior threshold selects the first child.
+		if not threshold or cell == from: return DENIED
+		var inside := _armalion_source.world_patch(cell, 1)
+		var trigger := _armalion_source.building_visibility(cell).x
+		if not _armalion_triggers.has_trigger(trigger) \
+				or not _armalion_source.armalion_door_floor_open(inside, _armalion_triggers):
+			return DENIED
+		return Vector4i(inside["support_ref"], 1, trigger, -1)
+	if not open: return DENIED
+	# 44DB7E / 4623BB: the outside apron clears an attached support.
+	if cell != from and patch["surface"] == 29:
+		var exterior := _armalion_source.world_patch(cell)
+		var trigger := _armalion_source.building_visibility(cell).x
+		if exterior.get("surface") == 29 and _armalion_triggers.has_trigger(trigger):
+			return Vector4i(0, 0, trigger, -1) if threshold \
+				and _armalion_source.armalion_door_floor_open(exterior, _armalion_triggers) else DENIED
+	return same
+
+
+func _armalion_landing(step: Vector4i, cell: Vector2i) -> Vector2i:
+	return cell if step.w < 0 else Vector2i(step.w % 6400, step.w / 6400)
+
+
+func _armalion_blocking_cell(hero: ActorState, id: int, support_ref: int) -> Variant:
+	if id == hero.id or id == hero.native_target_id: return null
+	var actor := registry.get_actor(id)
+	if actor.hp <= 0 or actor.support_ref != support_ref \
+			or actor.native_runtime.get("armalion_build") != _armalion_source.build:
+		return null
+	# December 41D180 exempts these creature types, including its mounts.
+	if _armalion_source.build == "2001-12-11" and (actor.native_type in [524, 530, 544] \
+			or (actor.native_type >= 550 and actor.native_type <= 558)):
+		return null
+	return actor.native_runtime.get("occupancy_cell")
+
+
+func _armalion_fresh_owners() -> bool:
+	return registry != null and items != null and registry.count() == 0 and items.count() == 0 \
+		and player_id == ActorRegistry.INVALID_ID and _content_identity.is_empty() and install.is_empty() \
+		and not native_source_context.has("armalion_build")
+
+
+## 493000/493360 runs the native view window independently of drawn ground.
+## Retained sectors do not dispatch again while their native marker is set.
+func update_armalion_december_sector_window(center: Vector2i) -> Dictionary:
+	var born := PackedInt64Array()
+	var retired := PackedInt64Array()
+	var errors := PackedStringArray()
+	var next := _armalion_source.december_sector_neighborhood(center) if _armalion_source != null else []
+	if next.is_empty():
+		errors.append("December view sector is not in the original world")
+		return {"born": born, "retired": retired, "errors": errors}
+	var previous: Array = native_source_context.get("armalion_sector_window", [])
+	var active: Dictionary = native_source_context.get_or_add("armalion_sector_hooks", {})
+	if previous == next:
+		return {"born": born, "retired": retired, "errors": errors}
+	for index in next.size():
+		var arriving: Vector2i = next[index]
+		if arriving != ArmalionSource.MISSING_SECTOR and not active.has(arriving):
+			_armalion_window_hook(arriving, true, active, born, retired, errors)
+		if index >= previous.size(): continue
+		var departing: Vector2i = previous[index]
+		if active.has(departing) and not next.has(departing):
+			_armalion_window_hook(departing, false, active, born, retired, errors)
+	native_source_context["armalion_sector_window"] = next
+	return {"born": born, "retired": retired, "errors": errors}
+
+
+func _armalion_window_hook(sector: Vector2i, entering: bool, active: Dictionary,
+		born: PackedInt64Array, retired: PackedInt64Array, errors: PackedStringArray) -> void:
+	var result := run_armalion_sector_hook(_armalion_source, sector, entering)
+	if not result["ok"]:
+		errors.append("%s: %s" % [sector, result["error"]])
+		return
+	if entering: active[sector] = true
+	else: active.erase(sector)
+	born.append_array(result["born"])
+	retired.append_array(result["retired"])
+
+
+## Source-dialect entry on an owned prototype registry. Gold sessions never
+## interpret Armalion lookups, even when a positive ID happens to match.
+func run_armalion_sector_hook(source: ArmalionSource, coordinates: Vector2i, entering := true) -> Dictionary:
+	var bound: String = native_source_context.get("armalion_build", "")
+	if registry == null or not _content_identity.is_empty() or not install.is_empty() \
+			or (bound.is_empty() and registry.count() != 0) \
+			or (not bound.is_empty() and bound != source.build):
+		return {"ok": false, "error": "Armalion sector has no matching world owner"}
+	var plan := ArmalionBootstrap.prepare_sector(source, coordinates,
+		native_source_context.get("armalion_lookup", {}), registry, entering,
+		native_source_context.get("armalion_quest_flags", {}))
+	if not plan["ok"]:
+		return plan
+	for birth: Dictionary in plan["actors"]:
+		if not birth["birth_facing"].has("degrees") or (items == null and not birth["equipment"].is_empty()):
+			return {"ok": false, "error": "Armalion birth lacks its original facing or shared worn-item owner"}
+	if plan["retired"].has(player_id):
+		return {"ok": false, "error": "an Armalion sector script may not retire the selected player"}
+	return _commit_armalion_births(source, plan, -1)
+
+
+func _commit_armalion_births(source: ArmalionSource, plan: Dictionary, crt_state: int) -> Dictionary:
+	var births: Array[Dictionary] = plan["actors"]
+	var retired: PackedInt64Array = plan["retired"]
+	if births.size() > ActorRegistry.MAX_ACTORS - registry.count() + retired.size():
+		return {"ok": false, "error": "Armalion births exceed the shared actor capacity"}
+	if not retired.is_empty():
+		if items != null:
+			for item: ItemInstances.Instance in items.all_instances():
+				if retired.has(item.owner_id): items.despawn(item.instance_id)
+		for id: int in retired: registry.despawn(id)
+	var born := PackedInt64Array()
+	for birth: Dictionary in births:
+		var life: Dictionary = birth["life"]
+		var world: Vector2i = birth["position"]
+		var id := registry.spawn(birth["type"], Movement.world_to_cell(world), life["hp"], life["hp_max"])
+		var actor := registry.get_actor(id)
+		actor.native_type = birth["type"]
+		var support: Dictionary = birth["support"]
+		actor.support_ref = support["ref"]
+		actor.support_layer = support["layer"]
+		var facing: Dictionary = birth["birth_facing"]
+		var initial_angle: float
+		if facing.has("random_max_degrees"):
+			crt_state = (214013 * crt_state + 2531011) & 0xffffffff
+			initial_angle = float((crt_state >> 16) & 0x7fff) * float(facing["random_max_degrees"]) / 32767.0
+		else:
+			initial_angle = facing["degrees"]
+		var angle := float(birth.get("facing_degrees", initial_angle))
+		actor.facing = Movement.heading_from_degrees(angle)
+		actor.native_movement.bind_native_position(world, actor.facing)
+		actor.native_runtime = {"armalion_build": source.build, "level": life["level"],
+			"model": birth["model"], "dialogue": birth.get("dialogue", 0),
+			"behaviour_event6": birth.get("behaviour_event6", []), "alliance": birth.get("alliance", [])}
+		if birth.has("on_death"):
+			actor.native_runtime["armalion_on_death"] = birth["on_death"]
+			native_source_context.get_or_add("armalion_death_watch", []).append(id)
+		if birth.has("character_settings"):
+			actor.native_runtime["armalion_character_settings"] = birth["character_settings"]
+		var equipment: Dictionary = birth["equipment"]
+		for slot: int in equipment:
+			var equipped := items.spawn_equipped_definition(equipment[slot]["type"], actor.id, slot)
+			assert(equipped != 0, "Armalion authored equipment lost its admitted owner/slot")
+		for definition: int in birth.get("inventory", PackedInt32Array()):
+			var bagged := items.spawn_inventory_definition(definition, actor.id)
+			assert(bagged != 0, "Armalion authored inventory lost its admitted owner")
+		_stamp_native_cell(actor, true)
+		born.append(id)
+	native_source_context["armalion_build"] = source.build
+	native_source_context["armalion_lookup"] = plan["lookup"]
+	if crt_state >= 0:
+		native_source_context["armalion_facing_rng_state"] = crt_state
+	return {"ok": true, "born": born, "retired": retired}
+
+
 ## Derives the new-game state at `spawn_cell`. `walk` may be null in
 ## renderless construction; the hero's own admission is not re-checked here
 ## because the composition root already resolved the cell against it --
@@ -1101,7 +3075,7 @@ static func new_game(install_path: String, spawn_cell: Vector2,
 		hero_path: String = "", template: String = "", difficulty: int = 0,
 		selected_campaign: String = "") -> GameSession:
 	var candidate: GameSession = _new_game_candidate(install_path, spawn_cell, hero_path, template, difficulty, selected_campaign)
-	if candidate.error.is_empty() and selected_campaign == "underworld":
+	if candidate.error.is_empty() and (selected_campaign == "underworld" or candidate.start_class == "type_npc_daemonin"):
 		var environment: Dictionary = preload("res://world/native_corpse_environment.gd").new_game(install_path)
 		if environment.has("error"):
 			candidate.error = str(environment["error"])
@@ -1228,12 +3202,16 @@ static func _new_game_candidate(install_path: String, spawn_cell: Vector2,
 	s.error = s._initialize_default_wear(actor.native_type)
 	if not s.error.is_empty():
 		return s
+	s.error = InventoryGrid.arrange(s.items, s.player_id, s._native_items, s._native_weapons)
+	if not s.error.is_empty():
+		return s
 	s.error = s.refresh_hero_movement()
 	s.player_cell = actor.cell
 	s._stamp_native_cell(actor, true)
 	return s
 
 func _initialize_default_wear(type: int) -> String:
+	var native_reference := registry.get_actor(player_id).native_reference
 	for key: Vector2i in DEFAULT_WEAR:
 		if key.x != type:
 			continue
@@ -1254,7 +3232,7 @@ func _initialize_default_wear(type: int) -> String:
 			return items.error
 		var reason := items.set_native_statistics(id, payload, [])
 		if reason == "":
-			reason = items.transfer(id, ItemInstances.Location.EQUIPPED, player_id, key.y)
+			reason = items.transfer(id, ItemInstances.Location.EQUIPPED, player_id, native_reference, key.y)
 		if reason != "":
 			return reason
 	return ""
@@ -1292,14 +3270,44 @@ func native_models() -> Sacred.Models:
 	_open_native_readers()
 	return _motion_models
 
-## The hero's equipped weapon definition for the taskbar weapon slot, 0 when
-## unarmed. Weapons sit in native slots 12/13 (_native_slot, category 5).
-func hero_weapon_definition() -> int:
-	for item: ItemInstances.Instance in items.all_instances():
-		if item.owner_id == player_id and item.location == ItemInstances.Location.EQUIPPED \
-				and item.slot in [13, 12] and _native_items != null and _native_items.category_of(item.definition_id) == 5:
-			return item.definition_id
-	return 0
+
+var _apparition_duration := 0.0
+
+
+func apparition_duration() -> float:
+	if _apparition_duration > 0.0: return _apparition_duration
+	var models := native_models()
+	if _native_items.native_definition_kind(917) != 12: return 0.0
+	var entry := models.index_of(QuestCast.APPARITION_MODEL)
+	if entry < 0: return 0.0
+	var motion := models.native_motion_entry(entry, 154)
+	if motion < 0: return 0.0
+	var textures := Sacred.Pak.new(install.path_join("pak/texture.pak"))
+	var texture := Sacred.TextureFormat.find_model_texture(textures, QuestCast.APPARITION_SKIN)
+	if texture < 0 or Sacred.TextureFormat.decode_texture(textures, texture, false) == null: return 0.0
+	# 848AB00: scale selector2 = 0.5; the control lasts twice the clip.
+	_apparition_duration = models.clip_length(motion) * 2.0
+	return _apparition_duration
+
+
+func apparition_age(row: Dictionary, clock_ms: int) -> float:
+	return float((clock_ms - int(row["clock_ms"])) & 0xffffffff) * 0.001
+
+
+func stargate_assets_available() -> bool:
+	if _stargate_assets_checked: return true
+	if native_items().native_definition_kind(NativeStargate.TYPE) != 12: return false
+	_stargate_images = NativeStargate.mount(Sacred.Pak.new(install.path_join("pak/texture.pak")))
+	_stargate_assets_checked = not _stargate_images.is_empty()
+	return _stargate_assets_checked
+
+
+func create_stargate(reference: int) -> bool:
+	if native_source_context.has(NativeStargate.KEY) or reference != native_next_reference: return false
+	_stargate_rng.randomize()
+	native_source_context[NativeStargate.KEY] = NativeStargate.create(_allocate_native_reference(), _stargate_rng)
+	return true
+
 
 func native_items() -> Sacred.Items:
 	_open_native_readers()
@@ -1342,11 +3350,19 @@ func refresh_hero_movement() -> String:
 	if _hero_items_revision == items.equipment_revision(player_id) and _hero_stats_level == hero_level \
 			and actor.native_profile_revision == items.equipment_revision(player_id) and not actor.native_profile.is_empty():
 		return ""
+	if actor.is_attached_rider():
+		return "mounted equipment or level changes require dismount"
 	_open_native_readers()
 	var profile := _derive_hero_profile(items, player_id, actor.native_type, actor.native_flags,
 		hero_base_attributes, hero_attribute_points, hero_skills, hero_level)
 	if profile.has("error"):
 		return str(profile["error"])
+	# An in-flight legacy action keeps its retained control: the routine hero
+	# refresh must not swap the live motion/queue or profile under it. The
+	# retirement boundary re-derives once the action is quiescent.
+	if actor.native_melee.active() and actor.native_motion != null \
+			and int(profile["hand_mode"]) != actor.native_motion.weapon_mode:
+		return ""
 	var first := int(profile["first"])
 	var second := int(profile["second"])
 	var stats: Dictionary = profile["stats"]
@@ -1417,7 +3433,8 @@ func bind_native_actor(actor: ActorState, type: int, first: int = 0, second: int
 
 func _configure_native_actor(actor: ActorState, type: int, percentage: int,
 		preference: int, first: int, second: int) -> String:
-	if not _native_creatures.has(type):
+	var mirror := ActorStats.is_daemon_mirror(type,actor.native_runtime)
+	if not _native_creatures.has(type) and not mirror:
 		return "native actor %d has no creature definition" % type
 	if _native_creatures.class_of(type) == 4:
 		return "mounted movement needs its actual HorseData selector and linked actor"
@@ -1436,12 +3453,15 @@ func _configure_native_actor(actor: ActorState, type: int, percentage: int,
 		if motion_error != "":
 			return motion_error
 	preference = motion.resolve_mode(preference)
-	var speeds := _native_creatures.speed(type)
+	var speeds := Vector2i(100,200) if mirror else _native_creatures.speed(type) # 82449F8 no-CIF ordinary branch.
 	var reason := actor.native_movement.configure(speeds.x, speeds.y,
 		percentage, 1.0, game_speed, preference)
 	if reason != "":
 		return reason
-	reason = actor.native_movement.configure_steering(_native_creatures.flags_of(type), false, 0)
+	var movement := actor.native_movement
+	# Refreshing the speed or equipment profile does not retire an action.
+	reason = movement.configure_steering(_native_creatures.flags_of(type), false, 0,
+		movement.state252, movement.substate254)
 	if reason != "" or not actor.native_movement.ready():
 		return reason if reason != "" else "native actor turning context is unavailable"
 	actor.native_type = type
@@ -1452,9 +3472,11 @@ func _configure_native_actor(actor: ActorState, type: int, percentage: int,
 	return ""
 
 func set_hero_rate_mode(mode: int) -> String:
-	var actor := registry.get_actor(player_id)
-	if actor == null or mode not in [1, 2]:
+	if mode not in [1, 2] or registry.get_actor(player_id) == null:
 		return "invalid player movement mode"
+	var actor := local_move_actor()
+	if actor == null:
+		return "" # An uncommitted pair cannot receive a gait change.
 	mode = actor.native_motion.resolve_mode(mode) if actor.native_motion != null else mode
 	if actor.native_movement.mode == mode:
 		return ""
@@ -1465,38 +3487,390 @@ func set_hero_rate_mode(mode: int) -> String:
 
 ## Commands enter here -- the one path. v1 carries movement, item
 ## pickup/drop. Combat/art commands arrive with B1/B2 through the same door.
-func move_command(goal: Vector2i) -> void:
+func _cancel_loot_approach() -> void:
+	_mount_approach_id = ActorRegistry.INVALID_ID
+	_collect_mode = -1
+	_collect_reaching = false
+	_collect_tried.clear()
+	pending_pickup_id = NO_PICKUP
+	pickup_motion = null
+	native_pending_currency_ref = 0
 	pending_container = {}
+
+## Local input follows a committed riding pair, never a one-sided actor link.
+func local_move_actor() -> ActorState:
+	var rider := registry.get_actor(player_id)
+	if rider == null or not rider.is_attached_rider():
+		return rider
+	var reference := int(rider.native_runtime.get("linked_ref", 0))
+	if reference <= 16 or rider.native_reference < 1 or rider.native_reference > 16:
+		return null
+	var horse := registry.get_actor(sim.focus_actor_id)
+	if not _native_alive(rider) or not _native_alive(horse) or horse.native_reference != reference \
+			or _native_creatures.class_of(horse.native_type) != 4 \
+			or (int(horse.native_runtime.get("flags512", 0)) & 8) == 0 \
+			or int(horse.native_runtime.get("linked_ref", 0)) != rider.native_reference \
+			or not horse.native_movement.is_horse or horse.native_movement.linked_ref != rider.native_reference \
+			or not horse.native_movement.positioned or not horse.native_movement.ready():
+		return null
+	return horse
+
+
+func is_mount_target(actor: ActorState) -> bool:
+	return _native_alive(actor) and actor.native_runtime.get("origin") == "authored" \
+		and actor.native_reference > 16 and _ambient_class_of(actor.native_type) == 4
+
+
+func request_mount_interaction(horse_id: int) -> Dictionary:
+	var horse := registry.get_actor(horse_id)
+	if not is_mount_target(horse):
+		return {"ok": false, "error": "That creature is not an authored mount."}
+	var rider := registry.get_actor(player_id)
+	if rider != null and rider.is_attached_rider():
+		var reason := dismount_on_ground() if local_move_actor() == horse else "Dismount before choosing another horse."
+		return {"ok": reason.is_empty(), "error": reason}
+	var approach := prepare_mount_approach(horse_id)
+	if approach.has("error"):
+		return {"ok": false, "error": approach["error"]}
+	if approach["within_reach"]:
+		var reason := mount_on_ground(horse_id)
+		return {"ok": reason.is_empty(), "error": reason}
+	if sim.path_window == null:
+		return {"ok": false, "error": "Mount approach requires the local path owner."}
+	var raw: Vector2i = approach["position"]
+	move_command(Movement.native_cell(raw), raw)
+	_mount_approach_id = horse_id
+	return {"ok": true, "queued": true}
+
+
+func _complete_mount_approach() -> void:
+	if _mount_approach_id == ActorRegistry.INVALID_ID:
+		return
+	var approach := prepare_mount_approach(_mount_approach_id)
+	if approach.get("within_reach", false):
+		var horse_id := _mount_approach_id
+		_mount_approach_id = ActorRegistry.INVALID_ID
+		var reason := mount_on_ground(horse_id)
+		if not reason.is_empty():
+			mount_refused.emit(reason)
+	elif approach.has("error") or (sim.pending_goal == PathWindow.NO_GOAL and not sim.path_window.has_goal()):
+		_stop_talk_movement()
+		mount_refused.emit(str(approach.get("error", "The horse's mount point is out of reach.")))
+
+
+## Read-only 81846D0 case-4 admission for a named-anchor local rider.
+func prepare_mount_approach(horse_id: int) -> Dictionary:
+	var rider := registry.get_actor(player_id)
+	var horse := registry.get_actor(horse_id)
+	if not _native_alive(rider) or not _native_alive(horse) or rider == horse \
+			or rider.native_reference < 1 or rider.native_reference > 16 or horse.native_reference <= 16 \
+			or not rider.native_movement.positioned or not horse.native_movement.positioned \
+			or (int(rider.native_runtime.get("flags512", 0)) & 0x14) != 0 \
+			or (int(horse.native_runtime.get("flags512", 0)) & 0x18) != 0 \
+			or int(horse.native_runtime.get("linked_ref", 0)) != 0:
+		return {"error": "mount approach requires two live unoccupied actors"}
+	if _ambient_class_of(horse.native_type) != 4 or horse.native_runtime.get("origin") != "authored" \
+			or not horse.native_runtime.get("creation_tags") is Array:
+		return {"error": "mount approach requires an authored class-4 horse"}
+	if rider.support_ref != horse.support_ref or rider.support_layer != horse.support_layer:
+		return {"error": "mount approach requires shared support"}
+	var baseline := ActorStats.authored_horse_movement(_native_balance, horse.native_runtime["creation_tags"])
+	if baseline.has("error"):
+		return baseline
+	if rider.native_type not in [1, 5, 6, 7, 309, 691, 693, 697] or not native_pose_anchor.is_valid():
+		return {"error": "mount approach needs its qualified rider and live pose"}
+	var anchor: Vector3 = native_pose_anchor.call(horse, "start_bone")
+	var raw := PlayerView.NativeActorShadow.anchored_dismount_position(
+		anchor, horse.native_movement.world_position, false)
+	if not raw.is_finite():
+		return {"error": "mount horse has no sampled start_bone"}
+	var position := Vector2i(raw)
+	return {"position": position, "horse_profile": baseline["profile"], "movement": baseline["movement"],
+		"within_reach": HandMode.raw_distance(rider.native_movement.world_position, position) <= 24}
+
+
+## Build both fixed-tick controls before writing either actor's slot18.
+func prepare_mount_controls(horse_id: int) -> Dictionary:
+	var approach := prepare_mount_approach(horse_id)
+	if not approach.get("within_reach", false):
+		return approach if approach.has("error") else {"error": "rider has not reached the mount anchor"}
+	var rider := registry.get_actor(player_id)
+	var horse := registry.get_actor(horse_id)
+	var body := _motion_models.index_of(_native_items.name_of(horse.native_type))
+	var game_speed := _native_balance.f32(1792)
+	var motion := ActorMotion.new()
+	var problem := motion.configure(_motion_models, body, 0, rider.native_movement.mode, game_speed, 1.0)
+	if not problem.is_empty():
+		return {"error": problem}
+	var mode := motion.resolve_mode(rider.native_movement.mode)
+	var movement := Movement.new()
+	var speeds := _native_creatures.speed(horse.native_type)
+	problem = movement.configure(speeds.x, speeds.y, int(approach["movement"]), 1.0, game_speed, mode)
+	if not problem.is_empty():
+		return {"error": problem}
+	problem = movement.configure_steering(_native_creatures.flags_of(horse.native_type), true, rider.native_reference)
+	if not problem.is_empty() or not movement.ready():
+		return {"error": "horse requires its native turn context"}
+	movement.bind_native_position(horse.native_movement.world_position, horse.facing)
+	if rider.native_motion == null:
+		return {"error": "mount requires the rider's authored motion owner"}
+	var riding := ActorMotion.new()
+	problem = riding.configure(_motion_models, rider.native_motion.model_entry,
+		rider.native_motion.weapon_mode, rider.native_movement.mode, game_speed, 1.0)
+	if problem.is_empty():
+		problem = riding.enter_riding_pose()
+	if not problem.is_empty():
+		return {"error": problem}
+	return {"motion": motion, "movement": movement, "rider_motion": riding}
+
+
+## Finish the base-ground mount approach for an unsaddled horse. Owned-saddle
+## stat recalculation and replacing another horse are separate native branches.
+func mount_on_ground(horse_id: int) -> String:
+	var controls := prepare_mount_controls(horse_id)
+	if controls.has("error"):
+		return str(controls["error"])
+	var rider := registry.get_actor(player_id)
+	var horse := registry.get_actor(horse_id)
+	if rider.support_ref != 0 or rider.support_layer != 0 \
+			or rider.native_runtime.get("horse_relation1384", 0) not in [0, horse.native_reference] \
+			or horse.native_runtime.get("horse_relation1384", 0) not in [0, rider.native_reference]:
+		return "mount requires base support and no other horse ownership relation"
+	for item: ItemInstances.Instance in items.all_instances():
+		if item.owner_id == horse_id and item.location == ItemInstances.Location.EQUIPPED:
+			return "mounted rider stats require the horse's equipped contributions"
+	var prepared_profiles: Array[Dictionary] = []
+	for body: ActorState in [rider, horse]:
+		var worn := _native_equipment(body)
+		if worn.has("error"):
+			return str(worn["error"])
+		var inputs := _profile_inputs(body, worn)
+		inputs["flags"] = (body.native_flags | 0x82) if body == rider else ((body.native_flags & ~0x90000000) | 0x80)
+		var level := hero_level if body == rider else int(inputs["level"])
+		var profile := _unsaddled_mount_profile(body.native_type, level, ambient.difficulty, worn, inputs, body == horse)
+		if profile.has("error"):
+			return str(profile["error"])
+		prepared_profiles.append(profile)
+	if prepared_profiles[0]["movement"] != rider.native_movement.percentage \
+			or prepared_profiles[1]["movement"] != controls["movement"].percentage \
+			or rider.hp_max <= 0 or horse.hp_max <= 0:
+		return "mount profile requires its committed movement rates and positive previous life"
+	_cancel_loot_approach()
 	cancel_talk()
 	cancel_attack(player_id)
-	_queue_move(goal)
+	rider.native_flags |= 0x82
+	horse.native_flags = (horse.native_flags & ~0x90000000) | 0x80
+	rider.native_runtime["flags"] = rider.native_flags
+	horse.native_runtime["flags"] = horse.native_flags
+	rider.native_runtime["flags512"] = int(rider.native_runtime["flags512"]) | 4
+	horse.native_runtime["flags512"] = int(horse.native_runtime["flags512"]) | 8
+	rider.native_runtime["linked_ref"] = horse.native_reference
+	horse.native_runtime["linked_ref"] = rider.native_reference
+	rider.native_runtime["horse_relation1384"] = horse.native_reference
+	horse.native_runtime["horse_relation1384"] = rider.native_reference
+	rider.native_motion = controls["rider_motion"]
+	horse.native_motion = controls["motion"]
+	horse.native_movement = controls["movement"]
+	for index in 2:
+		var body: ActorState = rider if index == 0 else horse
+		var profile := prepared_profiles[index]
+		var hp_maximum := int(profile["hp_max"])
+		body.hp = int(float(hp_maximum) * body.hp / body.hp_max)
+		body.hp_max = hp_maximum
+		body.native_runtime["hp_cache"] = body.hp
+		body.native_runtime["combat_arts"] = profile["combat_arts"]
+		body.native_profile = profile
+		body.native_profile_revision = items.equipment_revision(body.id)
+		body.native_profile_level = int(profile["level"])
+	player_hp = rider.hp
+	player_hp_max = rider.hp_max
+	rider.native_movement.stop()
+	rider.native_movement.local_target = Vector2(INF, INF)
+	rider.native_movement.bind_native_position(horse.native_movement.world_position, horse.facing)
+	rider.cell = horse.cell
+	rider.facing = horse.facing
+	rider.heading = Vector2.ZERO
+	horse.heading = Vector2.ZERO
+	rider.local_command_direct = false
+	horse.local_command_direct = false
+	rider.movement_phase = 0
+	horse.movement_phase = 0
+	sim.focus_actor_id = horse.id
+	sim.pending_goal_actor_id = ActorRegistry.INVALID_ID
+	sim.pending_goal = PathWindow.NO_GOAL
+	sim.point_destination_raw = PathWindow.NO_GOAL
+	sim.pending_goal_tick = -1
+	if sim.path_window != null:
+		sim.path_window.clear_goal()
+	_stamp_native_cell(rider)
+	player_cell = rider.cell
+	return ""
 
-func _queue_move(goal: Vector2i) -> void:
-	var actor := registry.get_actor(player_id)
+
+## Plan the named-bone release before any actor link or placement is changed.
+func prepare_dismount_release(release_pose: bool) -> Dictionary:
+	var rider := registry.get_actor(player_id)
+	var horse := local_move_actor()
+	if horse == null or horse == rider:
+		return {"error": "dismount requires a reciprocal riding pair"}
+	if rider.native_type not in [1, 5, 6, 7, 309, 691, 693, 697] \
+			or not native_pose_anchor.is_valid() or _source_event_adapter == null:
+		return {"error": "dismount requires a qualified rider and live release pose"}
+	var anchor: Vector3 = native_pose_anchor.call(horse, "start_bone")
+	var raw := PlayerView.NativeActorShadow.anchored_dismount_position(
+		anchor, horse.native_movement.world_position, release_pose)
+	if not raw.is_finite():
+		return {"error": "dismount horse has no sampled start_bone"}
+	var admission: Dictionary = _source_event_adapter.dismount_release(rider, Vector2i(raw))
+	if admission.get("open", false):
+		admission["position"] = Vector2i(raw)
+	return admission
+
+
+## Base-ground, nonanimated branch of 81846D0. Do not detach either body
+## until the release position and the rider's unlinked profile are admitted.
+func dismount_on_ground() -> String:
+	var rider := registry.get_actor(player_id)
+	var horse := local_move_actor()
+	if horse == null or horse == rider:
+		return "dismount requires a reciprocal riding pair"
+	if rider.support_ref != 0 or rider.support_layer != 0 \
+			or horse.support_ref != 0 or horse.support_layer != 0 or rider.hp_max <= 0:
+		return "dismount requires the qualified base-ground release branch"
+	var release := prepare_dismount_release(false)
+	if not release.get("open", false):
+		return str(release.get("error", "dismount landing is blocked"))
+	var equipment := _native_equipment(rider)
+	if equipment.has("error"):
+		return str(equipment["error"])
+	var inputs := _profile_inputs(rider, equipment)
+	inputs["linked_ref"] = 0
+	inputs["flags512"] = int(inputs["flags512"]) & ~0x14
+	inputs["flags695"] = int(inputs["flags695"]) & ~0x10
+	inputs["flags"] = rider.native_flags & ~0x82
+	var profile := ActorStats.native_profile(_native_creatures, rider.native_type, hero_level,
+		_native_balance, ambient.difficulty, equipment["equipped"], inputs)
+	if profile.has("error"):
+		return str(profile["error"])
+	var staged := ActorState.new()
+	staged.facing = Vector2(-horse.facing.y, horse.facing.x)
+	staged.native_movement.bind_native_position(release["position"], staged.facing)
+	var problem := _configure_native_actor(staged, rider.native_type, int(profile["movement"]),
+		rider.native_movement.mode, int(equipment["first"]), int(equipment["second"]))
+	if not problem.is_empty():
+		return problem
+	staged.cell = Movement.world_to_cell(staged.native_movement.world_position)
+	var horse_equipment := _native_equipment(horse)
+	if horse_equipment.has("error"):
+		return str(horse_equipment["error"])
+	var horse_inputs := _profile_inputs(horse, horse_equipment)
+	horse_inputs["flags"] = horse.native_flags & ~0x80
+	horse_inputs["flags512"] = int(horse_inputs["flags512"]) & ~0x18
+	horse_inputs["flags695"] = int(horse_inputs["flags695"]) & ~0x10
+	horse_inputs["linked_ref"] = 0
+	var horse_level := int(horse_inputs["level"])
+	var horse_profile := ActorStats.native_profile(_native_creatures, horse.native_type, horse_level,
+		_native_balance, ambient.difficulty, horse_equipment["equipped"], horse_inputs)
+	if horse_profile.has("error"):
+		return str(horse_profile["error"])
+	if horse_profile["hp_max"] != horse.hp_max:
+		return "dismount would change the horse's maximum life"
+	horse_inputs.erase("art_definitions")
+	horse_inputs.erase("art_skill_targets")
+	horse_inputs["combat_arts"] = horse_profile["combat_arts"]
+	var parked := ActorState.new()
+	parked.native_movement.bind_native_position(horse.native_movement.world_position, horse.facing)
+	horse_inputs["motion_admission_error"] = _configure_native_actor(parked, horse.native_type,
+		int(horse_profile["movement"]), 1, int(horse_equipment["first"]), int(horse_equipment["second"]))
+	if horse_inputs["motion_admission_error"] == "":
+		return "dismount cannot release a horse into an unqualified autonomous controller"
+	var maximum := int(profile["hp_max"])
+	var life := int(float(maximum) * float(rider.hp) / float(rider.hp_max) + 0.5)
+	inputs["hp_cache"] = life
+	inputs.erase("art_definitions")
+	inputs.erase("art_skill_targets")
+	inputs["combat_arts"] = profile["combat_arts"]
+	# Commit both relations and restore the rider as the independently moving body.
+	rider.native_flags = inputs["flags"]
+	rider.native_runtime = inputs
+	rider.native_profile = profile
+	rider.native_profile_revision = items.equipment_revision(rider.id)
+	rider.native_profile_level = hero_level
+	rider.hp_max = maximum
+	rider.hp = life
+	rider.native_movement = staged.native_movement
+	rider.native_motion = staged.native_motion
+	rider.cell = staged.cell
+	rider.facing = staged.facing
+	horse.native_flags = horse_inputs["flags"]
+	horse.native_runtime = horse_inputs
+	horse.native_profile = horse_profile
+	horse.native_profile_revision = items.equipment_revision(horse.id)
+	horse.native_profile_level = horse_level
+	horse.native_movement = parked.native_movement
+	horse.native_motion = null
+	horse.direct_movement = false
+	horse.movement_phase = 0
+	horse.heading = Vector2.ZERO
+	horse.local_command_direct = false
+	rider.heading = Vector2.ZERO
+	rider.local_command_direct = false
+	sim.focus_actor_id = rider.id
+	native_source_context["engine_focus_reference"] = rider.native_reference
+	sim.pending_goal_actor_id = ActorRegistry.INVALID_ID
+	sim.pending_goal = PathWindow.NO_GOAL
+	sim.point_destination_raw = PathWindow.NO_GOAL
+	sim.pending_goal_tick = -1
+	if sim.path_window != null:
+		sim.path_window.clear_goal()
+	_stamp_native_cell(rider, true)
+	player_cell = rider.cell
+	player_hp = life
+	player_hp_max = maximum
+	return ""
+
+
+func move_command(goal: Vector2i, raw: Vector2i = PathWindow.NO_GOAL) -> void:
+	var actor := local_move_actor()
+	if actor == null:
+		return
+	_cancel_loot_approach()
+	cancel_talk()
+	cancel_attack(player_id)
+	_queue_move(goal, raw, actor.id)
+
+func _queue_move(goal: Vector2i, raw: Vector2i = PathWindow.NO_GOAL, owner_id: int = 0) -> void:
+	if owner_id == 0:
+		owner_id = player_id
+	var actor := registry.get_actor(owner_id)
 	if actor != null:
 		actor.heading = Vector2.ZERO
 		actor.local_command_direct = false
 		actor.native_movement.local_target = Vector2(INF, INF)
-	sim.pending_goal_actor_id = player_id
+	sim.pending_goal_actor_id = owner_id
 	sim.pending_goal = goal
+	sim.point_destination_raw = raw
 	sim.pending_goal_tick = -1
 
 
 ## Direct button-lifetime input is local collision-swept steering, not a
 ## retained destination. Hardware button state belongs to the input owner.
 func steer_command(heading: Vector2, target: Vector2 = Vector2(INF, INF)) -> void:
+	var actor := local_move_actor()
+	if actor == null:
+		return
+	_cancel_loot_approach()
 	cancel_talk()
 	cancel_attack(player_id)
 	sim.pending_goal_actor_id = ActorRegistry.INVALID_ID
 	sim.pending_goal = PathWindow.NO_GOAL
+	sim.point_destination_raw = PathWindow.NO_GOAL
 	sim.pending_goal_tick = -1
 	if sim.path_window != null:
 		sim.path_window.clear_goal()
-	var actor := registry.get_actor(player_id)
-	if actor != null:
-		actor.heading = heading
-		actor.local_command_direct = true
-		actor.native_movement.local_target = target
+	actor.heading = heading
+	actor.local_command_direct = true
+	actor.native_movement.local_target = target
 
 func end_steering() -> void:
 	steer_command(Vector2.ZERO)
@@ -1546,8 +3920,6 @@ func award_xp(amount: int) -> void:
 	actor.native_runtime["hp_cache"] = actor.hp_max
 	player_hp = actor.hp
 	player_hp_max = actor.hp_max
-	native_transitions.append({"kind": "level_up", "previous": previous_level, "level": new_level,
-		"free_skill_points": hero_skill_points, "learn_points": new_learn})
 
 
 ## A genuine lethal hero enters the same native corpse owner. Recovery requires
@@ -1591,6 +3963,27 @@ func pickup_item(instance_id: int, by_actor: int = player_id) -> String:
 	var ready := _pickup_ready(actor, i)
 	if ready.has("error"): return str(ready["error"])
 	if not ready["ready"]: return "native pickup approach/admission is not complete"
+	return _take_ground_item(i, actor)
+
+
+func _take_ground_item(i: ItemInstances.Instance, actor: ActorState) -> String:
+	if i.source_flags & 0x10: return "native item is not available for pickup"
+	var instance_id := i.instance_id
+	var by_actor := actor.id
+	var counted := by_actor == player_id and i.definition_id == QuestCast.GLORB_ITEM \
+		and (i.source_flags & 0x400000) == 0 and native_source_context.has(QuestCast.GLORB_PICKUP)
+	if counted or i.native_state.has("quest_ground_offset"):
+		var take := "eq_12" if counted else _ground_quest_take(i)
+		if dialogue_runtime == null or by_actor != player_id or take.is_empty():
+			return "quest object has no valid hero Take binding"
+		var proc: Dictionary = dialogue_runtime.table.procedure(take)
+		if not dialogue_runtime._run_named_event(proc, by_actor): return dialogue_runtime.last_error
+		if counted: native_source_context.erase(QuestCast.GLORB_PICKUP)
+		var quest_items: Dictionary = actor.native_runtime.get_or_add("main_quest_items", {})
+		quest_items[i.definition_id] = i.definition_id
+		items.despawn(instance_id)
+		loot_dirty = true
+		return ""
 	var translation: Dictionary = _source_item_adapter.class_translation(actor.native_type, i.definition_id)
 	if translation.has("error"): return str(translation["error"])
 	var acquired_definition := int(translation["translation"])
@@ -1605,23 +3998,56 @@ func pickup_item(instance_id: int, by_actor: int = player_id) -> String:
 	var auto_equip := slot >= 0 and (int(actor.native_runtime["flags512"]) & 0x600000) == 0
 	if auto_equip:
 		for current: ItemInstances.Instance in items.all_instances():
-			if current.owner_id == by_actor and current.location == ItemInstances.Location.EQUIPPED and current.slot == slot:
+			if current.owner_id == by_actor and current.location == ItemInstances.Location.EQUIPPED \
+					and _occupies_equip_slot(i.definition_id, slot, current):
 				auto_equip = false
+				break
 	if auto_equip and _native_items.category_of(i.definition_id) == 5:
 		var equipment := _native_equipment(actor)
 		auto_equip = int(equipment["first"]) == 0 and int(equipment["second"]) == 0
-	staged.transfer(instance_id, ItemInstances.Location.EQUIPPED if auto_equip else ItemInstances.Location.INVENTORY,
-		by_actor, slot if auto_equip else -1)
+	var move_error := staged.transfer(instance_id, ItemInstances.Location.EQUIPPED if auto_equip else ItemInstances.Location.INVENTORY,
+		by_actor, actor.native_reference, slot if auto_equip else -1)
+	if not move_error.is_empty(): return move_error
 	var incoming := staged.instance(instance_id)
 	incoming.source_flags = (incoming.source_flags & ~0x20) | 0x4000
-	incoming.source_relation = actor.native_reference if auto_equip else 0
-	incoming.native_state["inventory_owner_ref"] = 0 if auto_equip else actor.native_reference
 	if acquired_definition != 0 and acquired_definition != 32352:
 		staged.remap_definition(instance_id, acquired_definition)
 	var problem := _commit_item_container(actor, staged)
 	if problem.is_empty() and by_actor == player_id:
-		item_picked_up.emit()
+		var tint := Color(0xffff80ff) if admitted else Color.RED
+		if _native_items.always_collect(i.definition_id) or (i.source_flags & 0x800) != 0:
+			tint = Color(0xff80ffff)
+		_announce_pickup(item_label(incoming), actor, tint)
 	return problem
+
+
+func _announce_pickup(text: String, actor: ActorState, tint: Color, gold := false) -> void:
+	if not text.is_empty():
+		item_picked_up.emit(text, actor.native_movement.world_position, actor.support_layer, tint, gold)
+
+
+func item_label(item: ItemInstances.Instance) -> String:
+	var realization: Dictionary = item.native_state.get("realization", {})
+	var name_roll: Dictionary = realization.get("source_name_roll", {})
+	var reference := int(realization.get("name_reference", 0))
+	if reference != 0:
+		return _pickup_resource(reference)
+	if not name_roll.is_empty():
+		if _hud_resources == null:
+			_hud_resources = Sacred.Resources.new(install.path_join("scripts/us/global.res"))
+		var candidate := int(name_roll.get("resource_candidate", 0))
+		var text := _pickup_resource(candidate) if candidate != 0 else ""
+		if not text.is_empty(): return text
+		var key := str(name_roll.get("generated_key", ""))
+		if not key.is_empty():
+			for suffix in range(int(name_roll.get("suffix", 0)), 0, -1):
+				text = _hud_resources.by_name(key + str(suffix))
+				if not text.is_empty(): return Sacred.Resources.presentation_text(text)
+			text = _hud_resources.by_name(key)
+			if not text.is_empty(): return Sacred.Resources.presentation_text(text)
+		text = _hud_resources.by_name(str(name_roll.get("fallback", "")))
+		if not text.is_empty(): return Sacred.Resources.presentation_text(text)
+	return definition_label(item.definition_id)
 
 
 ## C2 command: an actor drops an owned instance onto the ground at `cell`.
@@ -1635,18 +4061,134 @@ func drop_item(instance_id: int, cell: Vector2i, by_actor: int = player_id) -> S
 		return "instance %d is not carried" % instance_id
 	if i.owner_id != by_actor:
 		return "instance %d is not owned by actor %d" % [instance_id, by_actor]
+	if i.definition_id in InventoryGrid.COSMETIC_HAIR:
+		return "Hair is part of the character's appearance."
 	var actor := registry.get_actor(by_actor)
 	if actor == null or cell != Movement.native_cell(actor.native_movement.world_position):
 		return "drop requires the owner's actual native ground position"
 	var staged := _stage_items()
 	staged.restore_next_id(items.next_id())
-	var reason := staged.transfer(instance_id, ItemInstances.Location.GROUND, 0, -1, cell)
+	var reason := staged.transfer(instance_id, ItemInstances.Location.GROUND, 0, 0, -1, cell)
+	if reason != "": return reason
+	reason = _admit_item_container(actor, staged)
 	if reason != "": return reason
 	var position := actor.native_movement.world_position
-	reason = staged.set_ground_source(instance_id, Vector3i(position.x, position.y, 0),
-		actor.support_layer, actor.support_ref, {})
+	var raw := Vector3i(position.x, position.y, 0)
+	var placement := {"launch_height": 60.0,
+		"linear_impulse": Vector3((ambient.draw() % 201 - 100) * 10, (ambient.draw() % 201 - 100) * 10, 150),
+		"angular_impulse": Vector3(ambient.draw() % 31 - 15, ambient.draw() % 31 - 15, ambient.draw() % 31 - 15)}
+	var flight := GroundLootMotion.launch(placement, raw, actor.support_ref, sim.interior)
+	if not flight.is_empty():
+		placement["flight"] = flight
+		raw = GroundLootMotion.raw_position(flight)
+	reason = staged.set_ground_source(instance_id, raw, actor.support_layer, actor.support_ref, placement)
 	if reason != "": return reason
-	return _commit_item_container(actor, staged)
+	_ground_motion_active = _ground_motion_active or not flight.is_empty()
+	return _publish_item_container(actor, staged)
+
+
+func prepare_quest_ground(definition: int, cell: Vector2i, offset: int, admission: Dictionary) -> Dictionary:
+	if sim.interior == null or not _ground_quest_category(definition) or offset < 0 \
+			or not Rect2i(0,0,6400,6400).has_point(cell) or sim.interior.cell_data(cell).size() != Sacred.CELL:
+		return {"error": "quest object lacks a valid authored ground placement"}
+	var support := sim.interior.initial_support_ref(cell, definition, 0)
+	return _stage_quest_ground(definition, Movement.cell_center(cell), 1 if support != 0 else 0, support, offset, admission)
+
+
+func prepare_quest_ground_at_hero(definition: int, offset: int, admission: Dictionary) -> Dictionary:
+	var hero := registry.get_actor(player_id)
+	if not _native_alive(hero) or not hero.native_movement.positioned or sim.interior == null:
+		return {"error": "quest object requires a positioned living hero"}
+	var raw := hero.native_movement.world_position
+	var cell := Movement.native_cell(raw)
+	if not Rect2i(0, 0, 6400, 6400).has_point(cell) \
+			or not sim.interior.support_is_valid(hero.support_ref, hero.support_layer) \
+			or sim.interior.cell_data(cell, hero.support_ref).size() != Sacred.CELL:
+		return {"error": "quest object lacks the hero's mounted ground support"}
+	return _stage_quest_ground(definition, raw, hero.support_layer, hero.support_ref, offset, admission)
+
+func prepare_mine_glyph(owner: ActorState, definition: int, offset: int, admission: Dictionary) -> Dictionary:
+	if not owner.native_movement.positioned or sim.interior == null:
+		return {"error":"quest glyph requires its positioned body"}
+	var raw := owner.native_movement.world_position
+	if not sim.interior.support_is_valid(owner.support_ref, owner.support_layer) \
+			or sim.interior.cell_data(Movement.native_cell(raw), owner.support_ref).size() != Sacred.CELL:
+		return {"error":"quest glyph lacks its owner's mounted ground support"}
+	return _stage_quest_ground(definition, raw, owner.support_layer, owner.support_ref, offset, admission)
+
+
+func _stage_quest_ground(definition: int, raw: Vector2i, layer: int, support: int,
+		offset: int, admission: Dictionary) -> Dictionary:
+	var row := _native_items.weapon_row_of(definition)
+	if _native_weapons.type_at(row) != definition: return {"error": "quest object lacks its source item descriptor"}
+	var reference := int(admission["next_reference"])
+	if reference >= 0x7fffffff: return {"error": "quest object exhausted native references"}
+	var staged := _stage_items(admission["items"])
+	var id := staged.import_record({"definition_id": definition, "source_ref": reference,
+		"source_type": definition, "source_flags": 0x801, "source_relation": support,
+		"native_inline": _native_weapons.native_payload(row), "native_modifiers": [],
+		"native_state": {"quest_ground_offset": offset}}, ItemInstances.Location.GROUND, 0)
+	if id == 0: return {"error": staged.error}
+	var reason := staged.set_ground_source(id, Vector3i(raw.x, raw.y, 0), layer, support, {})
+	if not reason.is_empty(): return {"error": reason}
+	admission["items"] = staged
+	admission["next_reference"] = reference + 1
+	return {"items": staged, "reference": reference}
+
+
+func _ground_quest_category(definition: int) -> bool:
+	var category := _native_items.category_of(definition)
+	return category == 15 or (definition == 6081 and category == 9 and campaign.is_empty() and start_class == START_CLASS)
+
+
+func _ground_quest_take(item: ItemInstances.Instance) -> String:
+	if dialogue_runtime == null or item.location != ItemInstances.Location.GROUND \
+			or item.owner_id != 0 or (item.source_flags & 0x801) != 0x801 \
+			or not _ground_quest_category(item.definition_id): return ""
+	var offset: Variant = item.native_state.get("quest_ground_offset")
+	var code: PackedByteArray = dialogue_runtime.code
+	if not offset is int or offset < 0 or offset > code.size() - 4: return ""
+	var length := code.decode_u16(offset + 2)
+	if length < 4 or offset + length > code.size() or code.decode_u16(offset) != ScriptVM.OP_CREATE_OBJECT: return ""
+	var records: Array = dialogue_runtime.vm.decode(code, offset, length)
+	if records.size() != 1: return ""
+	var binding := QuestCast.ground_quest_binding(records[0]["args"])
+	if offset in [63054, 65219]:
+		binding = quest_log.mine_glyph_binding(records[0]["args"], offset)
+		return binding.get("take", "") if binding.get("definition") == item.definition_id else ""
+	if binding.is_empty() and item.definition_id == 6081:
+		binding = QuestCast.whisky_binding(records[0]["args"], offset)
+	if binding.is_empty() and item.definition_id == 6082 and campaign.is_empty() and start_class == START_CLASS \
+			and QuestCast.is_self_bound_elf_item(records[0]["args"], offset):
+		return "take2301" if not dialogue_runtime.table.procedure("take2301").is_empty() else ""
+	if binding.get("definition") != item.definition_id: return ""
+	if binding["point"] is Vector2i and binding["point"] != item.cell: return ""
+	return binding["take"] if not dialogue_runtime.table.procedure(binding["take"]).is_empty() else ""
+
+
+func _script_ground_rune(definition: int, apply: bool) -> bool:
+	var hero := registry.get_actor(player_id)
+	if not _native_alive(hero) or not hero.native_movement.positioned or sim.walk == null \
+			or hero.support_layer < 0 or hero.support_layer > 15 \
+			or native_next_reference >= 0x7fffffff or _native_items.native_definition_kind(definition) != 28:
+		return false
+	var position := hero.native_movement.world_position
+	var cell := Movement.native_cell(position)
+	if not sim.walk.is_open_at_support(cell.x, cell.y, hero.support_ref, hero.support_layer):
+		return false
+	# 828A268 uses raw CPOS, and the kind-28 constructor copies without realization.
+	var inline := _native_weapons.native_payload(_native_items.weapon_row_of(definition))
+	if inline.size() != 130: return false
+	if not apply: return true
+	var id := items.import_record({"definition_id": definition, "source_type": definition,
+		"source_ref": native_next_reference, "source_flags": 0x800 if (_native_items.draw_flags(definition) & 0x01000000) != 0 else 0,
+		"source_relation": hero.support_ref,
+		"native_inline": inline, "native_modifiers": []}, ItemInstances.Location.GROUND, 0)
+	if id == 0: return false
+	_allocate_native_reference()
+	items.set_ground_source(id, Vector3i(position.x, position.y, 0), hero.support_layer, hero.support_ref, {})
+	loot_dirty = true
+	return true
 
 
 ## C2, arrival-based pickup: clicking an item's cell routes a WALK to that
@@ -1655,6 +4197,11 @@ func drop_item(instance_id: int, cell: Vector2i, by_actor: int = player_id) -> S
 ## composition root after each sim advance) completes it.
 const NO_PICKUP := 0
 var pending_pickup_id: int = NO_PICKUP
+var pickup_animation_enabled := true
+var pickup_motion: ActorMotion
+var _collect_mode := -1
+var _collect_reaching := false
+var _collect_tried: Dictionary[int, bool] = {}
 
 
 func request_pickup(instance_id: int) -> String:
@@ -1665,7 +4212,9 @@ func request_pickup(instance_id: int) -> String:
 		return "instance %d is not on the ground" % instance_id
 	if not i.native_state.has("ground"):
 		return "pickup needs the source raw ground position/support"
-	move_command(Vector2i(i.cell.x, i.cell.y))
+	var ground: Dictionary = i.native_state["ground"]
+	var at: Vector3i = ground["position"]
+	move_command(i.cell, Vector2i(at.x, at.y))
 	pending_pickup_id = instance_id
 	native_pending_currency_ref = 0
 	return ""
@@ -1680,6 +4229,7 @@ var opened_containers: Dictionary = {}
 ## are not wired; both stay at retail's 1.0 default.
 const CALENDAR_RATE := 24.0
 var day_seconds: float = 8.0 * 3600.0
+var weather_seconds := 0.0
 ##82BDD56/82BDD8A: user's map waypoint, native world XY (zero clears).
 var map_waypoint_world := Vector2i.ZERO
 
@@ -1696,6 +4246,16 @@ func map_visibility() -> MapVisibility:
 		_map_visibility.load_brushes(install,native_items())
 	return _map_visibility
 
+func map_region(sector: Vector2i) -> int:
+	if _native_sectors == null or _native_sectors.index_of(sector.x, sector.y) < 0:
+		return -1
+	return _native_sectors.region(sector.x, sector.y)
+
+
+func discovered_map_regions() -> Dictionary:
+	return native_source_context[REGION_DISCOVERY].duplicate()
+
+
 func _reveal_map() -> void:
 	var hero := registry.get_actor(player_id)
 	if not _native_alive(hero) or install.is_empty(): return
@@ -1704,7 +4264,9 @@ func _reveal_map() -> void:
 		error = map.error
 		return
 	var cell := Movement.native_cell(hero.native_movement.world_position)
-	var environment := _native_sectors.native_environment_metadata(Vector2i(cell.x/64,cell.y/64))
+	var sector := Vector2i(cell.x / 64, cell.y / 64)
+	if not explored_map_cells.has(sector): explored_map_cells.append(sector)
+	var environment := _native_sectors.native_environment_metadata(sector)
 	if environment.has("error"):
 		error = str(environment["error"])
 		return
@@ -1713,25 +4275,122 @@ func _reveal_map() -> void:
 	var mode := 2 if environment["interior40252"] else (1 if minute < 200 or minute > 1340 else 0)
 	map.reveal(cell,mode)
 
+static func _script_calendar_minute(calendar: Dictionary) -> int:
+	return int(calendar["elapsed_days"]) * 1440 + int(calendar["hour32"]) * 60 + int(calendar["minute34"])
+
+func _schedule_script_timer(id: int, delay: int, procedure: String) -> void:
+	# 080F5EB2 replaces an existing timer in place; new IDs append.
+	var timers: Array = native_source_context.get_or_add("script_timers", [])
+	var entry := {"id": id, "delay": delay, "start": _script_calendar_minute(native_source_context["corpse_environment"]),
+		"procedure": procedure}
+	for i in timers.size():
+		if timers[i]["id"] == id:
+			timers[i] = entry
+			return
+	timers.append(entry)
+
+func _delete_script_timer(id: int) -> void:
+	var timers: Array = native_source_context.get("script_timers", [])
+	for i in timers.size():
+		if timers[i]["id"] != id: continue
+		timers[i] = timers[-1]
+		timers.pop_back()
+		return
+
+
+func _run_due_script_timers(minute: int) -> void:
+	if dialogue_runtime == null or not native_source_context.has("script_timers"):
+		return
+	var timers: Array = native_source_context["script_timers"]
+	var i := 0
+	while i < timers.size():
+		var entry: Dictionary = timers[i]
+		if minute - int(entry["start"]) < int(entry["delay"]):
+			i += 1
+			continue
+		var procedure: Dictionary = dialogue_runtime.table.procedure(entry["procedure"])
+		var quest := int(procedure["quest"])
+		if not quest_log.is_done(quest) and not quest_log.is_failed(quest):
+			var was_live := quest_log.source_live_births
+			if campaign.is_empty() and start_class == START_CLASS and entry["id"] == 500202 \
+					and quest == 5002 and procedure.get("name") == "timer2_5002" \
+					and procedure.get("offset") == 130783 and procedure.get("length") == 192:
+				quest_log.source_live_births = true
+			if campaign == "underworld" and entry["id"] == 9 and procedure.get("name") == "tor_beschworen2" \
+					and procedure.get("offset") == 361114 and procedure.get("length") == 238:
+				quest_log.source_live_births = true
+			if quest_log.owns_class_opening("type_npc_daemonin") and entry["id"] == 1 \
+					and quest == 1 and procedure.get("name") == "HQANIM_02" \
+					and procedure.get("offset") == 1700648 and procedure.get("length") == 286:
+				quest_log.source_live_births = true
+			var ran: bool = dialogue_runtime._run_named_event(procedure, 0)
+			quest_log.source_live_births = was_live
+			if not ran:
+				error = "calendar timer %d: %s" % [entry["id"], dialogue_runtime.last_error]
+				return
+		# 080F55B4 retires by ID after dispatch, swapping the tail into its slot.
+		_delete_script_timer(int(entry["id"]))
+		i = 0
+	if timers.is_empty():
+		native_source_context.erase("script_timers")
+
+
 func _advance_calendar() -> void:
-	if sim != null:
+	weather_seconds += sim.last_elapsed
+	var calendar: Dictionary = native_source_context.get("corpse_environment", {})
+	if calendar.is_empty():
 		day_seconds = fmod(day_seconds + sim.last_elapsed * CALENDAR_RATE, 86400.0)
+		return
+	var advanced := preload("res://world/native_corpse_environment.gd").advance(calendar, sim.last_elapsed)
+	if advanced.has("error"):
+		error = advanced["error"]
+		return
+	var before := _script_calendar_minute(calendar)
+	calendar = advanced["state"]
+	native_source_context["corpse_environment"] = calendar
+	day_seconds = calendar["hour32"] * 3600 + calendar["minute34"] * 60 + calendar["second36"] \
+		+ Sacred.Common.float64_value(calendar["fraction40"])
+	var minute := _script_calendar_minute(calendar)
+	if minute != before:
+		_run_due_script_timers(minute)
+
+## 819C0BE / 819ACFE, current player's light in the admitted scene.
+func hero_light_radius(indoor: bool, solar: int) -> int:
+	var hero := registry.get_actor(player_id)
+	var radius := 200 if indoor else 1000 - 700 * solar / 255
+	if not indoor and hero.native_type in [5, 7]: radius *= 2
+	for item in items.all_instances():
+		if item.owner_id == player_id and item.location == ItemInstances.Location.EQUIPPED \
+				and item.definition_id in [5632, 5633]:
+			radius += radius / 2
+			break
+	return int(radius * (1.0 + 0.01 * _source_item_query(hero, 865)))
 
 ## The taskbar compass targets relative to the hero, native world units.
 ## Retail (sub_82BCF84): slot 0 is the active MAIN quest (number <= 100),
 ## slot 1 the active SIDE quest (> 99, excluding 9000..9499), whose marker
 ## fades out over the last 255 units of its radius (record+32).
-## Active quest identities are retained by ActivateQuest117 (8296D96), not
-## inferred from the latest compass update. Completed quests do not emit.
+## StartQuest and ActivateQuest117 select the compass identity; setting a
+## compass position alone does not. Completed quests do not emit.
+const VALOR_GROUP_COMPASS := "valor_group_compass"
+const VALOR_GROUP_COMPASS_MS := 60000
+
 func compass_slots() -> Dictionary:
-	var out := {"main":null, "side":null, "side_alpha":0.0, "waypoint":null}
+	var out := {"main":null, "side":null, "side_alpha":0.0, "waypoint":null, "temporary":null}
 	var hero := registry.get_actor(player_id)
 	if hero == null or quest_log == null: return out
 	if map_waypoint_world != Vector2i.ZERO:
 		out["waypoint"] = Vector2(map_waypoint_world-hero.native_movement.world_position)
+	if native_source_context.has(VALOR_GROUP_COMPASS) \
+			and not _valor_compass_expired(native_source_context[VALOR_GROUP_COMPASS], ambient.clock_ms):
+		var temporary: Dictionary = native_source_context[VALOR_GROUP_COMPASS]
+		var reference: int = temporary["reference"]
+		var member := _actor_by_source_reference(reference) if reference > 0 else null
+		if member != null:
+			out["temporary"] = Vector2(member.native_movement.world_position - hero.native_movement.world_position)
 	for slot: String in ["main","side"]:
 		var quest := quest_log.active_main_quest if slot == "main" else quest_log.active_side_quest
-		if quest < 0 or quest_log.is_done(quest): continue
+		if quest < 0 or quest_log.is_done(quest) or quest_log.is_failed(quest): continue
 		if slot == "main" and quest > 100: continue
 		if slot == "side" and (quest <= 99 or quest > 8999 and quest <= 9499): continue
 		var entry: Dictionary = quest_log.quest_targets.get(quest,{})
@@ -1753,20 +4412,160 @@ func compass_slots() -> Dictionary:
 
 ## {trigger, type, kind, cell} while the hero walks to a clicked container.
 var pending_container: Dictionary = {}
+var active_hero_chest: Dictionary = {}
+const HERO_CHEST := 5200
+const CHEST_INVENTORY := 17
+
+func transfer_chest_item(id: int, withdraw: bool) -> String:
+	var hero := registry.get_actor(player_id)
+	if active_hero_chest.is_empty() or not game_active or not _native_alive(hero) \
+			or active_hero_chest["layer"] != hero.support_layer or HandMode.raw_distance(
+				hero.native_movement.world_position, Movement.cell_center(active_hero_chest["cell"])) > CONTAINER_REACH:
+		return "No hero chest within reach."
+	var item := items.instance(id)
+	var origin := ItemInstances.Location.HERO_CHEST if withdraw else ItemInstances.Location.INVENTORY
+	if item == null or item.owner_id != player_id or item.location != origin or item.definition_id in InventoryGrid.COSMETIC_HAIR:
+		return "Item is not in the selected container."
+	var dest := ItemInstances.Location.INVENTORY if withdraw else ItemInstances.Location.HERO_CHEST
+	var staged := _stage_items(items)
+	var reason := staged.transfer(id, dest, player_id, hero.native_reference if withdraw else CHEST_INVENTORY)
+	if reason.is_empty(): reason = InventoryGrid.arrange(staged, player_id, _native_items, _native_weapons, dest)
+	if reason.is_empty():
+		staged.revision = items.revision + 1
+		items = staged
+	return reason
 const CONTAINER_REACH := 100
 
-## Walk to an authored container and open it on arrival. `record` is the
-## startcode opcode-8 record (model/type, cell, trigger, kind procedure).
+func region_chest_reference() -> int:
+	if sim.interior == null or sim.interior.triggers == null: return 0
+	return sim.interior.triggers.script_trigger_reference(QuestCast.REGION_CHEST_TRIGGER)
+
+
+func region_chest() -> Dictionary:
+	var reference := region_chest_reference()
+	if reference <= 16: return {}
+	return {"cell": QuestCast.REGION_CHEST_CELL, "layer": 0, "model": QuestCast.REGION_CHEST_TYPE,
+		"trigger": QuestCast.REGION_CHEST_TRIGGER, "kind": QuestCast.REGION_CHEST_CALLBACK, "reference": reference}
+
+func daemon_opening_chest(trigger: String = QuestCast.DAEMON_CHEST_TRIGGER) -> Dictionary:
+	if trigger not in [QuestCast.DAEMON_CHEST_TRIGGER,QuestCast.DAEMON_INNER_CHEST] \
+			or not quest_log.owns_class_opening("type_npc_daemonin") or sim.interior == null or sim.interior.triggers == null: return {}
+	var reference := sim.interior.triggers.script_trigger_reference(trigger)
+	if reference <= 16: return {}
+	return {"cell":QuestCast.DAEMON_INNER_CELL if trigger == QuestCast.DAEMON_INNER_CHEST else QuestCast.DAEMON_CHEST_CELL,
+		"layer":0,"model":QuestCast.DAEMON_CHEST_TYPE,
+		"trigger":trigger,"kind":QuestCast.DAEMON_CHEST_CALLBACK,"reference":reference}
+
+
+func region22_door() -> Dictionary:
+	if sim.interior == null or sim.interior.triggers == null: return {}
+	var store := sim.interior.triggers
+	var id := store.script_trigger_at(QuestCast.REGION22_DOOR_THRESHOLD, 0)
+	var reference := store.script_trigger_reference(QuestCast.REGION22_DOOR_TRIGGER)
+	if reference <= 16 or not store.has_trigger(id) or store.record(id)["ref"] != reference: return {}
+	return {"cell": QuestCast.REGION22_DOOR_CELL, "raw": QuestCast.REGION22_DOOR_RAW,
+		"model": QuestCast.REGION22_DOOR_TYPE, "layer": 0, "trigger": QuestCast.REGION22_DOOR_TRIGGER,
+		"reference": reference, "trigger_id": id}
+
+func prutuk_door(trigger: String = "83") -> Dictionary:
+	if not quest_log._owns_glorb_source() or sim.interior == null or sim.interior.triggers == null: return {}
+	var store := sim.interior.triggers
+	var source: Array = QuestCast.PRUTUK_DOORS[trigger]
+	var cell: Vector2i = source[2]
+	var id := store.script_trigger_at(cell + Vector2i.DOWN, 0)
+	var reference := store.script_trigger_reference(trigger)
+	if reference <= 16 or not store.has_trigger(id) or store.record(id)["ref"] != reference: return {}
+	return {"cell":cell,"raw":source[3],"model":source[1],
+		"layer":0,"trigger":trigger,"reference":reference,"trigger_id":id}
+
+
+func region16_door() -> Dictionary:
+	if sim.interior == null or sim.interior.triggers == null: return {}
+	var store := sim.interior.triggers
+	var id := store.script_trigger_at(QuestCast.REGION16_DOOR_PATCHES[0], 0)
+	var reference := store.script_trigger_reference(QuestCast.REGION16_DOOR_TRIGGER)
+	if reference <= 16 or not store.has_trigger(id) or store.record(id)["ref"] != reference \
+			or store.script_trigger_at(QuestCast.REGION16_DOOR_PATCHES[1], 0) != id: return {}
+	return {"cell": QuestCast.REGION16_DOOR_CELL, "raw": QuestCast.REGION16_DOOR_RAW,
+		"model": QuestCast.REGION16_DOOR_TYPE, "layer": 0, "trigger": QuestCast.REGION16_DOOR_TRIGGER,
+		"reference": reference, "trigger_id": id}
+
+
+func porto_door(trigger: String) -> Dictionary:
+	if not campaign.is_empty() or start_class != START_CLASS or sim.interior == null or sim.interior.triggers == null:
+		return {}
+	var store := sim.interior.triggers
+	var reference := store.script_trigger_reference(trigger)
+	if reference <= 16: return {}
+	for source: Array in QuestCast.PORTO_DOORS.values():
+		if source[1] != trigger: continue
+		var id := store.script_trigger_at(source[4], 0)
+		if not store.has_trigger(id) or store.record(id)["ref"] != reference: return {}
+		return {"cell": source[2], "raw": source[3], "model": source[0], "layer": 0,
+			"porto": true, "trigger": trigger, "reference": reference, "trigger_id": id}
+	return {}
+
+
+func script_hotspot_at(cell: Vector2i, layer: int) -> Dictionary:
+	if layer not in [0, 1] or not native_source_context.has(QuestCast.HOTSPOTS): return {}
+	return native_source_context[QuestCast.HOTSPOTS].get(cell, {})
+
+
+static func _hotspot_in_reach(hero: ActorState, cell: Vector2i) -> bool:
+	# Native KiInteract1/6 truncates distance before testing the one-cell reach.
+	var delta := (Movement.native_cell(hero.native_movement.world_position) - cell).abs()
+	return maxi(delta.x, delta.y) <= 1
+
+
+## Walk to an authored container and open it on arrival.
 func request_open_container(record: Dictionary) -> String:
 	var trigger := str(record.get("trigger", ""))
+	if trigger == QuestCast.REGION_CHEST_TRIGGER and record != region_chest():
+		return "Region7 chest has no current source binding."
+	if trigger in [QuestCast.DAEMON_CHEST_TRIGGER,QuestCast.DAEMON_INNER_CHEST] and record != daemon_opening_chest(trigger):
+		return "Daemon opening chest has no current source binding."
 	if trigger.is_empty():
 		return "container has no authored identity"
-	if opened_containers.has(trigger):
+	if opened_containers.has(trigger) and record.get("model", 0) != HERO_CHEST:
 		return "It is empty."
 	var cell: Vector2i = record["cell"]
 	var hero := registry.get_actor(player_id)
 	if hero == null:
 		return "no hero"
+	if record.get("model", 0) == HERO_CHEST:
+		if _source_bootstrap == null or not _source_bootstrap.objects.has(record) or hero.support_layer != record["layer"]:
+			return "No hero chest on this floor."
+		if HandMode.raw_distance(hero.native_movement.world_position, Movement.cell_center(cell)) <= CONTAINER_REACH:
+			pending_container = record
+			return ""
+	elif record.get("signpost", false):
+		if dialogue_runtime == null or _source_bootstrap == null or not _source_bootstrap.objects.has(record) \
+				or dialogue_runtime.table.procedure(record["kind"]).is_empty():
+			return "This signpost has no mounted callback."
+		if hero.support_layer != record["layer"]:
+			return "This signpost is on another floor."
+		if HandMode.raw_distance(hero.native_movement.world_position, Movement.cell_center(cell)) <= CONTAINER_REACH:
+			pending_container = record
+			return ""
+	if record.has("take"):
+		if record != script_hotspot_at(cell, hero.support_layer):
+			return "That interaction is no longer available."
+		if _hotspot_in_reach(hero, cell):
+			pending_container = record
+			return ""
+	var prutuk := QuestCast.PRUTUK_DOORS.has(trigger)
+	if trigger == QuestCast.REGION22_DOOR_TRIGGER or prutuk:
+		var live := prutuk_door(trigger) if prutuk else region22_door()
+		if record != live or hero.support_ref != 0 or hero.support_layer != 0:
+			return "The door is on another support."
+		if (sim.interior.state(record["trigger_id"]) & 0xc000) != 0: return "The door is locked."
+	if record.get("porto", false):
+		if record != porto_door(trigger) or not _native_alive(hero) or hero.native_reference not in range(1, 17) \
+				or hero.support_ref != 0 or hero.support_layer != 0:
+			return "No live Porto door on this approach."
+		if HandMode.raw_distance(hero.native_movement.world_position, Movement.cell_center(cell)) <= CONTAINER_REACH:
+			pending_container = record
+			return ""
 	# The container blocks its own cell: walk to the open neighbour nearest the hero.
 	var best := cell
 	var best_distance := INF
@@ -1781,6 +4580,23 @@ func request_open_container(record: Dictionary) -> String:
 				best = candidate
 	move_command(best)
 	pending_container = record
+	return ""
+
+func request_bellevue_door(reference: int) -> String:
+	var door: Dictionary = native_source_context.get(QuestCast.BELLEVUE_DOOR_KEY, {})
+	var hero := registry.get_actor(player_id)
+	if reference <= 16 or door.get("reference", 0) != reference or not _native_alive(hero) \
+			or sim.interior == null or hero.support_layer not in [0, 1]:
+		return "No live Bellevue door on this approach."
+	if hero.support_layer == 1 and hero.support_ref != sim.interior.support_ref_at(QuestCast.BELLEVUE_THRESHOLD, 1):
+		return "The Bellevue door is on another support."
+	var offset := Vector2i(-107, 52) if hero.support_layer == 0 else Vector2i(-75, -55)
+	var contact := QuestCast.BELLEVUE_DOOR_RAW + offset
+	var target := Movement.native_cell(contact)
+	if not sim.walk.is_open_at_support(target.x, target.y, hero.support_ref, hero.support_layer):
+		return "The Bellevue door approach is obstructed."
+	move_command(target, contact)
+	pending_container = {"door_ref": reference, "contact": contact, "support": hero.support_ref, "layer": hero.support_layer}
 	return ""
 
 ## Ambient idle wander for unscripted, non-hostile, idle actors (novices,
@@ -1800,8 +4616,13 @@ func _wander_tick() -> void:
 		var id := int(raw_id)
 		var actor := registry.get_actor(id)
 		if actor == null or id == player_id or not _native_alive(actor) or actor.native_motion == null \
-				or is_hostile(id) or not _wanderable_handle(quest_log.handle_for_actor(id)) \
-				or actor.native_pursuit.moving() or actor.native_melee.active():
+				or is_hostile(id) or actor.native_pursuit.moving() or actor.native_melee.active():
+			_wander.erase(id)
+			continue
+		var handle := str(actor.native_runtime.get("handle", ""))
+		if handle.is_empty() and actor.native_runtime.get("origin") != "ambient":
+			handle = quest_log.handle_for_actor(id)
+		if not _wanderable_handle(handle):
 			_wander.erase(id)
 			continue
 		var state: Dictionary = _wander.get(id, {})
@@ -1867,21 +4688,115 @@ func _complete_container_open() -> void:
 	var hero := registry.get_actor(player_id)
 	if not _native_alive(hero):
 		return
+	if pending_container.has("door_ref"):
+		var request := pending_container
+		if hero.support_ref != request["support"] or hero.support_layer != request["layer"]:
+			pending_container = {}
+			return
+		# 81846D0 checks the same-support contact on both native axes.
+		var contact: Vector2i = request["contact"]
+		var delta := (hero.native_movement.world_position - contact).abs()
+		if delta.x > 24 or delta.y > 24:
+			if sim.pending_goal == PathWindow.NO_GOAL and not sim.path_window.has_goal():
+				pending_container = {}
+			return
+		pending_container = {}
+		var door: Dictionary = native_source_context.get(QuestCast.BELLEVUE_DOOR_KEY, {})
+		if door.get("reference", 0) == request["door_ref"]:
+			sim.interior.triggers.toggle_bellevue_door(door["trigger_id"], door["reference"])
+		return
+	if pending_container.has("take"):
+		var spot := pending_container
+		var cell: Vector2i = spot["cell"]
+		if spot != script_hotspot_at(cell, hero.support_layer):
+			pending_container = {}
+			return
+		if not _hotspot_in_reach(hero, cell): return
+		pending_container = {}
+		var callback: Dictionary = dialogue_runtime.table.procedure(spot["take"])
+		if not dialogue_runtime._run_named_event(callback, player_id):
+			error = dialogue_runtime.last_error
+			return
+		var rows: Dictionary = native_source_context[QuestCast.HOTSPOTS]
+		rows.erase(cell)
+		if rows.is_empty(): native_source_context.erase(QuestCast.HOTSPOTS)
+		return
+	if pending_container.get("well", false) and hero.support_layer != int(pending_container["layer"]):
+		return
 	var center := Movement.cell_center(pending_container["cell"])
 	if HandMode.raw_distance(hero.native_movement.world_position, center) > CONTAINER_REACH:
 		return
 	var container := pending_container
 	pending_container = {}
-	var problem := open_container(container)
+	if container.get("model", 0) == HERO_CHEST:
+		if hero.support_layer == container["layer"]:
+			active_hero_chest = container
+			container_opened.emit(str(container["trigger"]))
+			hero_chest_opened.emit()
+		return
+	if container.get("signpost", false):
+		if hero.support_layer == container["layer"]:
+			var callback: Dictionary = dialogue_runtime.table.procedure(container["kind"])
+			if not dialogue_runtime._run_named_event(callback, player_id):
+				error = dialogue_runtime.last_error
+		return
+	if container.get("porto", false):
+		if container == porto_door(container["trigger"]) and hero.support_ref == 0 and hero.support_layer == 0:
+			sim.interior.triggers.use_porto_door(container["trigger_id"], container["reference"], hero.native_reference)
+		return
+	var prutuk := QuestCast.PRUTUK_DOORS.has(container["trigger"])
+	if container["trigger"] == QuestCast.REGION22_DOOR_TRIGGER or prutuk:
+		var live := prutuk_door(container["trigger"]) if prutuk else region22_door()
+		if container != live or hero.support_ref != 0 or hero.support_layer != 0: return
+		var store := sim.interior.triggers
+		var id: int = container["trigger_id"]
+		if (store.state(id) & 0xc000) == 0:
+			if store.state(id) & 1: store.close_door(id)
+			else: store.open_door(id)
+		return
+	var problem := _use_well(hero, container) if container.get("well", false) else open_container(container)
 	if problem != "":
 		error = problem
+	elif container.get("single_use", false):
+		opened_containers[container["trigger"]] = true
+
+
+func _use_well(hero: ActorState, well: Dictionary) -> String:
+	# BRUNNEN uses strict <50, <90 and >90 on an inclusive 1..100 draw.
+	var roll: int = ambient.draw() % 100 + 1
+	if roll == 90:
+		return ""
+	var size := 0 if roll < 50 else (1 if roll < 90 else 2)
+	if well["trigger"] != "well:111317" or not campaign.is_empty() or start_class != START_CLASS:
+		return _heal(hero, size)
+	# BRUNNEN emits type 5056..5058 at CPOS:HERO; 815E344 resolves them to bottles.
+	var definition := NativeSourceItems.factory_type(5056 + size)
+	var row := _native_items.weapon_row_of(definition)
+	if _native_weapons.type_at(row) != definition or native_next_reference >= 0x7fffffff:
+		return "The opening well's potion definition is unavailable."
+	var staged := _stage_items()
+	var raw := hero.native_movement.world_position
+	var id := staged.import_record({"definition_id": definition, "source_type": definition,
+		"source_ref": native_next_reference, "source_flags": 0x800 if (_native_items.draw_flags(definition) & 0x01000000) else 0,
+		"source_relation": hero.support_ref, "native_inline": _native_weapons.native_payload(row),
+		"native_modifiers": []}, ItemInstances.Location.GROUND, 0)
+	if id == 0: return staged.error
+	var reason := staged.set_ground_source(id, Vector3i(raw.x, raw.y, 0), hero.support_layer, hero.support_ref, {})
+	if not reason.is_empty(): return reason
+	reason = _commit_item_container(hero, staged)
+	if reason.is_empty(): _allocate_native_reference()
+	return reason
 
 ## FillChest (op78) from the container's own procedure, then the shared loot
-## producer. Items land at the hero's feet; coins are credited at once
-## (shortcut: no ground coin view exists; drop a coin pile when one does).
+## producer. Currency remains an owned ground pile until acquired.
 ## `container` is the startcode opcode-8 record (model, cell, trigger, kind).
 func open_container(container: Dictionary) -> String:
 	var trigger := str(container["trigger"])
+	if trigger == QuestCast.REGION_CHEST_TRIGGER and container != region_chest():
+		return "Region7 chest has no current source binding."
+	var daemon_chest := trigger in [QuestCast.DAEMON_CHEST_TRIGGER,QuestCast.DAEMON_INNER_CHEST]
+	if daemon_chest and container != daemon_opening_chest(trigger):
+		return "Daemon opening chest has no current source binding."
 	if opened_containers.has(trigger):
 		return ""
 	var hero := registry.get_actor(player_id)
@@ -1890,9 +4805,16 @@ func open_container(container: Dictionary) -> String:
 	var scrolls := 0
 	var procedure: Dictionary = dialogue_runtime.table.procedure(str(container["kind"])) \
 		if dialogue_runtime != null and not str(container["kind"]).is_empty() else {}
-	if not procedure.is_empty():
-		for record: Dictionary in ScriptVM.new().decode(dialogue_runtime.code,
-				int(procedure["offset"]), int(procedure["length"])):
+	var callback: Array = ScriptVM.new().decode(dialogue_runtime.code,int(procedure["offset"]),int(procedure["length"])) \
+		if not procedure.is_empty() else []
+	if daemon_chest:
+		if procedure.get("offset") != 1703632 or procedure.get("length") != 31 \
+				or callback.size() != 3 or callback[0]["op"] != ScriptVM.OP_SET_VAR_BIT or callback[0]["args"] != [[1,"01"],[11,0]] \
+				or callback[1]["op"] != 78 or callback[1]["args"] != [[2,5634]] \
+				or callback[2]["op"] != 78 or callback[2]["args"] != [[2,1230]]:
+			return "Daemon opening chest lost its authored loot callback."
+	if not callback.is_empty():
+		for record: Dictionary in callback:
 			if int(record["op"]) != 78:
 				continue
 			for arg: Array in record["args"]:
@@ -1908,8 +4830,10 @@ func open_container(container: Dictionary) -> String:
 	var readers := _death_readers()
 	if readers.has("error"):
 		return str(readers["error"])
-	var position := hero.native_movement.world_position
-	var source := {"ref": _allocate_native_reference(), "type": int(container["model"]), "level": hero_level,
+	var region_birth := daemon_chest or trigger == QuestCast.REGION_CHEST_TRIGGER
+	var position := Movement.cell_center(container["cell"])
+	var reference := int(container["reference"]) if region_birth else _allocate_native_reference()
+	var source := {"ref": reference, "type": int(container["model"]), "level": hero_level,
 		"runtime_class": 0, "owner_ref": 0, "flags20": 0, "flags177": 0, "flags502": 0,
 		"flags696": 0, "class5_state": 0, "is_hero": false,
 		"position": Vector3i(position.x, position.y, 0), "support_layer": hero.support_layer}
@@ -1923,15 +4847,13 @@ func open_container(container: Dictionary) -> String:
 	if ledger.has("error"):
 		return str(ledger["error"])
 	opened_containers[trigger] = true
-	var coins := native_currency.size()
-	if not _emit_generation(ledger, hero.support_ref):
+	if daemon_chest: quest_log.set_var("01",0)
+	if region_birth:
+		var store := sim.interior.triggers
+		var id: int = store.script_trigger_names()[trigger]
+		store.set_bits(id, 1)
+	if not _emit_generation(ledger, hero.support_ref, Vector2(container["cell"]) + Vector2(0.5, 0.5)):
 		return error
-	for index in range(coins, native_currency.size()):
-		var coin: Dictionary = native_currency[index]
-		coin["consumed"] = true
-		hero_gold += int(coin["quantity"])
-		native_transitions.append({"kind": "currency_acquire", "reference": coin["reference"], "quantity": coin["quantity"]})
-	native_transitions.append({"kind": "container", "trigger": trigger, "ledger": ledger})
 	container_opened.emit(trigger)
 	return ""
 
@@ -1950,44 +4872,145 @@ func _self_dialogue_pending() -> bool:
 ## pending pickup when the hero has arrived at the item's cell.
 func after_tick() -> void:
 	var source_hero := registry.get_actor(player_id)
+	var new_tick: bool = sim != null and sim.tick != ambient.last_tick
 	if sim != null:
 		ambient.advance(sim.tick, sim.last_elapsed, game_active, source_hero != null and source_hero.hp > 0)
+		var apparition: Dictionary = native_source_context.get(QuestCast.APPARITION, {})
+		if not apparition.is_empty() and apparition_age(apparition, ambient.clock_ms) >= apparition_duration():
+			native_source_context.erase(QuestCast.APPARITION)
+		if native_source_context.has(VALOR_GROUP_COMPASS) \
+				and _valor_compass_expired(native_source_context[VALOR_GROUP_COMPASS], ambient.clock_ms):
+			native_source_context.erase(VALOR_GROUP_COMPASS)
+		if new_tick and game_active and native_source_context.has(NativeStargate.KEY):
+			NativeStargate.advance(native_source_context[NativeStargate.KEY], sim.last_elapsed, _stargate_rng)
+		if new_tick and game_active:
+			_advance_ground_loot(sim.last_elapsed)
+			if pickup_motion != null:
+				pickup_motion.advance(sim.last_elapsed)
+				if not pickup_motion.pending_control() and pickup_motion.elapsed > float(pickup_motion.control_window(true)["end"]) \
+						and pending_pickup_id == NO_PICKUP and native_pending_currency_ref == 0:
+					pickup_motion = null
+			_advance_region19_morph_fx(sim.last_elapsed)
+			var rituals: Array = native_source_context.get("script_cast_effect791", [])
+			for j in range(rituals.size() - 1, -1, -1):
+				rituals[j]["age"] += sim.last_elapsed * float(rituals[j].get("rate", 100)) * 0.01
+				if rituals[j]["selector"] == 3: continue
+				var duration := 255.0 / 104.0 if rituals[j]["selector"] == 0 else 10.0
+				if rituals[j].get("subtype") == 21:
+					# Emission uses cast time; alpha drains at 200/s of unscaled elapsed time.
+					duration = 1.7 + (255.0 / 200.0) * float(rituals[j]["rate"]) * 0.01
+				if rituals[j]["age"] >= duration: rituals.remove_at(j)
+			if rituals.is_empty(): native_source_context.erase("script_cast_effect791")
+			var ritual_objects: Dictionary = native_source_context.get("script_ritual_barriers", {})
+			for label: String in ritual_objects:
+				var object: Dictionary = ritual_objects[label]
+				object["age"] += sim.last_elapsed
+				if label == QuestCast.ChapterOne.PORTAL and object.get("closed", false):
+					# 84B7646 subtracts accumulated age on each update, not only dt.
+					object["scale"] = maxf(0.0, float(object["scale"]) - 0.25 * float(object["age"]))
+			if float(ritual_objects.get("chapter15_dust_10", {}).get("age", 0.0)) >= QuestCast.ChapterOne.DUST_END_AT:
+				for index in range(10,16): ritual_objects.erase(QuestCast.ChapterOne.dust_handle(index))
 	_after_talk_tick()
 	if game_active:
+		_complete_mount_approach()
 		if source_hero != null and source_hero.native_motion != null \
 				and source_hero.native_motion.active == 0 and not _self_dialogue_pending():
 			_end_talk_control(source_hero)
 			_sync_talk_action()
 		_after_source_tick()
-		if native_encounter_quest >= 0:
+		if native_encounter_quest >= 0 and _materialized_cast != _cast_inputs(native_encounter_quest):
 			var creation_error := materialize_source_actors(native_encounter_quest)
 			if creation_error != "":
 				error = creation_error
 		_drain_native_events()
-		_complete_currency_pickup()
+		if _collect_mode < 0: _complete_currency_pickup()
 		_complete_container_open()
 		_wander_tick()
-		_advance_calendar()
+		if new_tick: _advance_calendar()
 		_reveal_map()
 	else:
 		return
+	if _collect_mode >= 0:
+		_complete_collect_sweep(source_hero)
+	else:
+		_complete_ground_pickup()
+
+func _complete_ground_pickup() -> void:
 	if pending_pickup_id == NO_PICKUP:
 		return
-	var i := items.instance(pending_pickup_id)
-	if i == null:
-		pending_pickup_id = NO_PICKUP
-		return
+	var id := pending_pickup_id
+	var i := items.instance(id)
 	var hero := registry.get_actor(player_id)
-	if hero == null:
+	if i == null or i.location != ItemInstances.Location.GROUND or not _native_alive(hero) \
+			or i.source_flags & (0x10 | 0x1000 | 2):
+		pending_pickup_id = NO_PICKUP
+		pickup_motion = null
 		return
-	var ready := _pickup_ready(hero, i)
-	if ready.has("error"):
-		error = str(ready["error"])
-		pending_pickup_id = NO_PICKUP
-	elif ready["ready"]:
-		var id := pending_pickup_id
-		pending_pickup_id = NO_PICKUP
-		error = pickup_item(id)
+	if pickup_motion == null:
+		var ready := _pickup_ready(hero, i)
+		if ready.has("error"):
+			error = str(ready["error"])
+			pending_pickup_id = NO_PICKUP
+			return
+		var ground: Dictionary = i.native_state["ground"]
+		var raw: Vector3i = ground["position"]
+		if not ready["ready"]:
+			if not _retarget_loot(Vector2i(raw.x, raw.y)):
+				pending_pickup_id = NO_PICKUP
+			return
+		_begin_pickup_motion(hero, Vector2i(raw.x, raw.y))
+	if not _reached_pickup_contact(): return
+	pending_pickup_id = NO_PICKUP
+	error = _take_ground_item(i, hero)
+
+
+func _retarget_loot(point: Vector2i) -> bool:
+	var goal := sim.pending_goal if sim.pending_goal != PathWindow.NO_GOAL else sim.path_window.goal_cell()
+	if goal == PathWindow.NO_GOAL: return false
+	var cell := Movement.native_cell(point)
+	if goal != cell: _queue_move(cell, point)
+	return true
+
+
+func _reached_pickup_contact() -> bool:
+	if pickup_motion == null or not pickup_animation_enabled: return true
+	if pickup_motion.active != 172 or pickup_motion.queued == 172: return false
+	var window := pickup_motion.control_window(true)
+	# 81846D0 only transfers after the first half, or on its no-animation
+	# path. Holding exactly on the halfway boundary must not take the item.
+	var duration := pickup_motion._f32(float(window["duration"]))
+	var remaining := pickup_motion._f32(float(window["remaining"]))
+	return duration > 10.0 or remaining < 0.5 * duration
+
+
+func _begin_pickup_motion(hero: ActorState, raw: Vector2i, face_target := true) -> void:
+	sim.pending_goal_actor_id = ActorRegistry.INVALID_ID
+	sim.pending_goal_tick = -1
+	sim.pending_goal = PathWindow.NO_GOAL
+	sim.point_destination_raw = PathWindow.NO_GOAL
+	sim.path_window.clear_goal()
+	hero.heading = Vector2.ZERO
+	hero.native_movement.stop()
+	var direction := raw - hero.native_movement.world_position
+	if face_target and direction != Vector2i.ZERO:
+		hero.facing = Vector2(direction).normalized()
+	var body := hero.native_motion
+	if not pickup_animation_enabled or body == null or body.descriptor(172).is_empty():
+		pickup_motion = null
+		return
+	var motion := pickup_motion
+	if motion == null:
+		motion = ActorMotion.new()
+		if not motion.configure(_motion_models, body.model_entry, body.weapon_mode, body.mode,
+				body.game_speed, hero.native_movement.actor_multiplier).is_empty() \
+				or not motion.restore(body.snapshot()).is_empty():
+			return
+	if motion.active == 0:
+		motion._replace(172, 1.0, 1)
+		motion._sample_initial()
+	else:
+		motion.blend_pickup(hero.native_movement.percentage)
+	pickup_motion = motion
 
 
 func _as_session_dict() -> Dictionary:
@@ -2039,15 +5062,25 @@ func snapshot() -> Dictionary:
 	if not ActorState._source_data_only(native_state):
 		error = "native source state contains an unserializable runtime adapter/object"
 		return {}
-	snap["native_world"] = var_to_bytes(native_state).hex_encode()
+	var world_bytes := var_to_bytes(native_state)
+	if world_bytes.size() > ActorState.MAX_SOURCE_BYTES:
+		error = ActorState.WORLD_SIZE_ERROR
+		return {}
+	snap["native_world"] = world_bytes.hex_encode()
 	snap["script_lifetime"] = {"game_active": game_active, "requests": _dialogue_requests.duplicate(true),
 		"talk": _talk_command().snapshot(), "pending_pickup_id": pending_pickup_id}
+	if pickup_motion != null:
+		snap["script_lifetime"]["pickup_motion"] = pickup_motion.snapshot()
+	if _collect_mode >= 0:
+		snap["script_lifetime"]["collect"] = {"mode": _collect_mode, "reaching": _collect_reaching,
+			"tried": _collect_tried.keys()}
 	snap["hero_level"] = hero_level
 	snap["hero_xp"] = hero_xp
 	snap["hero_skill_points"] = hero_skill_points
 	snap["hero_gold"] = hero_gold
 	snap["opened_containers"] = opened_containers.keys()
 	snap["day_seconds"] = day_seconds
+	snap["weather_seconds"] = weather_seconds
 	snap["map_discovery"] = _map_visibility.snapshot() if _map_visibility != null else {}
 	snap["map_waypoint"] = [map_waypoint_world.x,map_waypoint_world.y]
 	snap["hero_base_stk"] = hero_base_stk
@@ -2081,6 +5114,9 @@ func restore(snap: Dictionary) -> String:
 		return "save class %s does not match session class %s" % [saved_class, start_class]
 	if snap.get("campaign", "") != campaign:
 		return "Save campaign does not match the active campaign."
+	var weather: Variant = snap.get("weather_seconds", 0.0)
+	if not (weather is float or weather is int) or not is_finite(float(weather)) or weather < 0.0:
+		return "Invalid saved weather clock"
 	var explored: Variant = snap.get("explored_map_cells", [])
 	if not explored is Array or explored.size() > 10000:
 		return "Saved map exploration is invalid."
@@ -2106,11 +5142,23 @@ func restore(snap: Dictionary) -> String:
 		return ambient_error
 	var dialogue_state: Variant = snap.get("dialogue")
 	var lifetime: Variant = snap.get("script_lifetime")
-	if not lifetime is Dictionary or lifetime.size() != 4 or not lifetime.get("game_active") is bool or not lifetime.get("requests") is Array \
+	if not lifetime is Dictionary or lifetime.size() != 4 + int(lifetime.has("pickup_motion")) + int(lifetime.has("collect")) \
+			or not lifetime.get("game_active") is bool or not lifetime.get("requests") is Array \
 			or not lifetime.get("talk") is Dictionary or lifetime["talk"].size() != 10 \
 			or not _save_integer(lifetime.get("pending_pickup_id"), 0, 9007199254740991) \
 			or not snap.get("actors") is Array:
 		return "save is missing source command lifetime state"
+	var saved_collect: Variant = lifetime.get("collect", {})
+	var collect_tried: Dictionary[int, bool] = {}
+	if lifetime.has("collect"):
+		if not saved_collect is Dictionary or saved_collect.size() != 3 \
+				or not _save_integer(saved_collect.get("mode"), 0, 2) or not saved_collect.get("reaching") is bool \
+				or not saved_collect.get("tried") is Array:
+			return "invalid saved Collect All command"
+		for id: Variant in saved_collect["tried"]:
+			if not _save_integer(id, -2147483647, 9007199254740991) or id == 0 or collect_tried.has(int(id)):
+				return "invalid saved Collect All approach exclusion"
+			collect_tried[int(id)] = true
 	var lifetime_ids := PackedInt64Array()
 	for record: Variant in snap["actors"]:
 		if not record is Dictionary or not _save_integer(record.get("id"), 1, 9007199254740991):
@@ -2164,15 +5212,28 @@ func restore(snap: Dictionary) -> String:
 	var watermark_error := restored_items.restore_next_id(int(snap["next_item_id"]))
 	if watermark_error != "":
 		return watermark_error
-	var world_state: Variant = ActorState.decode_source_data(snap.get("native_world"))
+	var encoded: Variant = snap.get("native_world")
+	if encoded is String and encoded.length() > 2 * ActorState.MAX_SOURCE_BYTES: return ActorState.WORLD_SIZE_ERROR
+	var world_state: Variant = ActorState.decode_source_data(encoded)
 	if not world_state is Dictionary or not world_state.get("equipment_revisions") is Dictionary:
 		return "native source equipment revision map is malformed"
 	# Retired profiles are validated inside _validate_native_world too. Their
 	# staged item owner must already carry the saved revision history; live
 	# items are not replaced until the whole candidate is admitted.
 	restored_items.equipment_revisions = world_state["equipment_revisions"].duplicate()
-	var world_error := _validate_native_world(world_state, snap, restored_items)
+	var valor_factions := {}
+	var valor_callback_repairs: Array[Dictionary] = []
+	var world_error := _validate_native_world(world_state, snap, restored_items, valor_factions, valor_callback_repairs)
 	if world_error != "": return world_error
+	if start_class == "type_npc_daemonin" and campaign.is_empty() and not world_state["context"].has("corpse_environment"):
+		# Legacy Daemon saves could not schedule HQANIM_02, but do retain time of day.
+		var native := preload("res://world/native_corpse_environment.gd")
+		var calendar: Dictionary = native.new_game(install)
+		if calendar.has("error"): return str(calendar["error"])
+		var legacy_time := fposmod(float(snap.get("day_seconds",28800.0))-28800.0,86400.0)
+		calendar = native.advance(calendar["state"],legacy_time / 24.0)
+		if calendar.has("error"): return str(calendar["error"])
+		world_state["context"]["corpse_environment"] = calendar["state"]
 	var staged_source_adapter: RefCounted
 	if dialogue_runtime != null:
 		var staged_runtime := {"hero_type": _hero_type_for_source, "wpmod": _native_wpmod,
@@ -2188,9 +5249,32 @@ func restore(snap: Dictionary) -> String:
 		var pickup := restored_items.instance(int(lifetime["pending_pickup_id"]))
 		if pickup == null or pickup.location != ItemInstances.Location.GROUND:
 			return "pending pickup does not refer to a ground instance"
-	var metadata_error := _validate_restored_profile(snap, restored_items)
+	var restored_pickup_motion: ActorMotion
+	if lifetime.has("pickup_motion"):
+		var state: Variant = lifetime["pickup_motion"]
+		if not state is Dictionary or not ((state.get("active") == 172 and state.get("active_repetitions") == 1) \
+				or (state.get("queued") == 172 and state.get("queued_repetitions") == 1)) \
+				or not _save_integer(state.get("weapon_mode"), 0, 255) or not _save_integer(state.get("mode"), 0, 255):
+			return "saved pickup lost its one-shot motion 172 control"
+		var staged_motion: Variant = _restore_motion({"native_type": _hero_type_for_source()}, state)
+		if not staged_motion is ActorMotion: return str(staged_motion.get("error", "saved pickup motion is unavailable"))
+		var motion_error: String = staged_motion.restore(state)
+		if not motion_error.is_empty(): return motion_error
+		restored_pickup_motion = staged_motion
+	if not saved_collect.is_empty() and (int(lifetime["pending_pickup_id"]) != 0 and int(world_state["pending_currency_ref"]) != 0
+			or saved_collect["reaching"] and (restored_pickup_motion == null
+				or int(lifetime["pending_pickup_id"]) == 0 and int(world_state["pending_currency_ref"]) == 0)):
+		return "saved Collect All reach lost its target/control"
+	var corrected_life := {}
+	var retained_ids := {}
+	var metadata_error := _validate_restored_profile(snap, restored_items, world_state, corrected_life, retained_ids, valor_factions)
 	if metadata_error != "":
 		return metadata_error
+	var layout_error := InventoryGrid.arrange(restored_items, int(snap["player_id"]), _native_items, _native_weapons)
+	if layout_error.is_empty():
+		layout_error = InventoryGrid.arrange(restored_items, int(snap["player_id"]), _native_items, _native_weapons, ItemInstances.Location.HERO_CHEST)
+	if not layout_error.is_empty():
+		return layout_error
 	var trigger_states := PackedInt32Array()
 	if sim != null and sim.interior != null:
 		var raw_states: Variant = snap.get("trigger_states")
@@ -2218,21 +5302,48 @@ func restore(snap: Dictionary) -> String:
 				return "save has invalid actor support state"
 			var support: Variant = actor.get("support_ref")
 			var layer: Variant = actor.get("support_layer")
-			if not (support is int or support is float) or not (layer is int or layer is float) \
-					or not is_finite(float(support)) or not is_finite(float(layer)) \
-					or support != int(support) or layer != int(layer) \
-					or not sim.interior.support_is_valid(int(support), int(layer)):
+			if not _save_integer(support, 0, 0xffffffff) or not _save_integer(layer, 0, 15):
+				return "save has an unresolved authored actor support identity"
+			if sim.interior.support_is_valid(int(support), int(layer)): continue
+			# Native insertion can set a nonfocus actor's child relation without
+			# changing its layer byte. Re-derive it from the actual mounted cell.
+			var movement: Variant = actor.get("native_movement")
+			if layer != 0 or actor.get("id") == snap.get("player_id") \
+					or not movement is Dictionary or movement.get("positioned") != true \
+					or not _save_integer(actor.get("native_type"), 1, 0xffffffff):
+				return "save has an unresolved authored actor support identity"
+			var raw: Variant = movement.get("world_position")
+			if not raw is Array or raw.size() != 2 or not _save_integer(raw[0], 0, 0x7fffffff) \
+					or not _save_integer(raw[1], 0, 0x7fffffff) or support != sim.interior.initial_support_ref(
+						Movement.native_cell(Vector2i(int(raw[0]), int(raw[1]))), int(actor["native_type"]), 0):
 				return "save has an unresolved authored actor support identity"
 	# SaveState validates its own fragment contract; the session owns the
 	# composite version. Normalize the copy handed down so the fragment
 	# validator sees its own version, never the composite's.
 	var fragment: Dictionary = snap.duplicate()
 	fragment["schema"] = SaveState.SCHEMA
+	if not corrected_life.is_empty():
+		fragment["actors"] = _replace_saved_actors(fragment["actors"], corrected_life)
+		world_state["retired_actors"] = _replace_saved_actors(world_state["retired_actors"], corrected_life)
 	var session := _as_session_dict()
+	var callbacks: Array = world_state["callbacks"]
+	valor_callback_repairs.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["source_ref"] < b["source_ref"])
+	for repair: Dictionary in valor_callback_repairs:
+		var insertion := callbacks.size()
+		for i in callbacks.size():
+			if callbacks[i]["source_ref"] > repair["source_ref"]:
+				insertion = mini(insertion, i)
+			elif callbacks[i]["procedure"] == repair["procedure"]:
+				# An earlier guard is the lower bound even if unrelated rows are out of order.
+				insertion = i + 1
+		callbacks.insert(insertion, repair)
 	var err := SaveState.restore(fragment, session)
 	if err != "":
 		return err
 	items = restored_items
+	# The registry was replaced by the committed fragment; only its live
+	# retained actors own the retirement markers.
+	_legacy_hand_retire_ids = retained_ids
 	if staged_source_adapter != null:
 		_source_item_adapter = staged_source_adapter
 		_source_item_context_pending.clear()
@@ -2241,6 +5352,14 @@ func restore(snap: Dictionary) -> String:
 	_restore_native_world(world_state)
 	_sector_current = sector_state["current"]
 	_sector_visited = sector_state["visited"]
+	if not native_source_context.has(REGION_DISCOVERY):
+		# Older saves recorded only successful sector arrivals. Preserve the
+		# markers they exposed once, rather than deriving discovery every draw.
+		var migrated := {}
+		for sector: Vector2i in _sector_visited:
+			var physical := map_region(sector)
+			if physical >= 0: migrated[physical] = true
+		native_source_context[REGION_DISCOVERY] = migrated
 	ambient.restore(snap["ambient_source"])
 	explored_map_cells = restored_exploration
 	_rebuild_ambient_actor_ids()
@@ -2251,6 +5370,7 @@ func restore(snap: Dictionary) -> String:
 	hero_gold = maxi(0, int(snap.get("hero_gold", 0)))
 	opened_containers.clear()
 	day_seconds = fposmod(float(snap.get("day_seconds", 8.0 * 3600.0)), 86400.0)
+	weather_seconds = float(weather)
 	_map_visibility = restored_map
 	map_waypoint_world = Vector2i(int(raw_waypoint[0]),int(raw_waypoint[1]))
 	for trigger: Variant in snap.get("opened_containers", []):
@@ -2273,13 +5393,19 @@ func restore(snap: Dictionary) -> String:
 		var dialogue_error: String = dialogue_runtime.restore(dialogue_state)
 		if dialogue_error != "":
 			return dialogue_error
+	_materialized_cast = Vector4i(-1, -1, -1, -1)
+	active_hero_chest = {}
 	var p := registry.get_actor(player_id)
 	game_active = lifetime["game_active"]
 	_dialogue_requests.clear()
 	for request: Dictionary in lifetime["requests"]:
 		_dialogue_requests.append({"definition": str(request["definition"]), "owner_id": int(request["owner_id"]), "handle": str(request["handle"])})
 	_talk_command().restore(lifetime["talk"], lifetime_ids)
+	_collect_mode = int(saved_collect.get("mode", -1))
+	_collect_reaching = bool(saved_collect.get("reaching", false))
+	_collect_tried = collect_tried
 	pending_pickup_id = int(lifetime["pending_pickup_id"])
+	pickup_motion = restored_pickup_motion
 	if sim != null and sim.interior != null and p != null:
 		if not sim.interior.bind_focus_support(p.support_ref, p.support_layer):
 			return "restored focus support could not bind"
@@ -2293,6 +5419,9 @@ func restore(snap: Dictionary) -> String:
 	# (the same path an equipment change takes); remaining starts at 0, ready.
 	for actor_id: int in registry.ids():
 		var actor := registry.get_actor(actor_id)
+		# Older schema-17 writers attached every authored birth, even remote Valor.
+		if actor.native_runtime.get("source_listener8") == 0x80 and _remote_valor_birth(actor, p):
+			actor.native_runtime["source_listener8"] = 0
 		var arts: Variant = actor.native_runtime.get("combat_arts") if actor != null else null
 		if arts is Array and arts.any(func(art: Dictionary) -> bool: return not art.has("remaining")):
 			actor.native_profile_revision = -1
@@ -2303,6 +5432,7 @@ func restore(snap: Dictionary) -> String:
 		player_cell = p.cell
 		player_hp = p.hp
 		player_hp_max = p.hp_max
+	_merchant_window_reference = 0
 	return ""
 
 func _validate_hero_inputs(snap: Dictionary) -> String:
@@ -2343,56 +5473,107 @@ func _validate_hero_inputs(snap: Dictionary) -> String:
 			return "saved item watermark would reuse an existing identity"
 	return ""
 
-func _validate_restored_profile(snap: Dictionary, incoming_items: ItemInstances) -> String:
+## Exact derived-cache upgrades may increase maximum HP but never change life.
+static func _can_upgrade_life(row: Dictionary, maximum: int) -> bool:
+	return _save_integer(row["hp_max"], 1, maximum - 1) \
+		and _save_integer(row.get("hp"), 0, int(row["hp_max"]))
+
+
+static func _row_with_current_maximum(row: Dictionary, profile: Dictionary) -> Dictionary:
+	var upgraded := row.duplicate()
+	var source: Dictionary = row["native_source"].duplicate()
+	source["profile"] = var_to_bytes(profile).hex_encode()
+	upgraded["native_source"] = source
+	upgraded["hp_max"] = profile["hp_max"]
+	return upgraded
+
+
+## A legacy classifier row staged for commit: corrected runtime mode/ranged,
+## corrected profile, and the motion control's current weapon_mode. Life was
+## verified unchanged, so hp/hp_max ride as saved. Null runtime/profile keeps
+## the saved encoding (scripted-NPC rows carry only the motion correction).
+static func _row_with_current_mode(row: Dictionary, runtime: Variant,
+		profile: Variant, mode: int) -> Dictionary:
+	var corrected := row.duplicate()
+	var source: Dictionary = row["native_source"].duplicate()
+	if runtime is Dictionary:
+		source["runtime"] = var_to_bytes(runtime).hex_encode()
+	if profile is Dictionary:
+		source["profile"] = var_to_bytes(profile).hex_encode()
+	corrected["native_source"] = source
+	if row.get("native_motion") is Dictionary:
+		var motion: Dictionary = row["native_motion"].duplicate()
+		motion["weapon_mode"] = mode
+		corrected["native_motion"] = motion
+	return corrected
+
+static func _replace_saved_actors(rows: Array, replacements: Dictionary) -> Array:
+	var result := rows.duplicate()
+	for i in result.size():
+		var id := int(result[i]["id"])
+		if replacements.has(id):
+			result[i] = replacements[id]
+	return result
+
+
+func _validate_restored_profile(snap: Dictionary, incoming_items: ItemInstances, world: Dictionary,
+		corrected_life: Dictionary, retained_ids: Dictionary, valor_factions: Dictionary) -> String:
 	if not snap.get("actors") is Array or not _save_integer(snap.get("hero_level"), 1, 65535):
 		return "saved hero's native actor or level is unavailable"
 	# An empty registry has no native actor metadata to mount. Each real actor
 	# below still requires its exact mounted creature, balance and equipment.
 	if not snap["actors"].is_empty():
 		_open_native_readers()
-	var actor_ids := {}
-	var world: Dictionary = ActorState.decode_source_data(snap["native_world"])
+	var retired_by_id: Dictionary[int, bool] = {}
+	var live_count: int = snap["actors"].size()
 	var all_actors: Array = snap["actors"].duplicate()
 	all_actors.append_array(world["retired_actors"])
-	for incoming: Variant in all_actors:
+	for i in all_actors.size():
+		var incoming: Variant = all_actors[i]
 		if not incoming is Dictionary or not _save_integer(incoming.get("id"), 1, 9007199254740991):
 			return "saved native actor identity is invalid"
-		actor_ids[int(incoming["id"])] = true
+		retired_by_id[int(incoming["id"])] = i >= live_count
 	for instance: ItemInstances.Instance in incoming_items.all_instances():
 		if instance.location in [ItemInstances.Location.INVENTORY, ItemInstances.Location.EQUIPPED] \
-				and not actor_ids.has(instance.owner_id):
+				and not retired_by_id.has(instance.owner_id):
 			return "saved item belongs to an absent actor"
 	var npc_hands := {}
+	var npc_legacy_hands := {}
 	var source_actors := {}
 	for source: Dictionary in snap["ambient_source"]["actors"]:
 		source_actors[int(source["actor_id"])] = source
 	var dialogue: Variant = snap.get("dialogue")
 	if dialogue is Dictionary:
 		for binding: Dictionary in dialogue["cast_bindings"].values():
-			if int(binding["actor_id"]) == 0 or binding["deleted"]:
+			var id := int(binding["actor_id"])
+			# Removal ends live dispatch, not the tombstone's authored hand binding.
+			if id == 0 or (binding["deleted"] and not retired_by_id.get(id, false)):
 				continue
 			var hands := _equipment_mode(int(binding["main"]), int(binding["off"]))
 			if not bool(hands.get("ok", false)):
 				return "saved NPC equipment definition is unavailable"
-			var id := int(binding["actor_id"])
 			if npc_hands.has(id) and npc_hands[id] != int(hands["mode"]):
 				return "saved NPC equipment bindings disagree"
 			npc_hands[id] = int(hands["mode"])
+			npc_legacy_hands[id] = _hand_mode.legacy_equipped_mode(int(binding["main"]), int(binding["off"]))
 	for incoming: Variant in all_actors:
 		if not incoming is Dictionary:
 			return "saved native actor is invalid"
 		var type: Variant = incoming.get("native_type")
 		var movement: Variant = incoming.get("native_movement")
 		var motion: Variant = incoming.get("native_motion")
-		if not _save_integer(type, 1, Sacred.Weapons.MAX_TYPE) or not _native_creatures.has(int(type)) \
+		var source_runtime: Variant = ActorState.decode_source_data(incoming.get("native_source", {}).get("runtime"))
+		var mirror: bool = _save_integer(type,1,Sacred.Weapons.MAX_TYPE) and source_runtime is Dictionary \
+			and ActorStats.is_daemon_mirror(int(type),source_runtime) and quest_log.owns_class_opening("type_npc_daemonin")
+		if not _save_integer(type, 1, Sacred.Weapons.MAX_TYPE) or (not _native_creatures.has(int(type)) and not mirror) \
 				or not movement is Dictionary or Movement.validate(movement) != "":
 			return "saved actor's native creature/movement inputs are invalid"
-		var source_runtime: Variant = ActorState.decode_source_data(incoming.get("native_source", {}).get("runtime"))
+		var valor_faction: int = valor_factions.get(int(incoming["id"]), 0)
 		if motion == null and source_runtime is Dictionary and source_runtime.has("motion_admission_error"):
-			var source_error := _validate_native_actor_profile(incoming, snap, incoming_items)
+			var source_error := _validate_native_actor_profile(incoming, snap, incoming_items, corrected_life, retained_ids, valor_faction)
 			if source_error != "": return source_error
 			continue
-		var speeds := _native_creatures.speed(int(type))
+		var speeds := Vector2i(100,200) if mirror else _native_creatures.speed(int(type))
 		if movement["walk_speed"] != speeds.x or movement["run_speed"] != speeds.y \
 				or movement["creature_flags"] != _native_creatures.flags_of(int(type)) \
 				or movement["game_speed"] != _native_balance.f32(1792) \
@@ -2400,52 +5581,63 @@ func _validate_restored_profile(snap: Dictionary, incoming_items: ItemInstances)
 			return "saved movement differs from mounted creature/balance metadata"
 		if not motion is Dictionary or Common.float64_value(motion.get("multiplier")) != 1.0:
 			return "saved qualified actor lacks its actual native control/multiplier"
-		var source_profile_error := _validate_native_actor_profile(incoming, snap, incoming_items)
+		var source_profile_error := _validate_native_actor_profile(incoming, snap, incoming_items, corrected_life, retained_ids, valor_faction)
 		if source_profile_error != "": return source_profile_error
 		if int(incoming.get("id", 0)) == int(snap["player_id"]):
-			var skills: Array[Dictionary] = []
-			skills.assign(snap["hero_skills"])
-			var profile := _derive_hero_profile(incoming_items, int(snap["player_id"]),
-				int(type), int(incoming.get("native_flags", 0)),
-				PackedInt32Array(snap["hero_base_attributes"]), PackedInt32Array(snap["hero_attribute_points"]),
-				skills, int(snap["hero_level"]))
-			if profile.has("error"):
-				return str(profile["error"])
-			if profile["set_counts"] != PackedByteArray(snap["ambient_source"]["hero_set_counts"]):
+			# The source profile above already validates native movement and hand mode.
+			var set_flags := int(incoming.get("native_flags", 0))
+			if source_runtime is Dictionary and (int(source_runtime.get("flags512", 0)) & 4) != 0:
+				set_flags &= ~2 # The validated horse has no equipped set contributors.
+			var counts := _derive_set_counts(incoming_items, int(snap["player_id"]), set_flags)
+			if counts.has("error"): return str(counts["error"])
+			if counts["counts"] != PackedByteArray(snap["ambient_source"]["hero_set_counts"]):
 				return "saved set-count cache disagrees with actual equipped/socketed ownership"
-			if movement["percentage"] != int(profile["stats"]["movement"]) \
-					or motion.get("weapon_mode") != profile["hand_mode"]:
-				return "saved movement/equipment mode disagrees with realized hero inputs"
 		elif source_actors.has(int(incoming["id"])):
 			var source: Dictionary = source_actors[int(incoming["id"])]
 			var profile := _ambient_profile(int(type), int(source["level"]), int(snap["ambient_source"]["difficulty"]))
 			if profile.has("error"):
 				return str(profile["error"])
+			var checked: Dictionary = corrected_life.get(int(incoming["id"]), incoming)
 			if int(source["source_class"]) != _ambient_class_of(int(type)) \
-					or incoming.get("hp_max") != profile["hp_max"] \
+					or checked.get("hp_max") != profile["hp_max"] \
 					or movement["percentage"] != profile["movement"] \
 					or incoming.get("hp") != source["life1232"]:
 				return "saved ambient body disagrees with its owned level/life/class profile"
 			# Same rule as the hero branch: the hand mode is derived from durable
-			# equipment, never taken from saved control metadata. An ambient body
-			# is configured with empty hands (_ambient_profile passes 0,0), so a
-			# nonzero saved mode can only come from the snapshot itself.
-			if int(motion.get("weapon_mode", 0)) != 0:
+			# equipment, never taken from saved control metadata. The unarmed
+			# ambient body has no hands and a MakeGroup pool birth exactly one.
+			var probe := ActorState.new()
+			probe.id = int(incoming["id"])
+			probe.native_type = int(type)
+			var durable := _native_equipment(probe, incoming_items)
+			if durable.has("error"):
+				return str(durable["error"])
+			if int(motion.get("weapon_mode", 0)) != int(durable["hand"]["mode"]):
 				return "saved ambient hand mode disagrees with its durable equipment"
 		elif npc_hands.has(int(incoming["id"])):
-			# A scripted NPC. Its hand mode IS derivable -- from the dialogue cast
-			# binding's main/off equipment, collected above. That map was built and
-			# then never read, so every save taken while a scripted NPC carried a
-			# weapon was refused on load ("no durable equipment"), which made
-			# Continue impossible from the opening onward.
-			if int(motion.get("weapon_mode", 0)) != int(npc_hands[int(incoming["id"])]):
-				return "saved scripted NPC hand mode disagrees with its durable equipment binding"
+			# CreateNPC operands are in declaration order, not worn slot order.
+			# Source actors were validated against owned slots above; only
+			# unmapped actors need the cast binding as their equipment authority.
+			if int(incoming["native_source"]["reference"]) == 0:
+				var id := int(incoming["id"])
+				if int(motion.get("weapon_mode", 0)) != int(npc_hands[id]):
+					# A pre-correction classifier save: the saved mode must be the
+					# exact legacy derivation of the same binding, then the corrected
+					# mode is staged with the row, never a live mutation.
+					if int(motion.get("weapon_mode", 0)) != int(npc_legacy_hands[id]) \
+							or int(npc_hands[id]) == int(npc_legacy_hands[id]):
+						return "saved scripted NPC hand mode disagrees with its durable equipment binding"
+					corrected_life[id] = _row_with_current_mode(incoming, null, null, int(npc_hands[id]))
 		else:
 			# Neither the hero, an ambient source, nor a scripted NPC: the snapshot
 			# carries no durable equipment for this actor, so a nonzero hand mode
 			# cannot be derived and must not be trusted.
 			if int(motion.get("weapon_mode", 0)) != 0:
 				return "saved hand mode has no durable equipment to derive it from"
+	# Retired rows are not in the live registry; their marker would be inert.
+	for id: Variant in retained_ids.keys():
+		if retired_by_id.get(int(id), false):
+			retained_ids.erase(id)
 	return ""
 
 static func _save_integer(value: Variant, minimum: int, maximum: int) -> bool:
@@ -2559,13 +5751,89 @@ func _profile_inputs(actor: ActorState, equipment: Dictionary, container: ItemIn
 		inputs["level"] = hero_level
 	return inputs
 
+## Callers have separately admitted the reciprocal pair and absent saddle.
+func _unsaddled_mount_profile(type: int, level: int, difficulty: int,
+		equipment: Dictionary, inputs: Dictionary, horse: bool) -> Dictionary:
+	var stats := inputs.duplicate()
+	stats["linked_ref"] = 0
+	var profile := ActorStats.native_profile(_native_creatures, type, level, _native_balance,
+		difficulty, equipment["equipped"], stats)
+	if not horse or profile.has("error"):
+		return profile
+	var baseline := ActorStats.authored_horse_movement(_native_balance, inputs["creation_tags"])
+	if baseline.has("error"):
+		return baseline
+	profile["movement"] = baseline["movement"]
+	return profile
+
+
+const SCRIPT_STABLE := "script_stable_31220"
+
+## 824F354: this tag99/level1000 record associates the parked horse with
+## its named knight, registers one stable entry and sets the sale state.
+func prepare_scripted_stable(placements: Array) -> Dictionary:
+	var horse: ActorState
+	var knight: ActorState
+	for actor: ActorState in placements:
+		match int(actor.native_runtime.get("source_offset", -1)):
+			368898: knight = actor
+			369006: horse = actor
+	if not _native_alive(horse) or not _native_alive(knight) or horse.native_type != 551 or knight.native_type != 301 \
+			or horse.native_runtime.get("horse_relation1384", 0) != 0 \
+			or knight.native_runtime.get("horse_relation1384", 0) != 0 \
+			or horse.native_motion != null or (int(horse.native_runtime["flags512"]) & 0x1c) != 0 \
+			or native_source_context.has(SCRIPT_STABLE):
+		return {}
+	var inputs := horse.native_runtime.duplicate()
+	inputs["flags500"] = (int(inputs["flags500"]) | 0x80000) & ~0x200
+	inputs["flags"] = horse.native_flags | 0x80000
+	inputs["level"] = 1
+	inputs["default_level"] = false
+	inputs["horse_relation1384"] = knight.native_reference
+	var profile := ActorStats.native_profile(_native_creatures, horse.native_type, 1, _native_balance,
+		ambient.difficulty, [], inputs)
+	if profile.has("error"): return {}
+	inputs["combat_arts"] = profile["combat_arts"]
+	inputs["hp_cache"] = profile["hp_max"]
+	var row := {"horse": horse.native_reference, "keeper": knight.native_reference, "body": horse.native_type,
+		"level": 1, "xp_class": 1, "position": horse.native_movement.world_position,
+		"layer": horse.support_layer, "saddle": 0, "holding_ms": 160000}
+	return {"row": row, "runtime": inputs, "profile": profile, "horse_id": horse.id, "keeper_id": knight.id}
+
+
+func commit_scripted_stable(plan: Dictionary) -> bool:
+	var row: Dictionary = plan["row"]
+	var horse := registry.get_actor(plan["horse_id"])
+	var knight := registry.get_actor(plan["keeper_id"])
+	if not _native_alive(horse) or not _native_alive(knight) \
+			or horse.native_reference != row["horse"] or knight.native_reference != row["keeper"] \
+			or horse.native_runtime.get("horse_relation1384", 0) != 0 \
+			or knight.native_runtime.get("horse_relation1384", 0) != 0 \
+			or native_source_context.has(SCRIPT_STABLE):
+		return false
+	horse.native_runtime = plan["runtime"]
+	horse.native_profile = plan["profile"]
+	horse.native_flags = horse.native_runtime["flags"]
+	horse.native_profile_level = row["level"]
+	horse.hp_max = horse.native_profile["hp_max"]
+	horse.hp = horse.hp_max
+	knight.native_runtime["horse_relation1384"] = horse.native_reference
+	native_source_context[SCRIPT_STABLE] = row
+	return true
+
+
 func _refresh_actor_profile(actor: ActorState) -> String:
 	if actor.native_runtime.is_empty():
 		return "actor lacks its creation-origin native runtime"
 	var level := hero_level if actor.id == player_id else int(actor.native_runtime["level"])
-	if actor.native_profile_revision == items.equipment_revision(actor.id) and actor.native_profile_level == level and not actor.native_profile.is_empty():
+	var ambient_actor: bool = actor.native_runtime.get("origin") == "ambient"
+	var combat_profile := ambient_actor and _hostile_to_hero(actor)
+	if actor.native_profile_revision == items.equipment_revision(actor.id) \
+			and actor.native_profile_level == level and not actor.native_profile.is_empty() \
+			and (not combat_profile or actor.native_profile.has("flags500")):
 		return ""
-	if actor.native_runtime.get("origin") == "ambient":
+	var pool_birth := ambient_actor and actor.native_runtime.has("equip_offset")
+	if ambient_actor and not combat_profile and not pool_birth:
 		var profile := _ambient_profile(actor.native_type, level)
 		if profile.has("error"): return str(profile["error"])
 		actor.native_profile = profile.duplicate(true)
@@ -2575,11 +5843,28 @@ func _refresh_actor_profile(actor: ActorState) -> String:
 	var equipment := _native_equipment(actor)
 	if equipment.has("error"):
 		return str(equipment["error"])
+	# A retained legacy control owns its in-flight action: a routine refresh
+	# (its revision was invalidated mid-action) must not swap the live
+	# motion/queue or profile under it. Retirement re-derives at quiescence.
+	if actor.native_melee.active() and actor.native_motion != null \
+			and int(equipment["hand"]["mode"]) != actor.native_motion.weapon_mode:
+		return ""
 	var inputs := _profile_inputs(actor, equipment)
+	if pool_birth and int(equipment["first"]) == 0:
+		# Disarm releases the original owned instance but not the actor's group.
+		for field: String in ["equip_offset", "equip_proc", "equip_fill", "equip_pool", "equip_cell", "equip_level"]:
+			inputs.erase(field)
 	var profile := ActorStats.native_profile(_native_creatures, actor.native_type, level,
 		_native_balance, ambient.difficulty, equipment["equipped"], inputs)
 	if profile.has("error"):
 		return str(profile["error"])
+	if ambient_actor:
+		# Keep the population owner's spawn life and movement contract; the
+		# full derived profile supplies the missing ordinary combat fields.
+		var birth := _ambient_profile(actor.native_type, level)
+		if birth.has("error"): return str(birth["error"])
+		profile["hp_max"] = birth["hp_max"]
+		profile["movement"] = birth["movement"]
 	var old_max := actor.hp_max
 	actor.hp_max = int(profile["hp_max"])
 	if old_max == 0:
@@ -2602,6 +5887,295 @@ func _refresh_actor_profile(actor: ActorState) -> String:
 		player_hp_max = actor.hp_max
 	return reason
 
+
+func prepare_region19_retype(actor_id: int, offset: int) -> Dictionary:
+	var actor := registry.get_actor(actor_id)
+	if not _native_alive(actor) or actor.native_type != 646 or actor.native_reference <= 16 \
+			or actor.native_runtime.get("origin") != "authored" \
+			or actor.native_runtime.get("handle") != "res:17236" \
+			or actor.native_runtime.get("source_offset") != 472894 \
+			or actor.native_runtime.get("class") != 3 or actor.native_runtime.get("multiplayer") != false \
+			or actor.native_movement.state252 != 0 or actor.native_runtime.get("state336") != 0 \
+			or actor.native_movement.linked_ref != 0 or actor.support_ref != 0 \
+			or (int(actor.native_runtime["flags500"]) & 0x80000) != 0 \
+			or not actor.native_runtime["effects"].is_empty() or not actor.native_runtime["combat_arts"].is_empty():
+		return {}
+	var equipment := _native_equipment(actor)
+	if equipment.has("error") or not equipment["equipped"].is_empty(): return {}
+	var cell := Movement.native_cell(actor.native_movement.world_position)
+	var sector := cell / Sacred.SECT
+	var metadata := _native_sectors.ambient_metadata(sector)
+	if not metadata.get("present", false): return {}
+	# 822165A calls 81F4118(1,0,0); the unlinked actor uses the
+	# difficulty offsets and occupied-sector cap.
+	var index := Sacred.Balance.difficulty_index(ambient.difficulty)
+	var level := maxi(1, int((1.0 + float(_native_balance.i32(4540 + 4 * index) & 0xffffffff) \
+		* 0.0099999998) * (1 + _native_balance.i32(1932 + 4 * index)) + _native_balance.i32(4564 + 4 * index) + 0.5))
+	var high := _ambient_environment_values(sector, metadata).z
+	level = mini(level, _native_balance.i32(2448 + 4 * index) + high)
+	if level <= 0: return {}
+	var replacement := ActorState.new()
+	replacement.id = actor.id
+	replacement.native_reference = actor.native_reference
+	replacement.native_flags = (actor.native_flags & ~0x1000) | 0x04000200
+	replacement.facing = actor.facing
+	replacement.cell = actor.cell
+	replacement.native_movement.bind_native_position(actor.native_movement.world_position, actor.facing)
+	var inputs := _profile_inputs(actor, equipment)
+	inputs["flags"] = replacement.native_flags
+	inputs["level"] = level
+	inputs["default_level"] = false
+	inputs["retype_offset"] = offset
+	var profile := ActorStats.native_profile(_native_creatures, 45, level, _native_balance,
+		ambient.difficulty, equipment["equipped"], inputs)
+	if profile.has("error") or not _configure_native_actor(replacement, 45, int(profile["movement"]), 1, 0, 0).is_empty():
+		return {}
+	inputs.erase("art_definitions")
+	inputs.erase("art_skill_targets")
+	inputs["hp_cache"] = profile["hp_max"]
+	inputs["combat_arts"] = profile["combat_arts"]
+	return {"actor": actor, "replacement": replacement, "runtime": inputs, "profile": profile}
+
+
+func commit_region19_retype(plan: Dictionary) -> bool:
+	if plan.is_empty(): return false
+	var actor: ActorState = plan["actor"]
+	if registry.get_actor(actor.id) != actor or actor.native_type != 646: return false
+	var replacement: ActorState = plan["replacement"]
+	actor.native_type = replacement.native_type
+	actor.native_flags = replacement.native_flags
+	actor.native_movement = replacement.native_movement
+	actor.native_motion = replacement.native_motion
+	actor.native_runtime = plan["runtime"]
+	actor.native_profile = plan["profile"]
+	actor.native_profile_revision = items.equipment_revision(actor.id)
+	actor.native_profile_level = actor.native_runtime["level"]
+	actor.hp_max = actor.native_profile["hp_max"]
+	actor.hp = actor.hp_max
+	return true
+
+func prepare_region19_morph(retype: Dictionary, offset: int, staged: RefCounted) -> Dictionary:
+	if retype.is_empty() or not region19_surface_sampler.is_valid() or native_source_context.has(REGION19_MORPH_FX) \
+			or native_next_reference >= 0x7ffffffd: return {}
+	var original: ActorState = retype["actor"]
+	var body: ActorState = retype["replacement"]
+	var inputs: Dictionary = retype["runtime"].duplicate()
+	if inputs.get("flags500") != 0 or (int(inputs["flags512"]) & 0x40000) != 0: return {}
+	var hero := registry.get_actor(player_id)
+	if not _native_alive(hero) or _source_event_adapter == null \
+			or _source_event_adapter._hostility(original, hero).get("hostile") != false: return {}
+	var raw := body.native_movement.world_position
+	var cell := Movement.native_cell(raw)
+	var grid := sim.interior.cell_data(cell, 0)
+	if grid.size() < Sacred.CELL: return {}
+	var height := PlayerView.NativeActorShadow.support_height_native(raw, grid, 0, 0.0)
+	var xy := PlayerView.NativeActorShadow.lattice_to_native(Vector2(raw))
+	var origin := Vector3(xy.x, xy.y, height)
+	if not origin.is_finite(): return {}
+	var surface: Dictionary = region19_surface_sampler.call(install, _motion_models, _native_items, body, height)
+	if not surface.get("ok", false):
+		quest_log.fill_error = str(surface.get("error", "FX856 did not get a posed surface"))
+		return {}
+	var points: PackedVector3Array = surface["positions"]
+	for i in points.size(): points[i] += origin
+	var rng_before: int = staged.rng_state
+	var burst := NativeMorphBurst.from_surface(points, height, staged.draw)
+	if burst.is_empty(): return {}
+	inputs["class"] = 2
+	inputs["flags500"] = 0x80001 # tag18 wake flag, tag31 link and level1
+	inputs["flags512"] = int(inputs["flags512"]) & ~0x40
+	inputs["level"] = 1
+	inputs["primary_clock520"] = inputs["primary_interval516"]
+	inputs["dialogue581"] = 0
+	inputs["action96"] = 11
+	inputs["action104"] = 0.0
+	inputs["morph_state_offset"] = offset
+	inputs["hostile_to_current_hero"] = _native_factions.hostile(2, int(hero.native_runtime["class"]))
+	var profile := ActorStats.native_profile(_native_creatures, 45, 1, _native_balance, ambient.difficulty, [], inputs)
+	if profile.has("error"): return {}
+	inputs["hp_cache"] = profile["hp_max"]
+	return {"actor": original, "runtime": inputs, "profile": profile, "raw": raw, "origin": origin,
+		"burst": burst, "rng_before": rng_before, "rng_after": staged.rng_state, "next_ref": native_next_reference}
+
+
+func commit_region19_morph(plan: Dictionary) -> bool:
+	var actor: ActorState = plan["actor"]
+	if actor.native_type != 45 or actor.native_runtime.get("class") != 3 \
+			or ambient.rng_state != plan["rng_before"] or native_next_reference != plan["next_ref"]: return false
+	if not dialogue_runtime.bind_dialogue("res:17236", 0): return false
+	actor.native_runtime = plan["runtime"]
+	actor.native_profile = plan["profile"]
+	actor.native_profile_level = 1
+	actor.hp_max = actor.native_profile["hp_max"]
+	actor.hp = actor.hp_max
+	actor.native_movement.substate254 = 1
+	ambient.rng_state = plan["rng_after"]
+	var sigil_ref := _allocate_native_reference()
+	var burst_ref := _allocate_native_reference()
+	var raw: Vector2i = plan["raw"]
+	native_source_context[REGION19_MORPH_FX] = {"actor": actor.id, "raw": raw, "origin": plan["origin"],
+		"sigil_ref": sigil_ref, "burst_ref": burst_ref,
+		"sigil": NativeMorphSigil.initial(), "burst": plan["burst"]}
+	quest_log.effects.append({"kind": "Region19MorphSound", "ref": sigil_ref, "x": raw.x, "y": raw.y})
+	return true
+
+
+func _advance_region19_morph_fx(seconds: float) -> void:
+	var fx: Dictionary = native_source_context.get(REGION19_MORPH_FX, {})
+	if fx.is_empty(): return
+	if not fx["sigil"].is_empty() and not NativeMorphSigil.advance(fx["sigil"], seconds):
+		fx["sigil"] = {}
+	if not fx["burst"].is_empty() and not NativeMorphBurst.advance(fx["burst"], seconds):
+		fx["burst"] = {}
+	if fx["sigil"].is_empty() and fx["burst"].is_empty():
+		native_source_context.erase(REGION19_MORPH_FX)
+
+
+func _validate_region19_morph_fx(row: Variant, actors: Dictionary, runtimes: Dictionary,
+		references: Dictionary, next_reference: int) -> bool:
+	if not SaveState._keys(row, ["actor", "raw", "origin", "sigil_ref", "burst_ref", "sigil", "burst"]) \
+			or not row["actor"] is int or not actors.has(row["actor"]) \
+			or not runtimes.get(row["actor"], {}).has("morph_state_offset") \
+			or not row["raw"] is Vector2i or not Rect2i(0, 0, 6400, 6400).has_point(Movement.native_cell(row["raw"])) \
+			or not row["origin"] is Vector3 or not row["origin"].is_finite() \
+			or not row["sigil"] is Dictionary or not row["burst"] is Dictionary \
+			or (row["sigil"].is_empty() and row["burst"].is_empty()) \
+			or (not row["sigil"].is_empty() and not NativeMorphSigil.valid(row["sigil"])) \
+			or (not row["burst"].is_empty() and not NativeMorphBurst.valid(row["burst"])) \
+			or not row["sigil_ref"] is int or not row["burst_ref"] is int \
+			or row["sigil_ref"] <= 16 or row["burst_ref"] != row["sigil_ref"] + 1 or row["burst_ref"] >= next_reference \
+			or references.has(row["sigil_ref"]) or references.has(row["burst_ref"]):
+		return false
+	references[row["sigil_ref"]] = true
+	references[row["burst_ref"]] = true
+	return true
+
+
+func _prepare_companion_recruitment(actor_id: int, type: int) -> Dictionary:
+	var hero := registry.get_actor(player_id)
+	var actor := registry.get_actor(actor_id)
+	if not _native_alive(actor) or not _native_alive(hero) or actor.native_type != type \
+			or hero.native_reference < 1 or hero.native_reference > 16 or actor.native_motion == null \
+			or not actor.native_movement.ready() or actor.native_runtime["owner_ref"] != 0:
+		return {}
+	var relations: PackedInt32Array = hero.native_runtime["relations924"]
+	if relations.has(actor.native_reference) or relations.size() >= 99: return {}
+	var equipment := _native_equipment(actor)
+	if equipment.has("error"): return {}
+	# 819EFC2 sets the final level from 81A7C26 and the live sector cap.
+	var index := Sacred.Balance.difficulty_index(ambient.difficulty)
+	var sector := Movement.native_cell(actor.native_movement.world_position) / Sacred.SECT
+	var cache: Dictionary = ambient.sectors.get(sector, {})
+	var high := int(cache.get("spawn_level_high", 0))
+	if type == 679 and high <= 0:
+		high = maxi(0,_source_levels.band_at_cell(Movement.native_cell(actor.native_movement.world_position)).y)
+	var cap := _native_balance.i32(2448 + 4 * index) + high
+	var level := mini(cap, maxi(1, int((1.0 + float(_native_balance.i32(4540 + 4 * index) & 0xffffffff) \
+		* 0.0099999998) * hero_level + _native_balance.i32(4564 + 4 * index) + 0.5)))
+	if (high <= 0 and type != 679) or level <= 0: return {}
+	var inputs := _profile_inputs(actor, equipment)
+	inputs["owner_ref"] = hero.native_reference
+	inputs["flags500"] = (int(inputs["flags500"]) & 0xeff62000) | (4 if type in [83,679] else 0x100)
+	inputs["level"] = level
+	var profile := ActorStats.native_profile(_native_creatures, actor.native_type, level,
+		_native_balance, ambient.difficulty, equipment["equipped"], inputs)
+	if profile.has("error"): return {}
+	inputs.erase("art_definitions")
+	inputs.erase("art_skill_targets")
+	inputs["combat_arts"] = profile["combat_arts"]
+	inputs["hp_cache"] = profile["hp_max"]
+	return {"actor": actor.id, "reference": actor.native_reference, "leader": hero.native_reference,
+		"runtime": inputs, "profile": profile, "first": equipment["first"], "off": equipment["second"]}
+
+func _commit_companion_recruitment(plan: Dictionary) -> bool:
+	var actor := registry.get_actor(plan["actor"])
+	var hero := registry.get_actor(player_id)
+	if not _native_alive(actor) or not _native_alive(hero) or actor.native_reference != plan["reference"] \
+			or hero.native_reference != plan["leader"] or actor.native_runtime["owner_ref"] != 0:
+		return false
+	var profile: Dictionary = plan["profile"]
+	var reason := _configure_native_actor(actor, actor.native_type, profile["movement"],
+		actor.native_movement.mode, plan["first"], plan["off"])
+	if not reason.is_empty(): return false
+	cancel_attack(actor.id)
+	actor.native_runtime = plan["runtime"]
+	actor.native_profile = profile
+	actor.native_profile_level = int(actor.native_runtime["level"])
+	actor.native_profile_revision = items.equipment_revision(actor.id)
+	actor.hp_max = profile["hp_max"]
+	actor.hp = actor.hp_max
+	var relations: PackedInt32Array = hero.native_runtime["relations924"]
+	relations.append(actor.native_reference)
+	hero.native_runtime["relations924"] = relations
+	return true
+
+func _tick_companion_follow(actor: ActorState) -> void:
+	var hero := registry.get_actor(player_id)
+	if not _native_alive(hero) or actor.native_runtime["owner_ref"] != hero.native_reference \
+			or int(actor.native_runtime["secondary"]) == 7:
+		return
+	var movement := actor.native_movement
+	var pursuit := actor.native_pursuit
+	if pursuit.moving() and pursuit.substate < 2 \
+			and pursuit.layer == actor.support_layer and pursuit.support == actor.support_ref:
+		return
+	pursuit.clear()
+	actor.native_runtime["secondary"] = 0
+	var xy := hero.native_movement.world_position
+	var distance := HandMode.raw_distance(movement.world_position, xy)
+	if distance > 1500:
+		_companion_catch_up(actor, hero)
+		return
+	if distance >= 150 and distance <= 240: return
+	var near := distance < 150
+	if near:
+		# 82350C4 samples radians from rand%361, not degrees.
+		var found := false
+		for _sample in 10:
+			var angle := float(ambient.draw() % 361)
+			xy = hero.native_movement.world_position + Vector2i(220.0 * cos(angle), 220.0 * sin(angle))
+			var candidate := Movement.native_cell(xy)
+			if sim.walk.is_open_at_support(candidate.x, candidate.y, actor.support_ref, actor.support_layer):
+				found = true
+				break
+		if not found: return
+	pursuit.approach(actor, hero, 0 if near else 270, false)
+	pursuit.endpoint = xy
+	pursuit.layer = actor.support_layer
+	pursuit.support = actor.support_ref
+	pursuit.stop_mode = 0 if near else 1
+	movement.mode = hero.native_movement.mode
+
+func _companion_catch_up(actor: ActorState, hero: ActorState) -> void:
+	# 8230E92 samples a ring behind the leader. Adopt only a legal landing
+	# on the actor's current layer, as 81A08EA does for an ordinary follower.
+	var behind := hero.facing.angle() + 3.1415
+	var movement := actor.native_movement
+	for sample in 63:
+		var angle := behind + float(sample) * 0.1
+		var raw := hero.native_movement.world_position + Vector2i(cos(angle) * 1024.0, sin(angle) * 1024.0)
+		var cell := Movement.native_cell(raw)
+		var support := sim.interior.support_ref_at(cell, actor.support_layer) if actor.support_layer != 0 else 0
+		if not sim.walk.is_open_at_support(cell.x, cell.y, support, actor.support_layer): continue
+		movement.stop()
+		movement.bind_native_position(Movement.cell_center(cell), actor.facing)
+		actor.cell = Movement.world_to_cell(movement.world_position)
+		actor.support_ref = support
+		sim.interior.refresh_actor_support(actor)
+		actor.heading = Vector2.ZERO
+		movement.local_target = Vector2(INF, INF)
+		movement.state252 = 0
+		movement.substate254 = 0
+		actor.native_runtime["state336"] = 0
+		actor.native_runtime["state338"] = 0
+		actor.native_flags |= 0x40000000
+		actor.native_runtime["flags"] = actor.native_flags
+		actor.native_profile["flags"] = actor.native_flags
+		_stamp_native_cell(actor)
+		var route := NativeRoute.request(actor, hero.native_movement.world_position, sim.walk, false, _native_navigation_admission)
+		if int(route["result"]) != 0: return
+
+
 func is_hostile(actor_id: int) -> bool:
 	var actor := registry.get_actor(actor_id)
 	var hero := registry.get_actor(player_id)
@@ -2615,6 +6189,40 @@ func _hostile_to_hero(actor: ActorState) -> bool:
 		and _native_factions != null and _native_factions.found \
 		and not actor.native_runtime.is_empty() and not hero.native_runtime.is_empty() \
 		and _native_factions.hostile(int(actor.native_runtime["class"]), int(hero.native_runtime["class"]))
+
+
+## Named and grouped NPC combat admits only source-qualified pairs.
+func authored_npc_hostility(source: ActorState, target: ActorState) -> bool:
+	if _source_event_adapter == null or source.native_runtime.get("origin") != "authored" \
+			or target.native_runtime.get("origin") != "authored":
+		return false
+	var a: int = source.native_runtime["class"]
+	var b: int = target.native_runtime["class"]
+	var a_group := int(source.native_runtime["group"])
+	var b_group := int(target.native_runtime["group"])
+	var battle_pair := (a == 8 and b == 7 and a_group in [6000, 6002] and b_group == a_group + 1) \
+		or (a == 7 and b == 8 and b_group in [6000, 6002] and a_group == b_group + 1)
+	var forced_pair: bool = (a == 13 and source.native_runtime.get("forced_duel_offset") == QuestCast.FORCED_DUEL_OFFSET \
+		and QuestCast.is_forced_duel_victim(target.native_type, target.native_runtime)) \
+		or (b == 13 and target.native_runtime.get("forced_duel_offset") == QuestCast.FORCED_DUEL_OFFSET \
+			and QuestCast.is_forced_duel_victim(source.native_type, source.native_runtime))
+	var morph_pair: bool = (source.native_runtime.has("morph_state_offset") and b == 3 \
+		and target.native_runtime.get("source_offset") == 472959 and target.native_type == 661) \
+		or (target.native_runtime.has("morph_state_offset") and a == 3 \
+			and source.native_runtime.get("source_offset") == 472959 and source.native_type == 661)
+	var ambush_pair: bool = (QuestCast.is_ambush_attacker(source.native_type, source.native_runtime) \
+		and QuestCast.is_ambush_defender(target.native_runtime)) \
+		or (QuestCast.is_ambush_attacker(target.native_type, target.native_runtime) \
+			and QuestCast.is_ambush_defender(source.native_runtime))
+	return (QuestCast.is_reciprocal_battle_pair(source, target) or QuestCast.is_reciprocal_battle_pair(target, source) \
+		or ambush_pair or morph_pair or forced_pair or battle_pair or (a == 3 and b == 14) or (a == 14 and b == 3)) \
+		and _source_event_adapter._hostility(source, target).get("hostile", false)
+
+
+func _combat_hostility(source: ActorState, target: ActorState) -> bool:
+	if target.id == player_id: return is_hostile(source.id)
+	if source.id == player_id: return is_hostile(target.id)
+	return authored_npc_hostility(source, target)
 
 func _source_level(entry: Dictionary, draw: Callable) -> Dictionary:
 	var creation: Dictionary = entry["creation"]
@@ -2676,6 +6284,21 @@ func materialize_source_actors(quest_id: int) -> String:
 	var bootstrap_declarations: Dictionary = {}
 	var actor_bindings: Dictionary = {}
 	var pending_births: Array[Dictionary] = []
+	var command_post := ""
+	if campaign.is_empty() and start_class == START_CLASS and quest_log.is_running(11):
+		command_post = str(quest_log.quest_targets.get(11, {}).get("handle", "")).to_lower()
+	# These bootstrap actors become local objectives through their authored
+	# compass hooks; a remote marker alone is not a reason to create an actor.
+	var local_objective := ""
+	if campaign.is_empty() and start_class == START_CLASS:
+		for q: int in [22, 43]:
+			if not quest_log.is_running(q): continue
+			var goal: Dictionary = quest_log.quest_targets.get(q, {})
+			var handle := str(goal.get("handle", "")).to_lower()
+			if (handle == "res:18101" if q == 22 else handle in ["res:18103", "res:18104"]) \
+					and goal.get("cell") is Vector2i and Vector2i(goal["cell"]) / Sacred.SECT == _sector_current:
+				local_objective = handle
+				break
 	for entry: Dictionary in quest_log.cast:
 		if entry.get("deleted", false):
 			continue
@@ -2683,8 +6306,21 @@ func materialize_source_actors(quest_id: int) -> String:
 		var callback := str(declaration["death_callback"])
 		var procedure: Dictionary = dialogue_runtime.table.procedure(callback) if not callback.is_empty() else {}
 		var selected := not procedure.is_empty() and int(procedure.get("quest", -1)) == quest_id
+		if local_objective == "res:18103" and _is_wilbur_champion(entry["handle"], declaration["source_offset"], callback):
+			selected = true
+		if _is_sakkara_callback(entry["handle"], declaration["source_offset"], callback) \
+				or _is_prutuk_guard_callback(int(entry["creature"]), declaration["source_offset"], callback):
+			selected = true
 		var executed_creation := not bool(entry.get("bootstrap", false))
-		if not selected and not executed_creation:
+		var command_post_target := not command_post.is_empty() and str(entry["handle"]).to_lower() == command_post
+		var local_target := not local_objective.is_empty() and str(entry["handle"]).nocasecmp_to(local_objective) == 0
+		if not executed_creation and int(entry.get("dialogue", 0)) > 0 \
+				and dialogue_runtime.startup_speakers.has(int(declaration["source_offset"])) \
+				and Movement.native_cell(entry["spawn_world"]) / Sacred.SECT == _sector_current:
+			local_target = true
+		if local_objective == "res:18104" and str(entry["handle"]).nocasecmp_to("res:18102") == 0:
+			local_target = true # The authored BewegeSoldat42 callback orders this guard.
+		if not selected and not executed_creation and not command_post_target and not local_target:
 			continue # Unselected bootstrap declarations are not executed births.
 		# Bootstrap imports are declarations of one creation each. An executed
 		# NON_UNIQUE sector instruction can legitimately create again on reentry;
@@ -2711,19 +6347,167 @@ func materialize_source_actors(quest_id: int) -> String:
 	for birth: Dictionary in pending_births:
 		var reason := _materialize_source_entry(birth["entry"], bool(birth["selected"]))
 		if reason != "": return reason
-	return ""
+	var romata_error := materialize_romata()
+	if romata_error.is_empty(): _materialized_cast = _cast_inputs(quest_id)
+	return romata_error
+
+func _cast_inputs(quest_id: int) -> Vector4i:
+	# New declarations, sector entry and quest target activation are the
+	# only changes that can admit an unbound member on a normal tick.
+	var active := 0
+	for quest: int in [2, 10, 11, 22, 43]:
+		active = active * 2 + int(quest_log.is_running(quest))
+	return Vector4i(quest_log.cast_input_revision, _sector_current.x + 100 * _sector_current.y, quest_id, active)
+
+func materialize_romata() -> String:
+	var quest := 2 if quest_log.owns_class_opening("type_npc_daemonin") else \
+		(10 if quest_log.owns_class_opening("type_npc_vampirelady") else -1)
+	if quest == -1 or not quest_log.is_running(quest): return ""
+	var goal: Dictionary = quest_log.quest_targets.get(quest,{})
+	if str(goal.get("handle","")).nocasecmp_to(QuestCast.ROMATA) != 0: return ""
+	var romata := quest_log.entry(QuestCast.ROMATA)
+	if romata.get("actor_id",0) != 0 or romata.get("deleted",false) \
+			or not romata.get("bootstrap",false) or romata.get("creature") != 297 \
+			or romata.get("creation",{}).get("source_offset") != 1724 or romata["cell"] / Sacred.SECT != _sector_current:
+		return ""
+	if not quest_log.prepare_romata_handoff(quest):
+		return "Romata's installed StartCode handoff refuses: " + dialogue_runtime.last_error
+	return _materialize_source_entry(romata,false)
 
 ## Whole-hook admission shadows the same constructor, item allocator and RNG
 ## as execution. FillSector advances these cursors too, in bytecode order.
 func source_birth_admission(state: RefCounted) -> Dictionary:
 	return {"state": state, "items": items, "next_id": registry.next_id(),
-		"next_reference": native_next_reference, "thresholds": native_rarity_thresholds.duplicate()}
+		"next_reference": native_next_reference, "thresholds": native_rarity_thresholds.duplicate(),
+		"placements": []}
+
+func _is_wilbur_champion(handle: String, offset: int, callback: String) -> bool:
+	return campaign.is_empty() and start_class == START_CLASS and handle == "Res:18105" \
+		and offset == 555308 and callback == "OrkChampionTot43"
+
+func _is_sakkara_callback(handle: String, offset: int, callback: String) -> bool:
+	return quest_log._owns_glorb_source() and handle == "res:17792" \
+		and offset == 65551 and callback == "od_sakkara_kap1"
+
+func _is_prutuk_guard_callback(type: int, offset: int, callback: String) -> bool:
+	return quest_log._owns_glorb_source() and type == 187 and offset in [68337,68410] \
+		and callback == QuestCast.PRUTUK_DEATH
+
+func _is_prutuk_guard(type: int, runtime: Dictionary) -> bool:
+	return runtime.get("origin") == "authored" and runtime.get("group") == QuestCast.PRUTUK_GUARD_GROUP \
+		and _is_prutuk_guard_callback(type, int(runtime.get("source_offset", -1)), QuestCast.PRUTUK_DEATH)
 
 func source_callback_selected(entry: Dictionary) -> bool:
 	var callback := str(entry["creation"]["death_callback"])
+	if _is_sakkara_callback(entry["handle"], entry["creation"]["source_offset"], callback): return true
+	if _is_prutuk_guard_callback(int(entry["creature"]), entry["creation"]["source_offset"], callback): return true
 	var procedure: Dictionary = dialogue_runtime.table.procedure(callback) \
 		if dialogue_runtime != null and not callback.is_empty() else {}
 	return not procedure.is_empty() and int(procedure.get("quest", -1)) == native_encounter_quest
+
+## 826A014+8269F2A: try two axis draws per cell, up to ten attempts.
+## A nullable base cell passes the source query; the constructor still
+## validates its final support and world bounds before publishing a birth.
+func _sample_source_birth_cell(point: Vector4i, draw: Callable, placements: Array) -> Vector2i:
+	var cell := Vector2i(point.x, point.y)
+	for attempt in 10:
+		cell = Vector2i(point.x + int(draw.call()) % (2 * point.z + 1) - point.z,
+			point.y + int(draw.call()) % (2 * point.z + 1) - point.z)
+		var base := sim.interior.cell_data(cell)
+		if base.is_empty(): break
+		if (base[30] & 9) != 0 or (base[31] & 15) in [1, 2]: continue
+		var occupied := false
+		for id: int in registry.ids():
+			if _source_birth_cell_blocked(registry.get_actor(id), cell):
+				occupied = true
+				break
+		if not occupied:
+			for actor: ActorState in placements:
+				if _source_birth_cell_blocked(actor, cell):
+					occupied = true
+					break
+		if not occupied: break
+	return cell
+
+
+func _source_birth_cell_blocked(actor: ActorState, cell: Vector2i) -> bool:
+	return actor != null and actor.support_ref == 0 and actor.native_movement.positioned \
+		and not actor.is_attached_rider() and not actor.native_runtime.has("ritual_carrier") \
+		and Movement.native_cell(actor.native_movement.world_position) == cell \
+		and _native_items.category_of(actor.native_type) in [2, 3, 32]
+
+
+## CreateNPC (82846B4): tag4 stores XYZ, then tag32 negates its two XY
+## words without touching layer. The signed (X & Y) < 0 path negates
+## them back into exact world units; X == -1 is the earlier unset guard.
+## Admit only the ordered literal pair, not other position writers.
+static func _literal_raw_birth_position(tags: Array) -> Vector2i:
+	var literal := false
+	var raw := QuestCast.NO_CELL
+	for arg: Array in tags:
+		match int(arg[0]):
+			4:
+				if literal or not arg[1] is Vector3i or arg[1].z < 0 or arg[1].z > 15:
+					return QuestCast.NO_CELL
+				literal = true
+			32:
+				if not literal or raw != QuestCast.NO_CELL or not arg[1] is Vector3i:
+					return QuestCast.NO_CELL
+				var point := Vector2i(arg[1].x, arg[1].y)
+				if point.x <= 1 or point.y <= 0 \
+						or not Rect2i(0, 0, 6400, 6400).has_point(Movement.native_cell(point)):
+					return QuestCast.NO_CELL
+				raw = point
+			12, 13, 42:
+				return QuestCast.NO_CELL
+	return raw
+
+const DWARF_VALOR_BIRTHS := {59333: Vector3i(2327, 1246, 0), 59381: Vector3i(2326, 1244, 0)}
+const DWARF_VALOR_GHOST_OFFSET := 59173
+const DWARF_VALOR_GHOST_HANDLE := "res:17793"
+const DWARF_VALOR_GHOST_MARKER := "pos_valor_throninit"
+
+
+## Only the two mounted Dwarf setup frames have this admitted constructor option.
+func _is_dwarf_valor_constructor(entry: Dictionary, declaration: Dictionary) -> bool:
+	var offset: Variant = declaration.get("source_offset")
+	if campaign != "underworld" or start_class != "type_npc_zwerg" or dialogue_runtime == null \
+			or not DWARF_VALOR_BIRTHS.has(offset) or entry.get("bootstrap", false) != false or entry.get("creature") != 197 \
+			or entry.get("main") != 0 or entry.get("off") != 0:
+		return false
+	var cell: Vector3i = DWARF_VALOR_BIRTHS[offset]
+	var args := [[2, 197], [4, cell], [96, "tq_11"], [17, 1101], [5, "gd_1101"], [3, 45], [8, 0], [18, 0]]
+	if declaration != {"source_offset": offset, "explicit_level": 0, "suppress_realization": false,
+			"death_callback": "gd_1101", "heading": 45, "group": 1101, "tags": args}:
+		return false
+	var setup: Dictionary = dialogue_runtime.table.hook(11, Sacred.Vectoren.H_ON_SETUP)
+	if setup.get("offset") != 58859 or setup.get("length") != 734:
+		return false
+	var mounted: Array = dialogue_runtime.vm.decode(dialogue_runtime.code, offset, 48)
+	return mounted.size() == 1 and mounted[0]["op"] == ScriptVM.OP_CREATE_NPC and mounted[0]["args"] == args
+
+
+func _is_dwarf_valor_ghost_constructor(entry: Dictionary, declaration: Dictionary, origin: Vector2i) -> bool:
+	var cell := Vector2i(2320, 1942)
+	if declaration.get("source_offset") != DWARF_VALOR_GHOST_OFFSET \
+			or campaign != "underworld" or start_class != "type_npc_zwerg" or dialogue_runtime == null \
+			or entry.get("bootstrap", false) != false or entry.get("creature") != 223 \
+			or entry.get("handle") != DWARF_VALOR_GHOST_HANDLE or entry.get("name") != DWARF_VALOR_GHOST_MARKER \
+			or entry.get("main") != 0 or entry.get("off") != 0 or entry.get("layer", 0) != 0 \
+			or _source_bootstrap == null or _source_bootstrap.places.get(DWARF_VALOR_GHOST_MARKER) != cell \
+			or origin != Movement.cell_center(cell):
+		return false
+	var args := [[1, DWARF_VALOR_GHOST_HANDLE], [2, 223], [161, 0], [10, 0],
+		[4, DWARF_VALOR_GHOST_MARKER], [14, 0], [116, 0], [107, 1]]
+	if declaration != {"source_offset": DWARF_VALOR_GHOST_OFFSET, "explicit_level": 0,
+			"suppress_realization": false, "death_callback": "", "heading": -1, "group": 0, "tags": args}:
+		return false
+	var setup: Dictionary = dialogue_runtime.table.hook(11, Sacred.Vectoren.H_ON_SETUP)
+	if setup.get("name") != "QIS_OnSetUp11" or setup.get("offset") != 58859 or setup.get("length") != 734:
+		return false
+	var mounted: Array = dialogue_runtime.vm.decode(dialogue_runtime.code, 58859, 734)
+	return mounted.has({"op": ScriptVM.OP_CREATE_NPC, "args": args, "offset": DWARF_VALOR_GHOST_OFFSET, "length": 54})
+
 
 func _materialize_source_entry(entry: Dictionary, selected: bool,
 		admission: Dictionary = {}, prepared: Dictionary = {}) -> String:
@@ -2737,15 +6521,41 @@ func _materialize_source_entry(entry: Dictionary, selected: bool,
 	var declared_group := _source_creation_group(entry["creation"])
 	if declared_group.has("error"): return str(declared_group["error"])
 	var declaration: Dictionary = entry["creation"]
+	var giver: Variant = ScriptVM.dynamic_quest_giver(declaration["tags"])
+	if giver == null: return "source actor has a malformed dynamic quest giver operand"
 	var type := int(entry["creature"])
 	if native_source_context.has("corpse_object_population"):
 		var producer: Dictionary = NativeObjectPopulation.admit_producer(native_source_context,
 			"ordinary_creature", type, _native_items)
 		if producer.has("error"): return str(producer["error"])
-	var source_class := _ambient_class_of(type)
+	var mirror: bool = type == 707 and declaration["source_offset"] == 1700842 and entry["handle"] == "res:Daemonin01" \
+		and entry["cell"] == Vector2i(3549,2475) and quest_log.owns_class_opening("type_npc_daemonin") \
+		and _native_items.creature_row_of(type) == 0 and not _native_creatures.has(type)
+	var source_class := 0 if mirror else _ambient_class_of(type)
 	if source_class < 0: return "source actor lacks its owned creature/class join"
+	if source_class == 4:
+		var horse := ActorStats.authored_horse_movement(_native_balance, declaration["tags"])
+		if horse.has("error"):
+			return str(horse["error"])
+	var random_state: RefCounted = ambient.copy() if admission.is_empty() else admission["state"].copy()
+	var spawn_world: Vector2i = entry["spawn_world"]
+	var raw_birth := false
+	if declaration.has("random_position"):
+		var point: Vector4i = declaration["random_position"]
+		if point.z > 6399: return "source birth radius is outside the supported map span"
+		var sampled := _sample_source_birth_cell(point, random_state.draw, admission.get("placements", []))
+		if not Rect2i(0, 0, 6400, 6400).has_point(sampled): return "source birth sampled outside the map"
+		entry = entry.duplicate()
+		entry["cell"] = sampled
+		spawn_world = Movement.cell_center(sampled)
+		entry["spawn_world"] = spawn_world
+	elif not entry.get("bootstrap", false) and int(declaration["source_offset"]) >= 0:
+		var raw := _literal_raw_birth_position(declaration["tags"])
+		if raw != QuestCast.NO_CELL:
+			spawn_world = raw
+			raw_birth = true
 	var layer := int(entry.get("layer", 0))
-	var birth_cell := Movement.native_cell(entry["spawn_world"])
+	var birth_cell := Movement.native_cell(spawn_world)
 	var support := sim.interior.initial_support_ref(birth_cell, type, layer)
 	# Native initial placement promotes admitted base1/2 to child1.
 	if layer == 0 and support != 0:
@@ -2754,7 +6564,6 @@ func _materialize_source_entry(entry: Dictionary, selected: bool,
 		return "source actor has unresolved authored support"
 	if admission.is_empty() and registry.count() >= ActorRegistry.MAX_ACTORS:
 		return "source actor registry capacity refused"
-	var random_state: RefCounted = ambient.copy() if admission.is_empty() else admission["state"].copy()
 	var heading_draw := int(random_state.draw()) % 361
 	var choice := int(random_state.draw()) % 6
 	var bias := float(int(random_state.draw()) % 100 - 49) * 0.1
@@ -2769,8 +6578,57 @@ func _materialize_source_entry(entry: Dictionary, selected: bool,
 	actor.native_flags = (0x10000000 if entry.get("bootstrap", false) else 0) \
 		| (0x400000 if _native_items.category_of(type) in [2,3,32] else 0) \
 		| (0x800 if (_native_items.draw_flags(type) & 0x1000000) != 0 else 0)
+	if mirror: actor.native_flags |= 0x200000
 	var flags500 := _source_creation_flags(declaration["tags"]) | int(source_level.get("flags500", 0))
 	actor.native_runtime = _constructor_runtime(reference, type, source_class, actor.native_flags, flags500, 0)
+	var dwarf_valor := source_class == 7 and _is_dwarf_valor_constructor(entry, declaration)
+	var valor_ghost := source_class == 11 and _is_dwarf_valor_ghost_constructor(entry, declaration, spawn_world)
+	var opening_speaker: bool = (type == 182 and declaration["source_offset"] == 1701336 and entry["handle"] == QuestCast.ANDUCAR \
+		and quest_log.owns_class_opening("type_npc_daemonin")) \
+		or (type == 679 and declaration["source_offset"] == 1701594 and entry["handle"] == "res:17433" \
+		and quest_log.owns_class_opening("type_npc_vampirelady"))
+	opening_speaker = opening_speaker or (type == 297 and declaration["source_offset"] == 1724 \
+		and str(entry["handle"]).nocasecmp_to(QuestCast.ROMATA) == 0 \
+		and (quest_log.owns_class_opening("type_npc_vampirelady") or quest_log.owns_class_opening("type_npc_daemonin")))
+	# 08283856: tag8 makes an authored NPC hostile; tags 14/43/46/48/50/66/138
+	# make it peaceful. The class only changes when it disagrees with the hero.
+	var disposition := -1
+	for tag: Array in declaration["tags"]:
+		match int(tag[0]):
+			8: disposition = 1
+			14, 43, 46, 48, 50, 66, 138: disposition = 0
+	if disposition < 0 and (flags500 & 0xc000) != 0:
+		disposition = 0
+	if disposition >= 0 and not dwarf_valor and not valor_ghost:
+		var guarded := (flags500 & 0x4000) != 0 or source_class == 7
+		var hostile_now: bool = _native_factions.hostile(source_class, ambient.hero_source_class)
+		if (disposition == 1 and (not hostile_now or source_class == 6)) or (disposition == 0 and hostile_now):
+			source_class = (14 if guarded else 2) if disposition == 1 else (7 if guarded else 3)
+			actor.native_runtime["class"] = source_class
+		actor.native_runtime["flags512"] &= ~0x40
+	if opening_speaker and declaration["tags"].has([107,1]):
+		actor.native_runtime["flags695"] |= 8
+	var profile_hero_class: int = ambient.hero_source_class
+	var invert_relation := false
+	if dwarf_valor:
+		var hero := registry.get_actor(player_id)
+		if hero != null and not hero.native_runtime.is_empty():
+			profile_hero_class = int(hero.native_runtime["class"])
+			invert_relation = (int(hero.native_runtime["flags500"]) & 0x40000) != 0
+		# 8283856: tag8 picks class14 from class7. 819A932 is guard -> living HERO.
+		if not _native_alive(hero) or _native_factions.hostile(source_class, profile_hero_class) == invert_relation:
+			actor.native_runtime["class"] = 14
+		# The class-option path clears this bit even when the class write was skipped.
+		actor.native_runtime["flags512"] &= ~0x40
+	elif valor_ghost:
+		var hero := registry.get_actor(player_id)
+		# 8283856: tag14 selects class3 from hostile class11 before CalcResults.
+		if _native_alive(hero) and hero.native_type == 8 and hero.native_runtime.get("class") == 1:
+			profile_hero_class = 1
+			invert_relation = (int(hero.native_runtime["flags500"]) & 0x40000) != 0
+			if _native_factions.hostile(source_class, profile_hero_class) != invert_relation:
+				actor.native_runtime["class"] = 3
+		actor.native_runtime["flags512"] &= ~0x40
 	actor.native_runtime["origin"] = "authored"
 	actor.native_runtime["group"] = int(declaration["group"])
 	actor.native_runtime["level"] = int(source_level["level"])
@@ -2781,20 +6639,24 @@ func _materialize_source_entry(entry: Dictionary, selected: bool,
 	actor.native_runtime["constructor_choice1388"] = choice
 	actor.native_runtime["constructor_bias520"] = bias
 	actor.native_runtime["primary_clock520"] = PackedFloat32Array([bias])[0]
-	actor.cell = Movement.world_to_cell(entry["spawn_world"])
+	actor.cell = Movement.world_to_cell(spawn_world)
 	actor.support_ref = support
 	actor.support_layer = layer
 	var heading := int(declaration["heading"])
 	actor.facing = Vector2.from_angle(deg_to_rad(float(heading_draw if heading < 0 else heading)))
-	actor.native_movement.bind_native_position(entry["spawn_world"], actor.facing)
+	actor.native_movement.bind_native_position(spawn_world, actor.facing)
 	var staged := _stage_items(items if admission.is_empty() else admission["items"])
 	var thresholds: Array = native_rarity_thresholds.duplicate() if admission.is_empty() else admission["thresholds"].duplicate()
+	var occupied_slots := 0
+	var duplicate_armor: bool = type == 129 and int(entry["main"]) == 3094 and int(entry["off"]) == 3094 \
+		and declaration["source_offset"] in [491392, 504179] and campaign.is_empty() and start_class == START_CLASS \
+		and _native_items.category_of(3094) == 6
 	for definition: int in [int(entry["main"]), int(entry["off"])]:
 		if definition == 0: continue
 		var descriptor := _native_weapons.native_payload(_native_items.weapon_row_of(definition))
 		if descriptor.size() != 130: return "authored hand has no native constructor payload"
 		var realization := {"native_inline": descriptor, "native_modifiers": [], "instance_flags": 2}
-		if not declaration["suppress_realization"] and source_class != 1:
+		if not duplicate_armor and not declaration["suppress_realization"] and source_class != 1:
 			var readers := _realization_readers(descriptor)
 			if readers.has("error"): return str(readers["error"])
 			if thresholds.is_empty(): thresholds = readers["rarity_thresholds"].duplicate()
@@ -2805,22 +6667,34 @@ func _materialize_source_entry(entry: Dictionary, selected: bool,
 				descriptor.decode_u32(0), variant, descriptor, false, 2, false, 0, readers, random_state.draw)
 			if realization.has("error"): return str(realization["error"])
 			thresholds = realization["rarity_thresholds"]
+		# CreateNPC allocates the second armor, but 819CB44 cannot attach it.
+		var unplaced := duplicate_armor and (occupied_slots & (1 << 1)) != 0
+		var item_state := {"realization": realization}
+		if unplaced: item_state["unplaced_birth"] = reference
 		var item_id := staged.import_record({"definition_id": definition, "source_type": definition,
-			"source_ref": next_reference, "source_flags": int(realization["instance_flags"]),
-			"source_relation": reference, "native_inline": realization["native_inline"],
-			"native_modifiers": realization["native_modifiers"], "native_state": {"realization": realization}},
-			ItemInstances.Location.INVENTORY, actor.id)
+			"source_ref": next_reference, "source_flags": 0 if unplaced else int(realization["instance_flags"]),
+			"source_relation": 0 if unplaced else reference, "native_inline": realization["native_inline"],
+			"native_modifiers": realization["native_modifiers"], "native_state": item_state},
+			ItemInstances.Location.SOURCE_UNPLACED if unplaced else ItemInstances.Location.INVENTORY, 0 if unplaced else actor.id)
 		next_reference += 1
 		if item_id == 0: return staged.error
+		if unplaced: continue
 		var slot := _native_slot(actor, staged.instance(item_id), staged)
 		if slot < 0: return "authored hand failed native slot admission"
-		var equip_error := staged.transfer(item_id, ItemInstances.Location.EQUIPPED, actor.id, slot)
+		if (occupied_slots & (1 << slot)) != 0:
+			# 819CB44 tries the unused left hand when a category-5
+			# weapon's preferred slot13 already contains an authored item.
+			if slot != 13 or (occupied_slots & (1 << 12)) != 0 or _native_items.category_of(definition) != 5:
+				return "authored item cannot use its occupied native slot"
+			slot = 12
+		occupied_slots |= 1 << slot
+		var equip_error := staged.transfer(item_id, ItemInstances.Location.EQUIPPED, actor.id, reference, slot)
 		if equip_error != "": return equip_error
-		staged.instance(item_id).source_relation = reference
 	var equipment := _native_equipment(actor, staged)
 	if equipment.has("error"): return str(equipment["error"])
 	var inputs := _profile_inputs(actor, equipment, staged)
-	inputs["hostile_to_current_hero"] = _native_factions.hostile(source_class, ambient.hero_source_class)
+	inputs["hostile_to_current_hero"] = \
+		_native_factions.hostile(int(inputs["class"]), profile_hero_class) != invert_relation
 	var profile := ActorStats.native_profile(_native_creatures, type, int(source_level["level"]),
 		_native_balance, ambient.difficulty, equipment["equipped"], inputs)
 	if profile.has("error"): return str(profile["error"])
@@ -2839,13 +6713,17 @@ func _materialize_source_entry(entry: Dictionary, selected: bool,
 	actor.flags = ActorState.FLAG_ALIVE
 	var plan := {"actor": actor, "items": staged, "rng_state": random_state.rng_state,
 		"next_reference": next_reference, "thresholds": thresholds,
+		"dynamic_quest_giver": giver, "dwarf_valor": dwarf_valor,
 		"start_reference": reference, "start_rng_state": ambient.rng_state if admission.is_empty() else admission["state"].rng_state}
+	if raw_birth:
+		plan["raw_birth"] = true
 	if not admission.is_empty():
 		admission["state"].rng_state = random_state.rng_state
 		admission["items"] = staged
 		admission["next_id"] = actor.id + 1
 		admission["next_reference"] = next_reference
 		admission["thresholds"] = thresholds
+		admission["placements"].append(actor)
 		prepared.merge(plan)
 		return ""
 	return _commit_source_entry(entry, selected, plan)
@@ -2865,6 +6743,10 @@ func _commit_source_entry(entry: Dictionary, selected: bool, plan: Dictionary) -
 	registry._by_id[actor.id] = actor
 	registry._ids.append(actor.id)
 	registry._next_id = actor.id + 1
+	# 81126xx publishes the source object before registering its cListener.
+	actor.native_runtime["source_listener8"] = 0x80
+	if _remote_valor_birth(actor, registry.get_actor(player_id)):
+		actor.native_runtime["source_listener8"] = 0
 	_register_source_group(int(declaration["group"]), actor.native_reference)
 	items = plan["items"]
 	ambient.rng_state = int(plan["rng_state"])
@@ -2874,12 +6756,51 @@ func _commit_source_entry(entry: Dictionary, selected: bool, plan: Dictionary) -
 		_wake_source_group_member(actor)
 		# LGPCreateNPC:4634-4635 changes516 AFTER WakeUp copied the old516.
 		actor.native_runtime["primary_interval516"] = 2.5
+	if declaration.has("random_position"):
+		entry["cell"] = Movement.native_cell(actor.native_movement.world_position)
+		entry["spawn_world"] = actor.native_movement.world_position
+		declaration.erase("random_position")
+	elif plan.get("raw_birth", false):
+		entry["spawn_world"] = actor.native_movement.world_position
+		if not entry["goto_set"]:
+			entry["cell"] = Movement.native_cell(entry["spawn_world"])
 	quest_log.bind_actor(str(entry["handle"]), actor.id)
+	quest_log.register_dynamic_quest_giver(actor.native_reference, plan["dynamic_quest_giver"])
 	_stamp_native_cell(actor, true)
-	if selected:
+	# CreateNPC's tag5 binds the procedure to this reference (Linux 00018.c:3981–3984,4600–4605).
+	if selected or plan["dwarf_valor"]:
 		native_callbacks.append({"actor_id": actor.id, "source_ref": actor.native_reference,
 			"procedure": str(declaration["death_callback"]), "source_offset": int(declaration["source_offset"])})
 	return ""
+
+
+## 8283856 leaves a creature born outside loaded sectors detached.
+func _remote_valor_birth(actor: ActorState, hero: ActorState) -> bool:
+	var runtime := actor.native_runtime
+	return campaign == "underworld" and actor.native_type == 223 and runtime.get("origin") == "authored" \
+		and runtime.get("source_offset") == 59173 and runtime.get("handle") == "res:17793" \
+		and not runtime.has(PositionedTeleport.ACTION) and actor.native_movement.positioned \
+		and Movement.native_cell(actor.native_movement.world_position) == Vector2i(2320, 1942) \
+		and hero != null and actor.cell.distance_squared_to(hero.cell) > Sim.R_LOAD * Sim.R_LOAD
+
+
+## Original listener byte+8, bit 0x80 (83CF22C). Older saves lack evidence
+## until a real sector or render admission establishes the runtime owner.
+func authored_listener8(actor: ActorState) -> int:
+	return int(actor.native_runtime.get("source_listener8", -1)) if _native_alive(actor) \
+		and actor.native_runtime.get("origin") == "authored" else -1
+
+
+## 8218312: a learned row wins; otherwise use the live NPC level and
+## the mounted spell enhancement coefficients.
+func positioned_source_rank(actor: ActorState, art: int) -> int:
+	if authored_listener8(actor) != 0x80 or art not in [1, 26]: return -1
+	var runtime := actor.native_runtime
+	for learned: Dictionary in runtime["combat_arts"]:
+		if learned.get("id") == art:
+			return int(learned["level"]) + int(learned["temp"])
+	return _native_balance.npc_spell_rank(runtime["level"], runtime["flags500"], runtime["flags696"])
+
 
 static func _source_creation_group(declaration: Dictionary) -> Dictionary:
 	if not declaration.get("group") is int or declaration["group"] < 0 \
@@ -2931,15 +6852,116 @@ func _wake_source_group_member(actor: ActorState) -> void:
 		actor.native_runtime["primary_clock520"] = actor.native_runtime["primary_interval516"]
 		actor.native_movement.substate254 = 1
 
+const MINE_DEMON_STATE := 63644
+const MINE_DEMON_DEATH := "od_ssskrak"
+const MINE_DEMON_SIGHT := "os_ssskrak"
+
+func _prepare_mine_demon(actor_id: int) -> Dictionary:
+	var actor := registry.get_actor(actor_id)
+	if not quest_log._owns_glorb_source() or not _native_alive(actor) or actor.native_type != 185 \
+			or actor.native_runtime.get("handle") != "res:17801" or actor.native_runtime.has("mine_demon_state"):
+		return {}
+	var equipment := _native_equipment(actor)
+	if equipment.has("error"): return {}
+	var runtime := _profile_inputs(actor, equipment)
+	# NPCstate activates the existing body, installs See/Dead and applies literal level 1000 as level 1.
+	runtime["flags500"] = (int(runtime["flags500"]) & 0x6682304 & ~0x200) | 0x480001
+	runtime["flags512"] &= ~0x40
+	runtime["flags695"] &= ~8
+	runtime["level"] = 1
+	runtime["default_level"] = false
+	runtime["mine_demon_state"] = MINE_DEMON_STATE
+	var profile := ActorStats.native_profile(_native_creatures, actor.native_type, 1, _native_balance,
+		ambient.difficulty, equipment["equipped"], runtime)
+	if profile.has("error"): return {}
+	runtime.erase("art_definitions")
+	runtime.erase("art_skill_targets")
+	runtime["combat_arts"] = profile["combat_arts"]
+	runtime["hp_cache"] = profile["hp_max"]
+	return {"actor":actor.id, "reference":actor.native_reference, "runtime":runtime, "profile":profile,
+		"first":equipment["first"], "second":equipment["second"]}
+
+func _commit_mine_demon(plan: Dictionary) -> bool:
+	var actor := registry.get_actor(plan["actor"])
+	if not _native_alive(actor) or actor.native_reference != plan["reference"]: return false
+	var profile: Dictionary = plan["profile"]
+	var reason := _configure_native_actor(actor, actor.native_type, profile["movement"],
+		actor.native_movement.mode, plan["first"], plan["second"])
+	if not reason.is_empty(): return false
+	actor.native_runtime = plan["runtime"]
+	actor.native_profile = profile
+	actor.native_profile_level = 1
+	actor.native_profile_revision = items.equipment_revision(actor.id)
+	actor.hp_max = profile["hp_max"]
+	actor.hp = actor.hp_max
+	_wake_source_group_member(actor)
+	native_callbacks.append({"actor_id":actor.id, "source_ref":actor.native_reference,
+		"procedure":MINE_DEMON_DEATH, "source_offset":MINE_DEMON_STATE})
+	return true
+
+func _is_mine_demon_state(type: int, runtime: Dictionary) -> bool:
+	return quest_log._owns_glorb_source() and type == 185 and runtime.get("handle") == "res:17801" \
+		and runtime.get("mine_demon_state") == MINE_DEMON_STATE and runtime.get("level") == 1 \
+		and (int(runtime.get("flags500", 0)) & 0x80000) != 0
+
+func _is_opening_mage(actor: ActorState) -> bool:
+	return actor.native_type == 267 and actor.native_runtime.get("source_offset") == 551338 \
+		and campaign.is_empty() and start_class == START_CLASS and quest_log.is_running(9)
+
+## 82EC3CE: the authored See callback requires the current Hero in the view cone and LOS.
+func _tick_authored_sight(actor: ActorState, hero: ActorState) -> String:
+	var runtime := actor.native_runtime
+	if (int(runtime["flags500"]) & 0x400000) == 0 or (int(runtime["flags512"]) & 0x40000) != 0 \
+			or dialogue_runtime == null or (quest_log.script_mode & 1) != 0:
+		return ""
+	var delta := hero.native_movement.world_position - actor.native_movement.world_position
+	if absi(delta.x) > 599 or absi(delta.y) > 399 \
+			or absf(actor.facing.angle_to(Vector2(delta))) >= 1.0:
+		return ""
+	var visibility := _native_los(actor, hero)
+	if visibility.has("error"): return str(visibility["error"])
+	if not visibility["los"]: return ""
+	var name := MINE_DEMON_SIGHT if _is_mine_demon_state(actor.native_type, runtime) else ""
+	if name.is_empty():
+		if not QuestCast.is_valor_guard(actor) and not _is_prutuk_guard(actor.native_type, runtime) \
+				and not _is_opening_mage(actor): return ""
+		for tag: Array in runtime["creation_tags"]:
+			if tag[0] == 96:
+				name = str(tag[1])
+				break
+		if _is_prutuk_guard(actor.native_type, runtime) and name != QuestCast.PRUTUK_SIGHT:
+			return "Prutuk guard lost its authored OnSee procedure"
+	var procedure: Dictionary = dialogue_runtime.table.procedure(name)
+	if procedure.is_empty(): return "authored OnSee procedure unavailable"
+	if not dialogue_runtime._run_named_event(procedure, actor.id): return dialogue_runtime.last_error
+	runtime["flags500"] &= ~0x400000
+	actor.native_profile["flags500"] &= ~0x400000
+	return ""
+
+
 ## 82C296C: script+29968 owns vectors of native references, never registry IDs.
-## The bounded lane has no group reassignment/removal; native creation references
-## are monotonic, so source append order is also the ascending reference order.
+## Native creation references are monotonic: initial append order is reference order.
 func _register_source_group(group: int, reference: int) -> void:
 	if group == 0: return
 	var groups: Dictionary = native_source_context["groups29968"]
 	if not groups.has(group): groups[group] = []
 	var members: Array = groups[group]
 	if not members.has(reference): members.append(reference)
+
+## 00018.c:1382-1411: a drawn 5000..10000 group identity is free only while no
+## creature still holds it. Native redraws on a live member and evicts dead
+## ones during the scan; this port's death/retire paths already keep buckets
+## free of dead members, so the planning probe stays read-only and a refused
+## fill never mutates live state. Dormant retained members still hold their id.
+func _fill_group_occupied(group: int) -> bool:
+	var members: Array = native_source_context["groups29968"].get(group, [])
+	for reference: int in members:
+		var actor := _actor_by_source_reference(reference)
+		if actor == null:
+			continue
+		if _group_dead_alive(actor) or (actor.flags & ActorState.FLAG_ALIVE) == 0:
+			return true
+	return false
 
 static func _validate_source_groups(groups: Variant, expected: Dictionary) -> String:
 	if not groups is Dictionary or groups.size() != expected.size():
@@ -2980,6 +7002,62 @@ func _actor_by_source_reference(reference: int) -> ActorState:
 		var actor := registry.get_actor(actor_id)
 		if actor.native_reference == reference: return actor
 	return null
+
+
+static func _valor_compass_expired(marker: Dictionary, clock_ms: int) -> bool:
+	return ((clock_ms - int(marker["start_ms"])) & 0xffffffff) > int(marker["duration_ms"])
+
+
+## 8295AD2 reads 819AA32's state252/state336/life1232, not faction or target admission.
+static func _group_dead_alive(actor: ActorState) -> bool:
+	return actor != null and actor.native_movement.state252 != 9 \
+		and int(actor.native_runtime.get("state336", 0)) != 6 and actor.hp != 0
+
+
+## -1 refuses the prepared branch, 0 continues, 1 stops. Admission reads only.
+func _valor_group_dead(expected_stop: int) -> int:
+	const GROUP := 1101
+	var groups: Dictionary = native_source_context["groups29968"]
+	var refs: Array = groups.get(GROUP, [])
+	var pruned: Array[ActorState] = []
+	var last_qualifier := -1
+	for i in refs.size():
+		var actor := _actor_by_source_reference(refs[i])
+		if actor == null or actor.native_runtime.get("group") != GROUP: continue
+		if _group_dead_alive(actor) and (int(actor.native_runtime["flags500"]) & 0x02000000) == 0:
+			if expected_stop < 0: return 1
+			last_qualifier = i
+		elif expected_stop >= 0:
+			pruned.append(actor)
+	var stop := int(last_qualifier >= 0)
+	if expected_stop < 0: return 0
+	if stop != expected_stop: return -1
+	if stop == 1:
+		var hero := registry.get_actor(player_id)
+		var distance := 15000
+		var target := 0
+		# The last qualifying suffix wins. Its lookahead tests only native life,
+		# and strictly smaller floor distance keeps the first reference on ties.
+		for i in range(last_qualifier, refs.size()):
+			var actor := _actor_by_source_reference(refs[i])
+			if hero == null or not _group_dead_alive(actor): continue
+			var delta := actor.native_movement.world_position - hero.native_movement.world_position
+			var d := int(sqrt(float(delta.x * delta.x + delta.y * delta.y)))
+			if d < distance:
+				distance = d
+				target = actor.native_reference
+		native_source_context[VALOR_GROUP_COMPASS] = {
+			"reference": target, "start_ms": ambient.clock_ms, "duration_ms": VALOR_GROUP_COMPASS_MS}
+	else:
+		native_source_context.erase(VALOR_GROUP_COMPASS)
+	# Swap-remove from the backing vector in scan order, after reading the fetched order.
+	for actor: ActorState in pruned:
+		var index := refs.find(actor.native_reference)
+		refs[index] = refs.back()
+		refs.pop_back()
+		actor.native_runtime["group"] = 0
+	if refs.is_empty(): groups.erase(GROUP)
+	return stop
 
 ## 825D1AC/825CB68 read primary+260 before secondary+344. Engine identities
 ## are resolved explicitly at this boundary; no source-reference/ID alias.
@@ -3045,8 +7123,11 @@ func _alert_source_group(group: int, caller_reference: int) -> String:
 ## cCreature update00015:21175-21373 advances the native516/520 timer AFTER
 ## primary/secondary dispatch. Only source flags activate idle decisions.
 func _advance_source_group_scheduler(actor: ActorState, elapsed: float) -> void:
-	if int(actor.native_runtime["group"]) == 0: return
 	var runtime := actor.native_runtime
+	# 00015:21356–21369 also reawakens ungrouped authored aggressors.
+	if int(runtime["group"]) == 0 \
+			and (runtime.get("origin") != "authored" or (int(runtime["flags500"]) & 1) == 0):
+		return
 	var interval := float(runtime["primary_interval516"])
 	var clock := float(runtime["primary_clock520"])
 	if (actor.native_flags & 0x100000) == 0:
@@ -3088,8 +7169,8 @@ func _source_group_confidence(actor: ActorState, target: ActorState) -> bool:
 	return not (ratio <= lower or (ratio - lower) / (upper - lower) <= 0.04)
 
 ## Idle primary819459A admission, not the bare port hostility/LOS shortcut.
-## Selected authored bodies begin flags500=0 and therefore consume no group
-## decision draws until a real source command/recipient changes their state.
+## Birth flags and later source commands/recipients decide whether the idle
+## group branch can run; faction hostility by itself does not wake it.
 func _tick_source_group_primary(actor: ActorState) -> String:
 	if int(actor.native_runtime["group"]) == 0 or actor.native_movement.state252 != 0:
 		return ""
@@ -3126,7 +7207,9 @@ func _tick_source_group_primary(actor: ActorState) -> String:
 		return ""
 	# The approved actors have no relation924, linked target or class-specific
 	# alternate population. Do not fabricate those native candidate/flee arms.
-	if (flags & ~1) != 0 or not runtime["relations924"].is_empty():
+	# The authored level1000/OnSee bits do not select another candidate arm
+	# for this nonzero group (819459A mask1006DCF8; 502 bit3 tests group585).
+	if (flags & ~0x480001) != 0 or not runtime["relations924"].is_empty():
 		return "819459A alternate group candidate flags/relations are outside selected source actors"
 	var distance := HandMode.raw_distance(actor.native_movement.world_position, hero.native_movement.world_position)
 	var candidate_scan: bool = ambient.draw() % 3 == 2 # 00015:27174, only this branch.
@@ -3168,12 +7251,14 @@ func cancel_attack(actor_id: int) -> void:
 	var actor := registry.get_actor(actor_id)
 	if actor == null or actor.native_death_consumed:
 		return
+	WoodElfBow.cancel(actor)
 	if actor.native_runtime.has("stationary_attack"):
 		var control := int(actor.native_runtime["stationary_attack"]["control"])
 		if control != 0 and actor.native_motion != null:
 			actor.native_motion.interrupt_control(control)
 		actor.native_runtime.erase("stationary_attack")
 	if actor.native_runtime.has("art_action"): AttackArt.finish(actor)
+	actor.native_runtime.erase("attack_art_approach")
 	actor.native_melee.cancel()
 	actor.native_runtime["secondary"] = 0
 	actor.native_runtime["state336"] = 0
@@ -3181,6 +7266,7 @@ func cancel_attack(actor_id: int) -> void:
 		actor.native_motion.interrupt_control(int(actor.native_runtime["defence_control"]))
 		actor.native_runtime["defence_control"] = 0
 	actor.native_target_id = 0
+	actor.native_runtime.erase("door_target260")
 	actor.native_pursuit.clear()
 	actor.native_runtime["state338"] = 1
 	if actor.native_movement.state252 in [4, 8]:
@@ -3198,20 +7284,40 @@ func request_attack(target_id: int) -> Dictionary:
 	var reason := _refresh_actor_profile(source)
 	if reason == "": reason = _refresh_actor_profile(target)
 	if reason != "": return {"ok": false, "error": reason}
+	var bow := WoodElfBow.supports(self, source)
+	if bow:
+		reason = WoodElfBow.admit(self, source, target)
+		if not reason.is_empty(): return {"ok": false, "error": reason}
+		if source.native_runtime.has("bow_action") and source.native_target_id == target_id:
+			return {"ok": true}
 	cancel_talk()
-	pending_pickup_id = NO_PICKUP
+	_cancel_loot_approach()
 	_stop_talk_movement()
 	cancel_attack(player_id)
+	if bow:
+		reason = WoodElfBow.begin(self, source, target)
+		return {"ok": reason.is_empty(), "error": reason}
 	source.native_target_id = target_id
 	source.native_movement.state252 = 4
 	return {"ok": true}
 
 ## CTRL+left mouse attacks from the current position (retail help9904).
 ## A ground swing owns a real attack control but no fictitious recipient.
-func request_stationary_attack(target_id: int, aim: Vector2) -> Dictionary:
+func request_stationary_attack(target_id: int, aim: Vector2, raw_press: Variant = null,
+		ground_press: bool = true) -> Dictionary:
 	var actor := registry.get_actor(player_id)
 	if not _native_alive(actor) or actor.native_motion == null:
 		return {"ok":false,"error":"Attacking requires a living active hero."}
+	if actor.native_motion.weapon_mode == 13:
+		var current: Dictionary = actor.native_runtime.get("stationary_attack", {})
+		if raw_press == null or not current.is_empty():
+			return {"ok": true} # Held-pointer polling never authors a pistol command.
+		if not raw_press is Vector2i or target_id != 0 or not ground_press:
+			return {"ok": false, "error": "Only ordinary ground aim is supported for this pistol."}
+		_bind_sim_hooks()
+		return NativePistolGround.begin(self, actor, raw_press)
+	if WoodElfBow.supports(self, actor):
+		return request_attack(target_id) if target_id > 0 else {"ok": false, "error": "Aim the shortbow at a living enemy."}
 	var current: Dictionary = actor.native_runtime.get("stationary_attack", {})
 	if not current.is_empty() and int(current["target"]) == target_id:
 		current["held"] = true
@@ -3227,8 +7333,7 @@ func request_stationary_attack(target_id: int, aim: Vector2) -> Dictionary:
 		cancel_attack(player_id)
 		_stop_talk_movement()
 	_bind_sim_hooks()
-	pending_container.clear()
-	pending_pickup_id = NO_PICKUP
+	_cancel_loot_approach()
 	actor.native_pursuit.clear()
 	actor.native_movement.stop()
 	actor.heading = Vector2.ZERO
@@ -3246,6 +7351,9 @@ func _tick_stationary_attack(actor: ActorState) -> void:
 	actor.heading = Vector2.ZERO
 	actor.native_movement.stop()
 	actor.native_pursuit.clear()
+	if command.has("weapon_ref"):
+		NativePistolGround.tick(self, actor, command)
+		return
 	var target := registry.get_actor(int(command["target"]))
 	if target != null and _native_alive(target):
 		var context := _melee_context(actor,target)
@@ -3255,6 +7363,14 @@ func _tick_stationary_attack(actor: ActorState) -> void:
 			return
 		context["continuation"] = bool(command["held"])
 		var result := actor.native_melee.step(context) if actor.native_melee.active() else actor.native_melee.request(context)
+		if not actor.native_melee.active() and str(result.get("reason", "")) == MeleeAction.STALE_MODE_REFUSAL \
+				and _retire_legacy_hand_control(actor):
+			context = _melee_context(actor, target)
+			if context.has("error"):
+				error = str(context["error"])
+				cancel_attack(actor.id)
+				return
+			result = actor.native_melee.request(context)
 		_apply_melee_result(actor,result)
 		if result.get("outcome") in ["reposition","refused","finished","idle","cancelled","interrupted"] and not command["held"]:
 			cancel_attack(actor.id)
@@ -3287,18 +7403,18 @@ func _native_alive(actor: ActorState) -> bool:
 	return actor != null and actor.hp > 0 and (actor.flags & ActorState.FLAG_ALIVE) != 0 \
 		and actor.native_movement.state252 != 9 and int(actor.native_runtime.get("secondary", 0)) != 6
 
-func _native_los(source: ActorState, target: ActorState) -> Dictionary:
+func _native_los(source: ActorState, target: ActorState, allow_attack_privilege: bool = true) -> Dictionary:
 	if not native_event_metadata.is_valid():
 		return {"error": "native LOS requires the qualified824560A source-cell admission adapter"}
-	var metadata: Variant = native_event_metadata.call(source, target)
+	var metadata: Variant = native_event_metadata.call(source, target, allow_attack_privilege)
 	if not metadata is Dictionary or metadata.has("error"):
 		return metadata if metadata is Dictionary else {"error": "native event metadata is not a Dictionary"}
 	if not metadata.get("los") is bool:
 		return {"error": "native event metadata lacks the actual8307F80 LOS result"}
 	return metadata
 
-func _melee_context(source: ActorState, target: ActorState) -> Dictionary:
-	var metadata := _native_los(source, target)
+func _melee_context(source: ActorState, target: ActorState, allow_attack_privilege: bool = false) -> Dictionary:
+	var metadata := _native_los(source, target, allow_attack_privilege)
 	if metadata.has("error"):
 		return metadata
 	var reason := _refresh_actor_profile(source)
@@ -3321,13 +7437,14 @@ func _melee_context(source: ActorState, target: ActorState) -> Dictionary:
 		"source_flags": source.native_flags, "target_flags": target.native_flags,
 		"flags500": int(source.native_profile["flags500"]), "flags512": int(source.native_runtime["flags512"]),
 		"weapon_mode": source.native_motion.weapon_mode, "target_weapon_mode": target.native_motion.weapon_mode,
+		"derived_weapon_mode": int(equipment["hand"]["mode"]),
 		"source_layer": source.support_layer, "target_layer": target.support_layer,
 		"source_support": source.support_ref, "target_support": target.support_ref,
 		"action_gate607": int(source.native_runtime["action_gate607"]), "global_flags": int(native_source_context["global_flags"]),
 		"target_mode504": target.native_movement.state252,
 		"target_mode672": int(target.native_runtime["secondary"]), "source_alive": _native_alive(source),
 		"target_alive": _native_alive(target), "target_creature": true,
-		"hostile": is_hostile(source.id) if target.id == player_id else is_hostile(target.id),
+		"hostile": _combat_hostility(source, target),
 		"los": bool(metadata["los"]), "continuation": source.native_target_id == target.id,
 		"source_controllable": _native_creatures.class_of(source.native_type) == 1,
 		"reduced_reach": (_native_creatures.flags_of(source.native_type) & 2) != 0,
@@ -3345,11 +7462,14 @@ func _has_effect(actor: ActorState, id: int) -> bool:
 	return false
 
 func observe_authored_listener(actor: ActorState) -> void:
-	if _native_alive(actor) and actor.native_runtime.get("origin") == "authored" and (actor.native_flags & 0x10) == 0:
+	# 8161D48 registers a rendered object unless object flag20 bit4 disables it.
+	if _native_alive(actor) and actor.native_runtime.get("origin") == "authored" \
+			and (actor.native_flags & 0x10) == 0:
 		actor.native_runtime["source_listener8"] = 0x80
 
 
 func _set_authored_sector_listeners(sector: Vector2i, active: bool) -> void:
+	if sector.x < 0 or sector.y < 0: return
 	var key := sector.y * 100 + sector.x
 	for id: int in registry.ids():
 		var actor := registry.get_actor(id)
@@ -3361,30 +7481,26 @@ func _set_authored_sector_listeners(sector: Vector2i, active: bool) -> void:
 				actor.native_runtime["source_listener8"] = 0
 
 
-func authored_listener8(actor: ActorState) -> int:
-	return int(actor.native_runtime.get("source_listener8", -1)) if _native_alive(actor) \
-		and actor.native_runtime.get("origin") == "authored" else -1
-
-
-func positioned_source_rank(actor: ActorState, art: int) -> int:
-	if authored_listener8(actor) != 0x80 or art not in [1, 26]: return -1
-	var runtime := actor.native_runtime
-	for learned: Dictionary in runtime["combat_arts"]:
-		if learned.get("id") == art:
-			return int(learned["level"]) + int(learned["temp"])
-	return _native_balance.npc_spell_rank(runtime["level"], runtime["flags500"], runtime["flags696"])
-
-
 func _before_actor_tick(actor_id: int) -> void:
 	if game_active and not native_pending_events.is_empty():
 		_drain_native_events()
+	if game_active and actor_id == player_id:
+		NativePistolGround.advance(native_source_context, sim.last_elapsed)
+	if game_active and actor_id == player_id and not bow_arrows.is_empty():
+		WoodElfBow.flight(self, sim.last_elapsed)
 	if game_active and actor_id == player_id and native_source_context.has(PositionedMeteor.FLIGHTS):
 		PositionedMeteor.flight(self, sim.last_elapsed)
 	var actor := registry.get_actor(actor_id)
+	# Retained-migration admission is one dictionary hit per actor per tick;
+	# only a still-unconverted retained control ever pays the durable scan.
+	# This closes the cancel/fatal paths with no new strike, load or equip.
+	if not _legacy_hand_retire_ids.is_empty() and _legacy_hand_retire_ids.has(actor_id):
+		_retire_legacy_hand_control(actor)
 	if actor != null and not actor.native_runtime.is_empty():
 		_sync_native_runtime(actor)
 	if game_active and actor != null and actor.native_death_consumed:
-		_tick_native_corpse(actor)
+		if actor.native_type in NativeCorpseMetadata.BODY_TYPES:
+			_tick_native_corpse(actor)
 		return
 	if not game_active or actor == null or actor.native_runtime.is_empty() or not _native_alive(actor):
 		return
@@ -3394,9 +7510,46 @@ func _before_actor_tick(actor_id: int) -> void:
 	if actor.native_runtime.has(PositionedMeteor.ACTION):
 		PositionedMeteor.windup(self, actor)
 		return
+	if actor.native_runtime.has("door_target260"):
+		_consume_porto_door_target(actor)
+		return
+	if (int(actor.native_runtime["flags500"]) & 0x400000) != 0 and _is_opening_mage(actor):
+		var hero := registry.get_actor(player_id)
+		if _native_alive(hero):
+			var sight_error := _tick_authored_sight(actor, hero)
+			if not sight_error.is_empty():
+				error = sight_error
+				return
 	if actor_id == player_id:
 		_tick_hero_recovery(sim.last_elapsed)
+		# Run the Hero's visibility scan before the newly born actors get primaries.
+		if campaign == "underworld":
+			for reference: int in native_source_context["groups29968"].get(1101, []):
+				var guard := _actor_by_source_reference(reference)
+				if not _native_alive(guard): continue
+				var sight_error := _tick_authored_sight(guard, actor)
+				if not sight_error.is_empty():
+					error = sight_error
+					return
+			if quest_log.is_running(23):
+				for reference: int in native_source_context["groups29968"].get(QuestCast.PRUTUK_GUARD_GROUP, []):
+					var guard := _actor_by_source_reference(reference)
+					if not _native_alive(guard): continue
+					var sight_error := _tick_authored_sight(guard, actor)
+					if not sight_error.is_empty():
+						error = sight_error
+						return
+			if quest_log.is_running(14):
+				var demon := registry.get_actor(int(quest_log.entry("res:17801").get("actor_id", 0)))
+				if _native_alive(demon) and _is_mine_demon_state(demon.native_type, demon.native_runtime):
+					var sight_error := _tick_authored_sight(demon, actor)
+					if not sight_error.is_empty():
+						error = sight_error
+						return
 	if _tick_confusion(actor, sim.last_elapsed): return
+	if actor.native_runtime.has("bow_action"):
+		WoodElfBow.windup(self, actor)
+		return
 	if actor.native_runtime.has("art_action"):
 		var art_error := AttackArt.tick(self, actor)
 		if not art_error.is_empty():
@@ -3410,20 +7563,49 @@ func _before_actor_tick(actor_id: int) -> void:
 	if actor.native_runtime.has("stationary_attack"):
 		_tick_stationary_attack(actor)
 		return
+	if int(actor.native_runtime.get("owner_ref", 0)) != 0 and (
+			((actor.native_type == 83 or (actor.native_type == 679 and actor.native_runtime.get("source_offset") == 1701594 \
+				and quest_log.owns_class_opening("type_npc_vampirelady"))) and (int(actor.native_runtime["flags500"]) & 0x104) == 4)
+			or ((actor.native_type == 224 and actor.native_runtime.get("handle") == "res:17790" \
+				or actor.native_type == 368 and actor.native_runtime.get("handle") == "res:17807") \
+				and (int(actor.native_runtime["flags500"]) & 0x104) == 0x100)):
+		_tick_companion_follow(actor)
+		return
+	if campaign == "underworld" and (quest_log.script_mode & 1) != 0 \
+			and actor.native_runtime.get("handle") == "res:17801":
+		return # The opening cinematic owns this actor until its release.
+	if int(actor.native_runtime["group"]) != 0 and actor.native_movement.local_target.is_finite():
+		for task: Dictionary in source_commands:
+			if task.has("raw") and task["handle"] == actor.native_runtime.get("handle") and task["started"]:
+				return # The live secondary movement owns this tick.
+	var primary_at_dispatch := actor.native_movement.state252
 	var group_reason := _tick_source_group_primary(actor)
 	if group_reason != "":
 		error = group_reason
 		return
-	if int(actor.native_runtime["group"]) == 0 and is_hostile(actor_id) and actor.native_target_id == 0:
+	var group := int(actor.native_runtime["group"])
+	var can_pursue := primary_at_dispatch != 0 or group == 0
+	# 819459A: flagged authored idle actors consume a wake before candidate admission.
+	var flags500 := int(actor.native_runtime["flags500"])
+	var flagged_authored: bool = actor.native_runtime.get("origin") == "authored" and flags500 != 0
+	if group == 0 and primary_at_dispatch == 0 and not actor.native_melee.active() \
+			and (not flagged_authored or (actor.native_movement.substate254 == 1 and (flags500 & 1) != 0)):
+		if flagged_authored:
+			actor.native_movement.substate254 = 0
 		var hero := registry.get_actor(player_id)
-		if _native_alive(hero):
+		# 819459A: the ordinary hostile candidate must be within 0x31f before LOS.
+		if _native_alive(hero) and _hostile_to_hero(actor) and HandMode.raw_distance(actor.native_movement.world_position,
+				hero.native_movement.world_position) <= 0x31f:
 			var visibility := _native_los(actor, hero)
 			if visibility.has("error"):
 				error = str(visibility["error"])
 			elif visibility["los"]:
 				actor.native_target_id = player_id
 				actor.native_movement.state252 = 4
-	var action_target := actor.native_melee.target_id if actor.native_melee.active() else actor.native_target_id
+				# The authored idle primary installs pursuit for the next dispatch.
+				if flagged_authored: can_pursue = false
+	var action_target := actor.native_melee.target_id if actor.native_melee.active() else \
+		actor.native_target_id if can_pursue else 0
 	if action_target != 0:
 		var target := registry.get_actor(action_target)
 		if not _native_alive(target):
@@ -3436,10 +7618,24 @@ func _before_actor_tick(actor_id: int) -> void:
 				var radius := (HandMode.body_radius(actor.native_type, actor.native_motion.weapon_mode)
 					+ HandMode.body_radius(target.native_type, target.native_motion.weapon_mode)) / 2
 				var handoff := actor.native_melee.active() or _tick_native_pursuit(actor, target, radius, context)
+				if actor.native_runtime.has("attack_art_approach"):
+					if handoff and context["los"] and AttackArt._within_melee_reach(actor, target):
+						var cast := cast_selected_art(target.id)
+						if not cast["ok"]: cancel_attack(actor.id)
+					elif actor.native_movement.state252 != 4:
+						cancel_attack(actor.id)
+					return
 				if handoff:
 					actor.heading = Vector2.ZERO
 					actor.native_movement.stop()
 					var result := actor.native_melee.step(context) if actor.native_melee.active() else actor.native_melee.request(context)
+					if not actor.native_melee.active() and str(result.get("reason", "")) == MeleeAction.STALE_MODE_REFUSAL \
+							and _retire_legacy_hand_control(actor):
+						context = _melee_context(actor, target)
+						if context.has("error"):
+							error = str(context["error"])
+							return
+						result = actor.native_melee.request(context)
 					_apply_melee_result(actor, result)
 					if result.get("outcome") == "reposition":
 						actor.native_melee.cancel()
@@ -3503,6 +7699,9 @@ func _apply_native_corpse_operations(actor: ActorState, result: Dictionary) -> v
 		if prefix == "flags20":
 			actor.native_flags = current
 			actor.native_runtime["flags"] = current
+			# Corpse flags are mirrored in the profile, not inputs to stat/rate changes.
+			if actor.native_profile.has("flags"):
+				actor.native_profile["flags"] = current
 		else:
 			actor.native_runtime[prefix] = current
 	actor.native_runtime["flags177"] = (int(actor.native_runtime["flags176"]) >> 8) & 0xff
@@ -3675,6 +7874,7 @@ func _complete_native_hero_recovery(actor: ActorState, result: Dictionary) -> vo
 		sim.pending_goal = PathWindow.NO_GOAL
 		sim.pending_goal_tick = -1
 	if sim.path_window != null and sim.focus_actor_id == actor.id:
+		sim.point_destination_raw = PathWindow.NO_GOAL
 		sim.path_window.clear_goal()
 	actor.native_motion.release_native_death_control()
 	actor.native_corpse.commit_hero_recovery()
@@ -3764,10 +7964,42 @@ func _clear_retired_actor_references(actor: ActorState) -> void:
 		if int(source_commands[index].get("actor_id", 0)) == actor.id:
 			source_commands.remove_at(index)
 
+## A retained legacy hand control (a restored in-flight melee) is carried
+## only for its owned action. Once the action, its FIFO and the control are
+## quiescent, the control is recomputed from the durable items so the
+## corrected derivation owns the next request with no manual equipment
+## operation. Returns true when the retained control was retired.
+func _retire_legacy_hand_control(actor: ActorState) -> bool:
+	if not _native_alive(actor):
+		return false # A fallen actor keeps its marker; the scan never runs past it.
+	if actor.native_melee.active() or not actor.native_melee.pending_events.is_empty():
+		return false
+	var motion := actor.native_motion
+	if motion == null or motion.pending_control() or motion.queued != 0:
+		return false
+	var equipment := _native_equipment(actor)
+	if equipment.has("error") or int(equipment["hand"]["mode"]) == motion.weapon_mode:
+		return false
+	var reason := _configure_native_actor(actor, actor.native_type,
+		int(actor.native_profile["movement"]), actor.native_movement.mode,
+		int(equipment["first"]), int(equipment["second"]))
+	if not reason.is_empty():
+		error = reason
+		return false
+	actor.native_profile_revision = -1
+	reason = _refresh_actor_profile(actor)
+	if not reason.is_empty():
+		error = reason
+		return false
+	_legacy_hand_retire_ids.erase(actor.id)
+	return true
+
 func _apply_melee_result(actor: ActorState, result: Dictionary) -> void:
 	if result.has("error"):
 		error = str(result["error"])
 		return
+	if result.get("outcome") == "started" and actor.id != player_id:
+		creature_voice.emit(actor.native_type, 1, actor.native_movement.world_position)
 	if result.has("clear_flags500"):
 		actor.native_runtime["flags500"] = int(actor.native_runtime["flags500"]) & ~int(result["clear_flags500"])
 		if int(result["clear_flags500"]) != 0 and (int(actor.native_profile["flags500"]) & int(result["clear_flags500"])) != 0:
@@ -3792,6 +8024,13 @@ func _apply_melee_result(actor: ActorState, result: Dictionary) -> void:
 	actor.native_runtime["secondary"] = actor.native_melee.phase
 	actor.native_runtime["state336"] = actor.native_melee.phase
 	actor.native_runtime["state338"] = actor.native_melee.substate
+	# The action's close boundary: a retained legacy control ends with its
+	# action, never lingering until a manual equipment operation. The marker set
+	# keeps this a dictionary hit, not a per-actor equipment scan; when finish
+	# schedules a pending replacement, the per-tick site retries once the
+	# control settles.
+	if not actor.native_melee.active() and _legacy_hand_retire_ids.has(actor.id):
+		_retire_legacy_hand_control(actor)
 	if result.get("outcome") == "defend":
 		actor.native_runtime["secondary"] = 0
 		actor.native_runtime["state336"] = 0
@@ -3924,7 +8163,11 @@ func _drain_native_events() -> void:
 			continue
 		var repeats := 2 if event["source_operands"]["effect49"] else 1
 		for repeat in repeats:
-			_receive_attack(event, source, target)
+			_receive_attack(event, source, target, true)
+		# 081E90EC emits cMSS event5/subtype2 after dispatching the ordinary attack.
+		if source.id == player_id and source.native_reference <= 16 \
+				and int(source.native_runtime["class"]) == 1:
+			hero_weapon_swing.emit(int(event["weapon_mode"]), source.native_movement.world_position)
 		var source_rank := _skill_total(source, 23)
 		var target_rank := _skill_total(target, 2)
 		var disarm := mini(9999, int(float(source_rank) * 1.1 / (target_rank + 1.0) * 100.0))
@@ -3963,12 +8206,33 @@ func _receive_source_group_retaliation(source: ActorState, target: ActorState) -
 		var group_error := _alert_source_group(int(target.native_runtime["group"]), target.native_reference)
 		if group_error != "": error = group_error
 
-func _receive_attack(event: Dictionary, source: ActorState, target: ActorState) -> void:
+func _emit_weapon_contact(event: Dictionary, source: ActorState, target: ActorState, slot: int) -> void:
+	if source.id != player_id or sim == null or sim.walk == null or not target.native_movement.positioned:
+		return
+	var cell := Vector2i(target.cell.floor())
+	if sim.walk.surface_code(cell.x, cell.y) < 0 or _native_items.category_of(source.native_type) == 12:
+		return
+	var operands: Dictionary = event["source_operands"]
+	var held: Dictionary = operands["held"]
+	if int(operands["second_hand"]) != 0 or bool(operands["effect49"]):
+		return # The selected native hand must be unambiguous.
+	if slot == 2 and target.native_type in [512,536,543,545,567,568,569,570,573,574,575,576,577,578,579,580,581,582,584,585,586,587,588,591]:
+		return # Retail routes these failed contacts through a separate miss cue.
+	var profile := 0
+	if held.is_empty() and int(event["weapon_mode"]) == 0:
+		profile = 502
+	elif not held.is_empty():
+		profile = _native_items.sound_profile(int(held["definition"]))
+	if profile > 0:
+		hero_weapon_contact.emit(profile, slot, target.native_movement.world_position)
+
+
+func _receive_attack(event: Dictionary, source: ActorState, target: ActorState, ordinary_melee: bool = false) -> void:
 	var meteor: Variant = event.get(PositionedMeteor.ACTION)
 	if not _native_alive(target) or target.native_movement.state252 in [9,10] \
 			or (target.native_flags & 0x10) != 0 or int(target.native_runtime["secondary"]) in [6,7] \
 			or (meteor == null and (HandMode.raw_distance(source.native_movement.world_position, target.native_movement.world_position) > 1500 \
-				or not (is_hostile(source.id) if target.id == player_id else is_hostile(target.id)))):
+				or not _combat_hostility(source, target))):
 		return
 	var defence := _event_hitvalues(target, source) # Native recipient consumes this sampler FIRST.
 	var attack := _event_hitvalues(source, target)
@@ -3994,6 +8258,8 @@ func _receive_attack(event: Dictionary, source: ActorState, target: ActorState) 
 	var roll := float(ambient.draw() % 1001) * 0.001
 	# Native40049 compares greater-than; equality is admitted by this recipient.
 	if roll > chance:
+		if ordinary_melee:
+			_emit_weapon_contact(event, source, target, 2)
 		_receive_source_group_retaliation(source, target)
 		if meteor == null:
 			native_transitions.append({"kind": "miss", "source": source.id, "target": target.id, "serial": event["serial"]})
@@ -4023,7 +8289,7 @@ func _receive_attack(event: Dictionary, source: ActorState, target: ActorState) 
 		var stun_query := _source_item_query(source, 862)
 		var held: Dictionary = event["source_operands"]["held"]
 		if not held.is_empty() and _native_items.category_of(int(held["definition"])) == 5:
-			ambient.draw()
+			ambient.draw() # Native draw is consumed even on the zero-query branch.
 			if stun_query > 0.00000011920929:
 				error = "selected query862 stun transition requires its native status-task producer"
 				return
@@ -4035,8 +8301,13 @@ func _receive_attack(event: Dictionary, source: ActorState, target: ActorState) 
 			hero_gold -= absorbed
 			damage = maxf(0.0, damage - absorbed)
 	var loss := int(PackedFloat32Array([damage + 0.5])[0])
+	if ordinary_melee:
+		_emit_weapon_contact(event, source, target, 1)
 	target.native_runtime["hp_cache"] = mini(int(target.native_runtime["hp_cache"]), target.hp)
 	target.hp = maxi(0, target.hp - loss)
+	if target.id != player_id:
+		creature_voice.emit(target.native_type, 7 if target.hp == 0 else (3 if target.hp <= 25 else 2),
+			target.native_movement.world_position)
 	target.native_target_id = source.id
 	_receive_source_group_retaliation(source, target)
 	if meteor == null:
@@ -4047,8 +8318,11 @@ func _receive_attack(event: Dictionary, source: ActorState, target: ActorState) 
 	if target.hp == 0:
 		_consume_native_death(target, source)
 
+## 83860FE kind823 fills damage halfwords but leaves +20 at zero:
+## 81FAC30 still samples AW/VW and takes its ordinary accuracy roll.
 func _receive_meteor(source: ActorState, target: ActorState, raw: Vector4i) -> void:
 	if not _source_event_adapter._hostility(source, target).get("hostile", false): return
+	# Explicitly refuse unrecovered reflection/ownership effects.
 	if _source_item_query(target, 858) != 0.0 or _has_effect(target, 26) or _has_effect(target, 56): return
 	_receive_attack({PositionedMeteor.ACTION: raw}, source, target)
 
@@ -4058,14 +8332,138 @@ func _skill_total(actor: ActorState, id: int) -> int:
 		if int(skill["id"]) == id: return int(skill["total"])
 	return 0
 
+const SOURCE_MERCHANT_OFFSETS := [2878536, 2994004]
+
+## Native trader service; the two qualified placements also serve without a dialogue flag.
+static func _has_trade_service(type: int, runtime: Dictionary) -> bool:
+	return (int(runtime.get("flags512", 0)) & 0x2000) != 0 \
+		or (type == 692 and runtime.get("source_offset") in SOURCE_MERCHANT_OFFSETS)
+
+func _is_merchant(merchant: ActorState) -> bool:
+	return game_active and _native_alive(merchant) \
+		and _has_trade_service(merchant.native_type, merchant.native_runtime)
+var _merchant_window_reference := 0 # 8593C3A/8593924 window owner, not save state.
+
+func _merchant_reachable(hero: ActorState, merchant: ActorState) -> bool:
+	if not _is_merchant(merchant) or not _native_alive(hero) \
+			or not hero.native_movement.positioned or not merchant.native_movement.positioned \
+			or hero.support_ref != merchant.support_ref or hero.support_layer != merchant.support_layer:
+		return false
+	var reach := (HandMode.body_radius(hero.native_type, int(hero.native_runtime["weapon_mode"])) \
+		+ HandMode.body_radius(merchant.native_type, int(merchant.native_runtime["weapon_mode"]))) / 2
+	return HandMode.raw_distance(hero.native_movement.world_position, merchant.native_movement.world_position) <= ((3 * reach) >> 1)
+
+func open_merchant(merchant_id: int) -> String:
+	var hero := registry.get_actor(player_id)
+	var merchant := registry.get_actor(merchant_id)
+	if not _merchant_reachable(hero, merchant):
+		return "The merchant is out of reach."
+	var problem := _bind_source_adapters(false, false)
+	if not problem.is_empty(): return problem
+	if _native_balance.i32(4708, -1) != 0:
+		return "Merchant realization requires the installed zero slot bonus."
+	var readers := NativeLoot.read_native_pools(install, _native_items)
+	if readers.has("error"): return str(readers.error)
+	var parts := _native_balance.merchant_parts()
+	if parts.has("error"): return str(parts.error)
+	readers.merge({"items": _native_items, "weapons": _native_weapons, "wpmod": _native_wpmod,
+		"definition_metadata": native_definition_metadata, "difficulty": ambient.difficulty, "parts": parts.entries})
+	var attributes: PackedInt32Array = hero.native_profile["attributes"]
+	var ranks := {}
+	for skill: Dictionary in hero.native_profile["skills"]:
+		ranks[int(skill["id"])] = int(skill["total"])
+	var buyer := {"type": hero.native_type, "level": hero_level, "skill_ranks": ranks,
+		"admission_attributes": PackedInt32Array([attributes[0], attributes[1], attributes[5], attributes[2]])}
+	var staged := _stage_items()
+	var same_merchant := _merchant_window_reference == merchant.native_reference
+	if not same_merchant:
+		# 8590CB2(1) clears the shared tabs, not a per-merchant inventory.
+		# Old saves can still have stock from both traders, so reset all three tabs.
+		var stock_owner: ActorState
+		for item: ItemInstances.Instance in staged.all_instances():
+			if item.location == ItemInstances.Location.INVENTORY \
+					and item.native_state.get("inventory_owner_ref") in [20, 21, 22] \
+					and item.owner_id != 0:
+				stock_owner = registry.get_actor(item.owner_id)
+				if stock_owner == null or not _has_trade_service(stock_owner.native_type, stock_owner.native_runtime): continue
+				staged.despawn(item.instance_id)
+	var random_state: RefCounted = ambient.copy()
+	var generated := MerchantStock.populate(staged, merchant_id, int(merchant.native_profile["level"]),
+		native_next_reference, buyer, readers, _realization_readers, random_state.draw, same_merchant)
+	if generated.has("error"): return str(generated.error)
+	items = staged
+	ambient.rng_state = random_state.rng_state
+	native_next_reference = int(generated.next_reference)
+	_merchant_window_reference = merchant.native_reference
+	return ""
+
+func merchant_price(merchant_id: int, item_id: int, buying: bool) -> int:
+	var hero := registry.get_actor(player_id)
+	var merchant := registry.get_actor(merchant_id)
+	if not _merchant_reachable(hero, merchant):
+		return -1
+	var item := items.instance(item_id)
+	if item == null or item.location != ItemInstances.Location.INVENTORY \
+			or item.owner_id != (merchant_id if buying else player_id) or item.source_ref <= 0 \
+			or item.definition_id in InventoryGrid.COSMETIC_HAIR:
+		return -1
+	if buying and (not item.native_state.get(InventoryGrid.KEY) is Vector2i \
+			or item.native_state.get("inventory_owner_ref", 0) not in [20, 21, 22]):
+		return -1
+	var sector := Movement.native_cell(hero.native_movement.world_position) / Sacred.SECT
+	var region := map_region(sector)
+	if region < 0 or hero.native_profile.is_empty():
+		return -1
+	# 82C71FC -> 80CF600: 1 + 128 / 100, stored as float32 by MerchantQuote.
+	var factor := 2.28 if native_source_context.has("pacified_trade_regions") \
+		and native_source_context["pacified_trade_regions"].has(region) else 1.0
+	return MerchantQuote.price(item, _native_balance, factor, _skill_total(hero, 21), hero_level,
+		int(hero.native_profile["attributes"][5]), buying)
+
+## Recheck the confirmation against current ownership, price and capacity.
+## No equipment changes: leave the actor profile and equipment revisions alone.
+func merchant_checkout(merchant_id: int, item_id: int, buying: bool, confirmed_price: int) -> String:
+	var price := merchant_price(merchant_id, item_id, buying)
+	if price < 0 or price != confirmed_price:
+		return "The item or merchant quote is no longer available."
+	if buying and hero_gold < price:
+		return "Not enough gold."
+	if not buying and hero_gold > 0xffffffff - price:
+		return "The sale exceeds the hero's gold limit."
+	var staged := _stage_items()
+	var problem := ""
+	if buying:
+		var hero := registry.get_actor(player_id)
+		problem = staged.transfer(item_id, ItemInstances.Location.INVENTORY, player_id, hero.native_reference)
+		if problem.is_empty():
+			problem = InventoryGrid.arrange(staged, player_id, _native_items, _native_weapons)
+		if problem.is_empty():
+			var item := staged.instance(item_id)
+			item.native_inline.encode_u32(4, item.native_inline.decode_u32(4) & ~0x200000)
+	else:
+		var item := staged.instance(item_id)
+		var tab := MerchantStock.sale_tab(_native_items.category_of(item.definition_id))
+		var cell := MerchantStock.first_fit(staged, merchant_id, 20 + tab, item.definition_id, _native_items, _native_weapons)
+		if cell.x < 0:
+			staged.despawn(item_id) # Native 46/7 retires stock that no tab can place.
+		else:
+			problem = staged.transfer(item_id, ItemInstances.Location.INVENTORY, merchant_id, 20 + tab)
+			item.native_state[InventoryGrid.KEY] = cell
+	if not problem.is_empty():
+		return problem
+	items = staged
+	hero_gold += -price if buying else price
+	return ""
+
 func _release_native_hand(actor: ActorState, slot: int) -> void:
 	for instance: ItemInstances.Instance in items.all_instances():
 		if instance.owner_id == actor.id and instance.location == ItemInstances.Location.EQUIPPED and instance.slot == slot:
-			items.transfer(instance.instance_id, ItemInstances.Location.GROUND, 0, -1, Movement.native_cell(actor.native_movement.world_position))
+			items.transfer(instance.instance_id, ItemInstances.Location.GROUND, 0, 0, -1, Movement.native_cell(actor.native_movement.world_position))
 			items.set_ground_source(instance.instance_id, Vector3i(actor.native_movement.world_position.x, actor.native_movement.world_position.y, 0), actor.support_layer, actor.support_ref, {})
 			actor.native_profile_revision = -1
 			error = _refresh_actor_profile(actor)
 			loot_dirty = true
+			ground_item_emitted.emit(instance.instance_id, actor.cell)
 			return
 
 func _death_actor(actor: ActorState) -> Dictionary:
@@ -4132,7 +8530,13 @@ func _death_readers() -> Dictionary:
 func _consume_native_death(victim: ActorState, killer: ActorState) -> void:
 	if victim.native_death_consumed:
 		return
+	WoodElfBow.cancel(victim)
+	if victim.id == player_id and victim.native_type == 8:
+		var command: Variant = victim.native_runtime.get("stationary_attack")
+		if command is Dictionary and command.has("weapon_ref"):
+			cancel_attack(victim.id) # The shot's FX belongs to the world, not the dying command.
 	if victim.native_runtime.has("art_action"): AttackArt.finish(victim)
+	victim.native_runtime.erase("attack_art_approach")
 	if victim.native_runtime.has(PositionedTeleport.ACTION): PositionedTeleport._clear(victim)
 	if victim.native_runtime.has(PositionedMeteor.ACTION): PositionedMeteor.clear(victim)
 	victim.native_runtime.erase("confusion")
@@ -4210,17 +8614,20 @@ func _consume_native_death(victim: ActorState, killer: ActorState) -> void:
 		error = str(readers["error"])
 		native_transitions.append({"kind": "generation_refused", "victim": victim.id, "error": error})
 		return
+	if native_source_context.has(QuestCast.GLORB_DROPS):
+		context["source_drop_definition"] = NativeLoot.authored_drop_at(native_source_context[QuestCast.GLORB_DROPS],
+			int(source["type"]), int(Time.get_unix_time_from_system()))
 	var ledger := NativeLoot.process_death(source, beneficiary, context, readers, ambient.draw)
 	if ledger.has("error"):
 		error = str(ledger["error"])
 		native_transitions.append({"kind": "generation_refused", "victim": victim.id, "error": error})
 		return
-	if not _emit_generation(ledger, victim.support_ref):
+	if not _emit_generation(ledger, victim.support_ref, victim.cell):
 		return
 	native_transitions.append({"kind": "generation", "victim": victim.id, "ledger": ledger})
 
 ## Materializes a loot-producer ledger: references, currency and ground items.
-func _emit_generation(ledger: Dictionary, support_ref: int) -> bool:
+func _emit_generation(ledger: Dictionary, support_ref: int, origin_cell: Vector2) -> bool:
 	native_last_rune_ref = int(ledger["last_rune_source_ref"])
 	native_last_accessory_ref = int(ledger["last_accessory_source_ref"])
 	native_rarity_thresholds = ledger["rarity_thresholds"]
@@ -4233,14 +8640,23 @@ func _emit_generation(ledger: Dictionary, support_ref: int) -> bool:
 		if construction.get("retained", false): retained.append(int(construction["source_reference"]))
 	for emitted: Dictionary in ledger["produced"]:
 		var position: Vector3i = emitted["position"]
-		var placement: Dictionary = emitted.get("native_generated_placement", {})
+		var placement: Dictionary = emitted.get("native_generated_placement", {}).duplicate()
+		var flight := GroundLootMotion.launch(placement, position, support_ref, sim.interior)
+		if not flight.is_empty():
+			_ground_motion_active = true
+			placement["flight"] = flight
+			position = GroundLootMotion.raw_position(flight)
 		var layer := int(emitted["support_layer"])
 		if emitted["kind"] == "currency":
 			var coin := emitted.duplicate(true)
+			coin["native_generated_placement"] = placement
+			items.register_ground(placement)
+			coin["position"] = position
 			coin["reference"] = retained.pop_front() if not retained.is_empty() else _allocate_native_reference()
 			coin["consumed"] = false
 			coin["support_ref"] = support_ref
 			native_currency.append(coin)
+			emitted["instance_id"] = -int(coin["reference"])
 			continue
 		var realization: Dictionary = emitted["realization"]
 		var reference: int = retained.pop_front() if not retained.is_empty() else _allocate_native_reference()
@@ -4256,6 +8672,40 @@ func _emit_generation(ledger: Dictionary, support_ref: int) -> bool:
 		emitted["instance_id"] = id
 		emitted["reference"] = reference
 	loot_dirty = true
+	for emitted: Dictionary in ledger["produced"]:
+		if emitted.has("instance_id"):
+			ground_item_emitted.emit(emitted["instance_id"], origin_cell)
+	return true
+
+func _advance_ground_loot(elapsed: float) -> void:
+	if not _ground_motion_active or sim.interior == null or elapsed <= 0.0: return
+	_ground_motion_active = false
+	for item: ItemInstances.Instance in items.all_instances():
+		if item.location != ItemInstances.Location.GROUND: continue
+		var ground: Dictionary = item.native_state.get("ground", {})
+		if not _step_ground_loot(ground, "placement", "layer", "support", elapsed): continue
+		var raw: Vector3i = ground["position"]
+		item.cell = Movement.native_cell(Vector2i(raw.x, raw.y))
+		item.source_relation = int(ground["support"])
+	for coin: Dictionary in native_currency:
+		if not coin["consumed"]:
+			_step_ground_loot(coin, "native_generated_placement", "support_layer", "support_ref", elapsed)
+
+
+func _step_ground_loot(ground: Dictionary, placement: String, layer: String, support: String, elapsed: float) -> bool:
+	var data: Dictionary = ground.get(placement, {})
+	var flight: Dictionary = data.get("flight", {})
+	if not flight.get("airborne", false): return false
+	var admitted := GroundLootMotion.advance(flight, int(ground[layer]), int(ground[support]), sim.interior, elapsed)
+	var point := GroundLootMotion.raw_position(flight)
+	var previous: Vector3i = ground["position"]
+	if point.x != previous.x or point.y != previous.y or admitted.y != int(ground[support]):
+		items.register_ground(data)
+	ground[layer] = admitted.x
+	ground[support] = admitted.y
+	ground["position"] = point
+	_ground_motion_active = _ground_motion_active or bool(flight["airborne"])
+	loot_dirty = true
 	return true
 
 func _consume_reward269(event: Dictionary) -> void:
@@ -4266,14 +8716,18 @@ func _consume_reward269(event: Dictionary) -> void:
 	native_transitions.append({"kind": "reward", "event": event.duplicate(true)})
 	award_xp(int(event["amount"]))
 
-func _native_slot(actor: ActorState, item: ItemInstances.Instance, container: ItemInstances = items) -> int:
+func _native_slot(actor: ActorState, item: ItemInstances.Instance, container: ItemInstances = items,
+		requested_slot: int = -1) -> int:
 	var category := _native_items.category_of(item.definition_id)
 	var slot := int({6:1,17:0,25:17,18:3,24:4,22:5,21:15,19:2,23:16,29:1,33:14,13:12}.get(category, -1))
 	if category == 5:
-		var descriptor := _native_weapons.native_payload(_native_items.weapon_row_of(item.definition_id))
-		if descriptor.size() != 130: return -1
-		slot = 12 if descriptor[30] in [7,12] else 13
+		var row := _native_items.weapon_row_of(item.definition_id)
+		if _native_weapons.type_at(row) <= 0: return -1
+		slot = 12 if _native_weapons.mode(row) in [7, 12] else 13
 	if category in [8,20]:
+		if requested_slot >= 0:
+			return requested_slot if requested_slot in ([8,9,10,11] if category == 8 else [6,7]) \
+				and _slot_admitted(actor, requested_slot) else -1
 		for candidate: int in ([8,9,10,11] if category == 8 else [6,7]):
 			if not _slot_admitted(actor, candidate): continue
 			var occupied := false
@@ -4282,12 +8736,11 @@ func _native_slot(actor: ActorState, item: ItemInstances.Instance, container: It
 					occupied = true
 			if not occupied: return candidate
 		return -1
-	return slot if _slot_admitted(actor, slot) else -1
+	return slot if _slot_admitted(actor, slot) and (requested_slot < 0 or requested_slot == slot) else -1
 
 func _slot_admitted(actor: ActorState, slot: int) -> bool:
 	if actor.native_reference > 16: return slot >= 0 and slot <= 17
-	if actor.native_type == 1: return slot in [0,5,17,1,15,3,8,6,2,9,12,13]
-	return false
+	return EquipmentSlots.admits(actor.native_type, slot)
 
 func _item_admission(actor: ActorState, item: ItemInstances.Instance) -> String:
 	if item.native_inline.size() != 130:
@@ -4313,31 +8766,49 @@ func _item_admission(actor: ActorState, item: ItemInstances.Instance) -> String:
 		return "native item skill requirement is not met"
 	return ""
 
-func equip_item(instance_id: int) -> String:
+## 8368F44 uses the weapon descriptor's raw mode and a one-hop parent.
+func _two_handed(definition: int) -> bool:
+	if _native_items.category_of(definition) != 5: return false
+	var row := _native_items.weapon_row_of(definition)
+	var parent := _native_weapons.parent_type(row)
+	return _native_weapons.mode(row) in [2, 3, 4, 7, 12] \
+		or (parent if parent > 0 else definition) in [4067, 4068, 4069, 4070, 4071, 4072]
+
+
+func _occupies_equip_slot(definition: int, slot: int, current: ItemInstances.Instance) -> bool:
+	return current.slot == slot or (slot in [12, 13] and current.slot == 25 - slot \
+		and (_two_handed(definition) or _two_handed(current.definition_id)))
+
+
+func equip_item(instance_id: int, requested_slot: int = -1) -> String:
 	var actor := registry.get_actor(player_id)
 	var item := items.instance(instance_id)
 	if actor == null or item == null or item.owner_id != player_id or item.location not in [ItemInstances.Location.INVENTORY, ItemInstances.Location.EQUIPPED]:
 		return "equip requires this hero's carried instance"
-	if item.location == ItemInstances.Location.EQUIPPED:
+	if item.definition_id in InventoryGrid.COSMETIC_HAIR:
+		return "Hair is part of the character's appearance."
+	if requested_slot < -1:
+		return "item has no compatible native worn slot"
+	if item.location == ItemInstances.Location.EQUIPPED and (requested_slot < 0 or requested_slot == item.slot):
 		return ""
 	var reason := _item_admission(actor, item)
 	if reason != "": return reason
-	var slot := _native_slot(actor, item)
+	var slot := _native_slot(actor, item, items, requested_slot)
 	if slot < 0: return "item has no compatible native worn slot"
 	var staged := _stage_items()
 	staged.restore_next_id(items.next_id())
-	var staged_item := staged.instance(instance_id)
 	for current: ItemInstances.Instance in staged.all_instances():
-		if current.owner_id == player_id and current.location == ItemInstances.Location.EQUIPPED and current.slot == slot:
-			staged.transfer(current.instance_id, ItemInstances.Location.INVENTORY, player_id)
+		if current.owner_id == player_id and current.location == ItemInstances.Location.EQUIPPED \
+				and _occupies_equip_slot(item.definition_id, slot, current):
+			reason = staged.transfer(current.instance_id, ItemInstances.Location.INVENTORY, player_id, actor.native_reference)
+			if not reason.is_empty(): return reason
 	var translation: Dictionary = _source_item_adapter.class_translation(actor.native_type, item.definition_id)
 	if translation.has("error"): return str(translation["error"])
 	var remapped := int(translation["translation"])
 	if remapped == 0 or remapped == 32352: remapped = item.definition_id
 	staged.remap_definition(instance_id, remapped)
-	staged.transfer(instance_id, ItemInstances.Location.EQUIPPED, player_id, slot)
-	staged_item.source_relation = actor.native_reference
-	staged_item.native_state["inventory_owner_ref"] = 0
+	reason = staged.transfer(instance_id, ItemInstances.Location.EQUIPPED, player_id, actor.native_reference, slot)
+	if not reason.is_empty(): return reason
 	return _commit_item_container(actor, staged)
 
 ## Removal is never gated by _item_admission: a wear-permission rule that stops
@@ -4351,72 +8822,640 @@ func unequip_item(instance_id: int) -> String:
 	if actor == null or item == null or item.owner_id != player_id \
 			or item.location not in [ItemInstances.Location.INVENTORY, ItemInstances.Location.EQUIPPED]:
 		return "unequip requires this hero's carried instance"
+	if item.definition_id in InventoryGrid.COSMETIC_HAIR:
+		return "Hair is part of the character's appearance."
 	if item.location == ItemInstances.Location.INVENTORY:
 		return ""
 	var staged := _stage_items()
 	staged.restore_next_id(items.next_id())
-	var reason := staged.transfer(instance_id, ItemInstances.Location.INVENTORY, player_id)
+	var reason := staged.transfer(instance_id, ItemInstances.Location.INVENTORY, player_id, actor.native_reference)
 	if not reason.is_empty():
 		return reason
 	return _commit_item_container(actor, staged)
 
 
+## Validate the complete swap before changing any live item or anchor.
+func place_inventory_item(instance_id: int, cell: Vector2i) -> String:
+	var item := items.instance(instance_id)
+	var actor := registry.get_actor(player_id)
+	if actor == null or item == null or item.owner_id != player_id \
+			or item.location not in [ItemInstances.Location.INVENTORY, ItemInstances.Location.EQUIPPED]:
+		return "placement requires this hero's carried instance"
+	if item.definition_id in InventoryGrid.COSMETIC_HAIR:
+		return "Hair is part of the character's appearance."
+	var plan := InventoryGrid.plan_move(items, player_id, item, cell, _native_items, _native_weapons)
+	if plan.has("error"): return plan["error"]
+	var displaced := int(plan.get("displaced", 0))
+	if item.location == ItemInstances.Location.INVENTORY:
+		if displaced != 0:
+			items.instance(displaced).native_state[InventoryGrid.KEY] = plan["cell"]
+		if displaced != 0 or item.native_state.get(InventoryGrid.KEY) != cell:
+			item.native_state[InventoryGrid.KEY] = cell
+			items.revision += 1
+		return ""
+	var staged := _stage_items()
+	var reason := staged.transfer(instance_id, ItemInstances.Location.INVENTORY, player_id, actor.native_reference)
+	if not reason.is_empty():
+		return reason
+	var incoming := staged.instance(instance_id)
+	incoming.native_state[InventoryGrid.KEY] = cell
+	if displaced != 0:
+		staged.instance(displaced).native_state[InventoryGrid.KEY] = plan["cell"]
+	return _commit_item_container(actor, staged)
+
+
+## The inventory window's autosort button; `by_rows` is its toggled state.
+func autosort_inventory(by_rows: bool) -> String:
+	if registry.get_actor(player_id) == null:
+		return "autosort requires the hero"
+	var reason := InventoryGrid.autosort(items, player_id, _native_items, _native_weapons, by_rows)
+	if reason.is_empty():
+		items.revision += 1
+	return reason
+
+
+func actor_label(actor: ActorState) -> String:
+	var name_ref := int(actor.native_runtime.get("script_name_resource", 0))
+	if name_ref != 0 and dialogue_runtime != null:
+		var name := Sacred.Resources.presentation_text(dialogue_runtime._resolve("res:%d" % name_ref))
+		if not name.is_empty(): return name
+	return definition_label(actor.native_type)
+
+
+func definition_label(type: int) -> String:
+	var ref := _native_items.base_name_reference(type)
+	if ref <= 0: return ""
+	return _pickup_resource(ref)
+
+
+func _pickup_resource(ref: int) -> String:
+	if ref >= 0x80000000: ref -= 0x100000000
+	if _hud_resources == null:
+		_hud_resources = Sacred.Resources.new(install.path_join("scripts/us/global.res"))
+	return Sacred.Resources.presentation_text(_hud_resources.by_id(ref))
+
+const ATTRIBUTE_NAMES := ["Strength", "Endurance", "Dexterity", "Physical regeneration", "Mental regeneration", "Charisma"]
+
+## The mounted text a numeric opcode-115 name id resolves to, through the same
+## resource path actor_label consumes. Empty when the id does not resolve.
+func group_name_text(res: int) -> String:
+	if res <= 0 or dialogue_runtime == null:
+		return ""
+	return Sacred.Resources.presentation_text(dialogue_runtime._resolve("res:%d" % res))
+
+## An ambient group name is re-derived from the mounted class tree, never
+## trusted from the save. The five provenance fields are all-or-none and
+## strictly typed; the procedure must be the exact `Sector<xx><yyy>Enter` of a
+## sector the save actually visited, a live actor must be a real ambient
+## source birth, and the saved offsets must name the Fill record that owns the
+## birth -- in the combined transition-span execution order, with only the
+## declarations preceding that Fill deciding the first match, that Fill's
+## population containing the type, and its mounted rectangle containing the
+## immutable birth cell (the actor's CURRENT position is never consulted --
+## it moves). Consistency with the mount is the whole guarantee, not
+## authentication of the save's author.
+func _validate_ambient_group_name(incoming: Dictionary, runtime: Dictionary,
+		snap: Dictionary, retired: bool) -> String:
+	if dialogue_runtime == null:
+		return "saved ambient group name has no mounted class source"
+	for field: String in ["script_name_resource", "name_offset", "name_proc", "name_fill", "name_cell"]:
+		if not runtime.has(field):
+			return "saved ambient group name lacks its complete provenance"
+	var name_res: Variant = runtime["script_name_resource"]
+	var offset: Variant = runtime["name_offset"]
+	var fill_offset: Variant = runtime["name_fill"]
+	if not name_res is int or not offset is int or not fill_offset is int \
+			or name_res <= 0 or offset < 0 or fill_offset < 0 or group_name_text(name_res).is_empty():
+		return "saved ambient group name is not a mounted resolvable name record"
+	var procedure: Variant = runtime["name_proc"]
+	if not procedure is String:
+		return "saved ambient group name procedure is not its authored string"
+	var cell: Variant = runtime["name_cell"]
+	if not cell is Vector2i:
+		return "saved ambient group name birth cell is malformed"
+	var match := RegEx.create_from_string("^Sector([0-9]{2})([0-9]{3})Enter$").search(procedure)
+	if match == null:
+		return "saved ambient group name is not an entered sector procedure"
+	var sector := Vector2i(int(match.get_string(1)), int(match.get_string(2)))
+	var visited := false
+	for pair: Variant in snap.get("sector_lifecycle", {}).get("visited", []):
+		if pair is Array and pair.size() == 2 and int(pair[0]) == sector.x and int(pair[1]) == sector.y:
+			visited = true
+			break
+	if not visited:
+		return "saved ambient group name comes from a sector the save never entered"
+	if not retired:
+		var sourced := false
+		for source: Dictionary in snap.get("ambient_source", {}).get("actors", []):
+			if int(source.get("actor_id", 0)) == int(incoming["id"]):
+				sourced = true
+				break
+		if not sourced:
+			return "saved ambient group name is not an ambient source birth"
+	var type := int(incoming.get("native_type", -1))
+	var spans: Array[Dictionary] = dialogue_runtime.table.transition_procedures(procedure)
+	var first := {}
+	var fill: Dictionary = {}
+	var fill_seen := false
+	for span: Dictionary in spans:
+		var records: Array = dialogue_runtime.vm.decode(dialogue_runtime.code,
+			int(span["offset"]), int(span["length"]))
+		if records.is_empty() and int(span["length"]) != 0:
+			return "saved ambient group name procedure is undecodable"
+		for record: Dictionary in records:
+			var op := int(record["op"])
+			if op in [ScriptVM.OP_IF, ScriptVM.OP_ELSEIF, ScriptVM.OP_ELSE]:
+				return "saved ambient group name procedure has unordered declarations"
+			if op == ScriptVM.OP_MAKE_GROUP:
+				var decl := ScriptVM.make_group_declaration(record["args"])
+				if decl.is_empty():
+					return "saved ambient group name procedure has an unsupported MakeGroup"
+				for member: int in decl["types"]:
+					if not first.has(member):
+						first[member] = {"decl": decl, "offset": int(record["offset"])}
+			elif op in [ScriptVM.OP_FILL_SECTOR, ScriptVM.OP_FILL_REGION] and not fill_seen:
+				if int(record["offset"]) != fill_offset:
+					continue
+				fill_seen = true
+				fill = record
+				break
+		if fill_seen:
+			break
+	if not fill_seen:
+		return "saved ambient group name fill record is not in its source procedure"
+	var reached_decl: Dictionary = first.get(type, {})
+	if reached_decl.is_empty() or int(reached_decl["decl"]["name_res"]) != name_res \
+			or int(reached_decl["offset"]) != offset:
+		return "saved ambient group name is not its type's first declared record"
+	var population: Array[int] = AmbientFill.population_types(fill["args"])
+	if not population.has(type) or not AmbientFill.bounds(fill["args"], sector).has_point(cell):
+		return "saved ambient group name birth is not owned by its fill's population/rectangle"
+	return ""
+
+## The save's equipped item rows owned by one actor id.
+static func _ambient_equip_rows(snap: Dictionary, actor_id: int) -> Array:
+	var rows: Array = []
+	for row: Variant in snap.get(SCHEMA_KEY_ITEMS, []):
+		if row is Dictionary and int(row.get("owner_id", -1)) == actor_id \
+				and int(row.get("location", -1)) == ItemInstances.Location.EQUIPPED:
+			rows.append(row)
+	return rows
+
+
+## An ambient MakeGroup weapon birth is re-derived from the mounted class
+## tree, never trusted from the save. The six provenance fields are
+## all-or-none and strictly typed; the procedure must be the exact
+## `Sector<xx><yyy>Enter` of a sector the save actually visited; the record
+## at equip_offset must be the type's FIRST declaration and carry the saved
+## pool as its main-hand pair; the Fill at equip_fill must own the
+## population and the immutable birth cell; and the actor must own exactly
+## one equipped family main-hand item whose source_ref and association are
+## the birth's reserved identity. Consistency with the mount is the whole
+## guarantee, not authentication of the save's author.
+func _validate_ambient_group_equip(incoming: Dictionary, runtime: Dictionary,
+		snap: Dictionary, equipped_rows: Array, retired: bool) -> String:
+	if runtime.get("origin") != "ambient":
+		return "saved MakeGroup equip provenance is not an ambient birth"
+	for field: String in ["equip_proc", "equip_offset", "equip_fill", "equip_pool",
+			"equip_cell", "equip_level"]:
+		if not runtime.has(field):
+			return "saved MakeGroup equip lacks its complete provenance"
+	var procedure: Variant = runtime["equip_proc"]
+	var offset: Variant = runtime["equip_offset"]
+	var fill_offset: Variant = runtime["equip_fill"]
+	var pool: Variant = runtime["equip_pool"]
+	if not procedure is String or not offset is int or not fill_offset is int \
+			or not pool is int or offset < 0 or fill_offset < 0 or pool < 0 or pool > 254 \
+			or not _save_integer(runtime["equip_level"], 1, 65535):
+		return "saved MakeGroup equip provenance is malformed"
+	var cell: Variant = runtime["equip_cell"]
+	if not cell is Vector2i:
+		return "saved MakeGroup equip birth cell is malformed"
+	if dialogue_runtime == null:
+		return "saved MakeGroup equip has no mounted class source"
+	var type := int(incoming.get("native_type", -1))
+	var match := RegEx.create_from_string("^Sector([0-9]{2})([0-9]{3})Enter$").search(procedure)
+	if match == null:
+		return "saved MakeGroup equip is not an entered sector procedure"
+	var sector := Vector2i(int(match.get_string(1)), int(match.get_string(2)))
+	var visited := false
+	for pair: Variant in snap.get("sector_lifecycle", {}).get("visited", []):
+		if pair is Array and pair.size() == 2 and int(pair[0]) == sector.x and int(pair[1]) == sector.y:
+			visited = true
+			break
+	if not visited:
+		return "saved MakeGroup equip comes from a sector the save never entered"
+	if not retired:
+		var sourced := false
+		for source: Dictionary in snap.get("ambient_source", {}).get("actors", []):
+			if int(source.get("actor_id", 0)) == int(incoming["id"]):
+				sourced = true
+				break
+		if not sourced:
+			return "saved MakeGroup equip is not an ambient source birth"
+	var spans: Array[Dictionary] = dialogue_runtime.table.transition_procedures(procedure)
+	var first := {}
+	var fill: Dictionary = {}
+	var fill_seen := false
+	for span: Dictionary in spans:
+		var records: Array = dialogue_runtime.vm.decode(dialogue_runtime.code,
+			int(span["offset"]), int(span["length"]))
+		if records.is_empty() and int(span["length"]) != 0:
+			return "saved MakeGroup equip procedure is undecodable"
+		for record: Dictionary in records:
+			var op := int(record["op"])
+			if op == ScriptVM.OP_MAKE_GROUP:
+				var decl := ScriptVM.make_group_declaration(record["args"])
+				if decl.is_empty():
+					return "saved MakeGroup equip procedure has an unsupported MakeGroup"
+				for member: int in decl["types"]:
+					if not first.has(member):
+						first[member] = {"decl": decl, "offset": int(record["offset"])}
+			elif op in [ScriptVM.OP_FILL_SECTOR, ScriptVM.OP_FILL_REGION] and not fill_seen:
+				if int(record["offset"]) != fill_offset:
+					continue
+				fill_seen = true
+				fill = record
+				break
+		if fill_seen:
+			break
+	if sector != EQUIP_WITNESS_SECTOR or offset != EQUIP_WITNESS_RECORD_OFFSET \
+			or fill_offset != EQUIP_WITNESS_FILL_OFFSET or pool != EQUIP_WITNESS_POOL:
+		return "saved MakeGroup equip is not the mounted witness cohort"
+	if not fill_seen:
+		return "saved MakeGroup equip fill record is not in its source procedure"
+	var reached: Dictionary = first.get(type, {})
+	if reached.is_empty() or int(reached["offset"]) != offset:
+		return "saved MakeGroup equip is not its type's first declared record"
+	var decl: Dictionary = reached["decl"]
+	var pairs: Array = decl["pairs"]
+	if pairs.size() != 3 or not (pairs[0] is Vector2i) or int((pairs[0] as Vector2i).x) != pool \
+			or int(decl["byte8b"]) != 0 or int(decl["ecs"]) != 0:
+		return "saved MakeGroup equip record does not own its main-hand pool"
+	var population: Array[int] = AmbientFill.population_types(fill["args"])
+	# The follower pass may place a row outside the original rectangle.
+	# Group restore validates that offset against the admitted leader cell.
+	var grouped_birth: bool = int(runtime.get("group", 0)) > 0 and runtime.get("group_cell") == cell
+	if not population.has(type) or population.size() != EQUIP_WITNESS_POPULATION.size() \
+			or not grouped_birth and not AmbientFill.bounds(fill["args"], sector).has_point(cell):
+		return "saved MakeGroup equip birth is not owned by its fill's population/rectangle"
+	if equipped_rows.size() != 1:
+		return "saved MakeGroup equip birth does not own exactly one worn item"
+	var row: Dictionary = equipped_rows[0]
+	var definition := int(row["definition_id"])
+	if not EQUIP_FAMILY_MAIN.has(definition) or _native_items.category_of(definition) != 5 \
+			or int(row["slot"]) != 13 or int(row["source_relation"]) != int(runtime["reference"]) \
+			or (int(row["source_flags"]) & 0x402) != 0x402 \
+			or int(row["source_ref"]) < EQUIP_REFERENCE_FLOOR \
+			or int(row["source_ref"]) >= int(runtime["reference"]):
+		return "saved MakeGroup equip item is not the birth's owned family main-hand identity"
+	var native: Variant = ItemInstances.decode_native_state(row.get("native_state"))
+	if not native is Dictionary or not native.get("realization") is Dictionary:
+		return "saved MakeGroup equip item lacks its native realization"
+	var realization: Dictionary = native["realization"]
+	var arguments: Variant = realization.get("source_arguments")
+	if not arguments is Dictionary:
+		return "saved MakeGroup equip realization lacks its source arguments"
+	if int(arguments.get("level", -1)) != int(runtime["equip_level"]) \
+			or str(row.get("native_inline", "")) != (realization.get("native_inline") as PackedByteArray).hex_encode():
+		return "saved MakeGroup equip payload or level disagrees with its realization"
+	if _native_weapons.native_payload(_native_items.weapon_row_of(definition)).decode_u32(0) \
+			!= int(arguments.get("stat_type", -1)):
+		return "saved MakeGroup equip realization is not its definition's"
+	return ""
+
+func spend_attribute(index: int) -> String:
+	var hero := registry.get_actor(player_id)
+	if not game_active or not _native_alive(hero): return "No active hero."
+	if index < 0 or index >= 6 or hero_attribute_points[index] >= 255: return "Invalid attribute allocation."
+	var free := int(hero.native_runtime["free_attribute_points"])
+	if free <= 0: return "No attribute points available."
+	hero_attribute_points[index] += 1
+	invalidate_actor_profile(player_id)
+	var problem := refresh_hero_movement()
+	if not problem.is_empty():
+		hero_attribute_points[index] -= 1
+		invalidate_actor_profile(player_id)
+		refresh_hero_movement()
+		return problem
+	hero.native_runtime["free_attribute_points"] = free - 1
+	return ""
+
+func spend_skill(id: int) -> String:
+	if not game_active or not _native_alive(registry.get_actor(player_id)): return "No active hero."
+	if hero_skill_points <= 0: return "No skill points available."
+	for skill in hero_skills:
+		if skill.id != id: continue
+		# 854E358's caller compares permanent rank, not the equipment-adjusted total.
+		if skill.level >= mini(hero_level, 255): return "Skill rank is at its level limit."
+		skill.level += 1
+		invalidate_actor_profile(player_id)
+		var problem := refresh_hero_movement()
+		if not problem.is_empty():
+			skill.level -= 1
+			invalidate_actor_profile(player_id)
+			refresh_hero_movement()
+			return problem
+		hero_skill_points -= 1
+		return ""
+	return "Skill not learned."
+
+func skill_choices() -> PackedByteArray:
+	var choices := PackedByteArray()
+	var hero := registry.get_actor(player_id)
+	if not game_active or not _native_alive(hero) or hero_skills.size() >= 8 or int(hero.native_runtime.learn_points) <= 0:
+		return choices
+	var unavailable := PackedByteArray()
+	for skill in hero_skills: unavailable.append(skill.id)
+	for id in _native_creatures.learning_table(hero.native_type):
+		if id != 0 and not unavailable.has(id):
+			unavailable.append(id)
+			choices.append(id)
+			if choices.size() == 8: break
+	return choices
+
+func learn_skill(id: int) -> String:
+	if id <= 0 or id > 255 or not skill_choices().has(id): return "That skill is not available to learn."
+	hero_skills.append({"id": id, "level": 1})
+	invalidate_actor_profile(player_id)
+	var problem := refresh_hero_movement()
+	if not problem.is_empty():
+		hero_skills.pop_back()
+		invalidate_actor_profile(player_id)
+		refresh_hero_movement()
+		return problem
+	registry.get_actor(player_id).native_runtime.learn_points -= 1
+	return ""
+
+func skill_name(id: int) -> String:
+	if _hud_resources == null: _hud_resources = Sacred.Resources.new(install.path_join("scripts/us/global.res"))
+	var label := Sacred.Resources.presentation_text(_hud_resources.by_id(9399 + id))
+	return label if not label.is_empty() else "Skill %d" % id
+
+static func potion_slot(definition: int) -> int:
+	for slot in HUD_POTIONS.size():
+		if definition in HUD_POTIONS[slot]: return slot
+	return -1
+
 func inventory_rows() -> Array[Dictionary]:
+	if _hud_resources == null:
+		_hud_resources = Sacred.Resources.new(install.path_join("scripts/us/global.res"))
 	var rows: Array[Dictionary] = []
+	var actor := registry.get_actor(player_id)
 	for item: ItemInstances.Instance in items.all_instances():
-		if item.owner_id != player_id or item.location not in [ItemInstances.Location.INVENTORY, ItemInstances.Location.EQUIPPED]:
+		if item.owner_id != player_id or item.location not in [ItemInstances.Location.INVENTORY, ItemInstances.Location.EQUIPPED] \
+				or item.definition_id in InventoryGrid.COSMETIC_HAIR:
 			continue
-		var actor := registry.get_actor(player_id)
+		var category := _native_items.category_of(item.definition_id)
 		var admission := _item_admission(actor, item)
 		var slot := _native_slot(actor, item)
-		var details := "Native instance %d · definition %d" % [item.source_ref, item.definition_id]
+		var name := item_label(item)
+		if name.is_empty(): name = "Unknown item"
+		var title := name
+		var lines := PackedStringArray()
 		if item.native_inline.size() == 130:
-			details += "\nLevel requirement %d · damage %d–%d · mitigation %d" % [
-				item.native_inline[20], item.native_inline.decode_s16(28),
-				item.native_inline.decode_s16(36), item.native_inline.decode_s16(50)]
-		var name := _native_items.native_source_name(item.definition_id, install)
+			var data := item.native_inline
+			var equipment := category in [5, 6, 8, 13, 17, 18, 19, 20, 21, 22, 23, 24, 25, 29, 33]
+			var sockets := ""
+			if equipment:
+				var flags := data.decode_u32(4)
+				var set_id := _native_sets.set_of_item(item.definition_id)
+				var set_name := Sacred.Resources.presentation_text(_native_sets.name_of(set_id, _hud_resources))
+				if set_id > 0:
+					title = "\\cFF80E880" + title
+					if not set_name.is_empty(): lines.append("Set: " + set_name)
+				elif (flags & 0xf0000) != 0:
+					title = "\\cFF%06X" % (0xffdf75 if ((flags >> 16) & 15) >= 7 else 0xc4d8ff) + title
+				var capacity := 0
+				var occupied := 0
+				for index in 8:
+					var grade := int(data[12 + index])
+					if grade < 1 or grade > 4: continue
+					var filled := index < item.native_modifiers.size() and item.native_modifiers[index].decode_u32(0) != 0
+					capacity += 1
+					occupied += int(filled)
+					# Catalog 394–399: empty/fill bronze, silver, gold. Inline gfx is zero-based.
+					sockets += "\\gFFFFFFFF%08X" % (392 + mini(grade, 3) + (3 if filled else 0))
+				if capacity > 0: title += " (%d/%d)" % [occupied, capacity]
+				if category == 5:
+					var mode := _native_weapons.mode(_native_items.weapon_row_of(item.definition_id))
+					var skill := ActorStats._native_weapon_skill(mode, [int(data[5])], mode in [1, 7], false)
+					if skill > 0: lines.append(skill_name(skill))
+				var class_mask := flags & NativeSourceItems.CLASS_MASK
+				if class_mask != 0 and class_mask != NativeSourceItems.CLASS_MASK:
+					var classes := PackedStringArray()
+					for type: int in [1, 2, 3, 4, 5, 6, 8, 9]:
+						if (class_mask & int(NativeSourceItems.CLASS_BITS[type])) != 0:
+							classes.append(["", "Seraphim", "Gladiator", "Battle Mage", "Dark Elf", "Wood Elf",
+								"Vampiress", "", "Dwarf", "Daemon"][type])
+					lines.append("Class: " + ", ".join(classes))
+				lines.append("Price: %d" % data.decode_u32(8))
+				var damage := Vector2i.ZERO
+				var protection := 0
+				for channel in 4:
+					damage += Vector2i(data.decode_s16(28 + channel * 2), data.decode_s16(36 + channel * 2))
+					protection += data.decode_s16(50 + channel * 2)
+				if category == 5 or damage != Vector2i.ZERO:
+					lines.append("Damage: %d–%d" % [damage.x, damage.y])
+				if category not in [5, 8, 20] or protection != 0:
+					lines.append("Protection: %d" % protection)
+				var defence := data.decode_s16(46)
+				if defence != 0: lines.append("Defence: %d" % defence)
+				lines.append("Item level: %d" % data[25])
+			if data[20] > 0: lines.append("Required level: %d" % data[20])
+			for i in 4:
+				var needed := int(data[21+i])
+				if needed > 0:
+					var attr: int = [0,1,5,2][i]
+					lines.append("%sRequired %s: %d\\r" % ["\\cFFFF8080" if needed > actor.native_profile.attributes[attr] else "", ATTRIBUTE_NAMES[attr], needed])
+			if data[26] != 0 and data[27] != 0:
+				var skill := _hud_resources.by_id(9399 + int(data[26]))
+				var have := _skill_total(actor, data[26])
+				lines.append("%sRequired %s: %d (current %d)\\r" % ["\\cFFFF8080" if have < data[27] else "",
+					skill if not skill.is_empty() else "skill %d" % data[26], data[27], have])
+			var bonuses := preload("res://world/bonus_summary.gd").collect([{"native_inline": data,
+				"native_modifiers": item.native_modifiers}], actor, _hud_resources, _art_data)
+			if not bonuses.is_empty(): lines.append(bonuses)
+			for channel in 4:
+				var channel_name: String = ["Physical", "Fire", "Magic", "Poison"][channel]
+				var low := data.decode_s16(28 + channel * 2)
+				var high := data.decode_s16(36 + channel * 2)
+				var armour := data.decode_s16(50 + channel * 2)
+				if low or high: lines.append("%s damage: %d–%d" % [channel_name, low, high])
+				if armour: lines.append("%s armour: %d" % [channel_name, armour])
+			if not sockets.is_empty(): lines.append(sockets)
+		if not admission.is_empty():
+			lines.append("\\cFFFF8080" + str({"native item virtual class admission excludes this hero": "Not usable by this hero class.",
+				"native item level requirement is not met": "Level requirement not met.",
+				"native item attribute requirement is not met": "Attribute requirement not met.",
+				"native item skill requirement is not met": "Skill requirement not met."}.get(admission, admission)) + "\\r")
 		rows.append({"instance_id": item.instance_id, "definition_id": item.definition_id,
 			"owner_id": item.owner_id, "location": item.location, "slot": item.slot,
-			"name": str(name["name"]) if name.has("name") else _native_items.name_of(item.definition_id),
-			"details": details if admission.is_empty() else details + "\n" + admission,
+			"weapon_slot": slot if category == 5 else -1,
+			"backpack_cell": item.native_state.get(InventoryGrid.KEY, Vector2i(-1, -1)),
+			"readable": _native_items.book_reference(item.definition_id) != 0,
+			"footprint": InventoryGrid.footprint(item.definition_id, _native_items, _native_weapons),
+			"name": name, "tooltip_title": title, "details": "\n".join(lines),
+			"consumable": potion_slot(item.definition_id) >= 0 or _inventory_rune_id(item.definition_id) > 0,
 			"can_equip": item.location == ItemInstances.Location.INVENTORY and admission.is_empty() and slot >= 0,
 			"usable": admission.is_empty(), "can_drop": true})
 	return rows
 
-func request_collect_nearest() -> Dictionary:
-	var actor := registry.get_actor(player_id)
-	if not _native_alive(actor): return {"ok": false, "error": "collect requires a live hero"}
-	var nearest := 0
-	var currency_ref := 0
-	var distance := 2147483647
+## 82315AC searches whole rings in y/x order; the contact sweep instead visits
+## the adjacent 3×3 in row order. 811577A keeps the newest registration at the head.
+func _collect_rows(hero: ActorState, mode: int, radius: int) -> Array[Dictionary]:
+	var rows: Array[Dictionary] = []
+	var center := Movement.native_cell(hero.native_movement.world_position)
 	for item: ItemInstances.Instance in items.all_instances():
-		if item.location != ItemInstances.Location.GROUND or not item.native_state.has("ground"): continue
-		var ground: Dictionary = item.native_state["ground"]
-		if int(ground["layer"]) != actor.support_layer: continue
-		var position: Vector3i = ground["position"]
-		var candidate := HandMode.raw_distance(actor.native_movement.world_position, Vector2i(position.x, position.y))
-		if candidate < distance:
-			distance = candidate
-			nearest = item.instance_id
-	for currency: Dictionary in native_currency:
-		if currency["consumed"] or int(currency["support_layer"]) != actor.support_layer: continue
-		var position: Vector3i = currency["position"]
-		var candidate := HandMode.raw_distance(actor.native_movement.world_position, Vector2i(position.x, position.y))
-		if candidate < distance:
-			distance = candidate
-			nearest = 0
-			currency_ref = int(currency["reference"])
-	if nearest != 0:
-		var reason := request_pickup(nearest)
-		return {"ok": reason.is_empty(), "error": reason, "instance_id": nearest}
-	if currency_ref != 0:
-		native_pending_currency_ref = currency_ref
-		for currency: Dictionary in native_currency:
-			if int(currency["reference"]) == currency_ref:
-				var position: Vector3i = currency["position"]
-				move_command(Movement.native_cell(Vector2i(position.x, position.y)))
-				return {"ok": true, "instance_id": 0}
-	return {"ok": false, "error": "no native ground item or currency is available"}
+		if item.location != ItemInstances.Location.GROUND or item.source_relation != hero.support_ref \
+				or not _collect_allowed(item, mode): continue
+		var ground: Dictionary = item.native_state.get("ground", {})
+		if ground.get("layer") != hero.support_layer: continue
+		var rank := _collect_rank(item.cell - center, radius)
+		if rank < 0: continue
+		rows.append({"id": item.instance_id, "rank": rank, "point": ground["position"],
+			"ref": item.source_ref, "order": ground["placement"].get("registration", 0)})
+	for coin: Dictionary in native_currency:
+		if coin["consumed"] or coin["support_ref"] != hero.support_ref or coin["support_layer"] != hero.support_layer:
+			continue
+		var point: Vector3i = coin["position"]
+		var rank := _collect_rank(Movement.native_cell(Vector2i(point.x, point.y)) - center, radius)
+		if rank < 0: continue
+		rows.append({"id": -int(coin["reference"]), "rank": rank, "point": point, "ref": coin["reference"],
+			"order": coin.get("native_generated_placement", {}).get("registration", 0), "coin": coin})
+	rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		if a["rank"] != b["rank"]: return a["rank"] < b["rank"]
+		if a["order"] != b["order"]: return a["order"] > b["order"]
+		return a["ref"] > b["ref"] if a["ref"] != b["ref"] else a["id"] > b["id"])
+	return rows
+
+
+func _collect_rank(offset: Vector2i, radius: int) -> int:
+	var ring := maxi(absi(offset.x), absi(offset.y))
+	if ring > radius: return -1
+	return (ring * 39 if radius != 1 else 0) * 39 + (offset.y + 19) * 39 + offset.x + 19
+
+
+func _collect_destination(hero: ActorState, mode: int) -> Dictionary:
+	var used := PackedByteArray()
+	used.resize(InventoryGrid.SIZE.x * InventoryGrid.SIZE.y)
+	for item: ItemInstances.Instance in items.all_instances():
+		if item.owner_id == hero.id and item.location == ItemInstances.Location.INVENTORY \
+				and item.native_state.has(InventoryGrid.KEY):
+			InventoryGrid.mark(used, item.native_state[InventoryGrid.KEY],
+				InventoryGrid.footprint(item.definition_id, _native_items, _native_weapons))
+	for row: Dictionary in _collect_rows(hero, mode, 19):
+		var id := int(row["id"])
+		if _collect_tried.has(id): continue
+		if id < 0: return row
+		var item := items.instance(id)
+		if _ground_quest_category(item.definition_id) or InventoryGrid.first_fit(used,
+				InventoryGrid.footprint(item.definition_id, _native_items, _native_weapons)).x >= 0:
+			return row
+	return {}
+
+
+func can_collect_nearby(mode: int) -> bool:
+	var hero := registry.get_actor(player_id)
+	return game_active and _native_alive(hero) and mode in [0, 1, 2] \
+		and not _collect_destination(hero, mode).is_empty()
+
+
+func collect_nearby(mode: int) -> String:
+	var hero := registry.get_actor(player_id)
+	if not game_active or not _native_alive(hero): return "Collect requires a living hero."
+	if mode not in [0, 1, 2]: return "Invalid collection filter."
+	_cancel_loot_approach()
+	cancel_talk()
+	cancel_attack(player_id)
+	_collect_mode = mode
+	return "" if _next_collect_target(hero) else "No matching loot nearby."
+
+
+func _next_collect_target(hero: ActorState) -> bool:
+	var row := _collect_destination(hero, _collect_mode)
+	if row.is_empty():
+		_collect_mode = -1
+		_collect_tried.clear()
+		return false
+	var id := int(row["id"])
+	var point: Vector3i = row["point"]
+	var raw := Vector2i(point.x, point.y)
+	pending_pickup_id = maxi(0, id)
+	native_pending_currency_ref = maxi(0, -id)
+	_queue_move(Movement.native_cell(raw), raw)
+	return true
+
+
+func _complete_collect_sweep(hero: ActorState) -> void:
+	if not _native_alive(hero):
+		_cancel_loot_approach()
+		return
+	var id := pending_pickup_id if pending_pickup_id != NO_PICKUP else -native_pending_currency_ref
+	if id == 0:
+		if pickup_motion != null and float(pickup_motion.control_window(true)["remaining"]) >= 0.2: return
+		if not _next_collect_target(hero): return
+		id = pending_pickup_id if pending_pickup_id != NO_PICKUP else -native_pending_currency_ref
+	if not _collect_reaching:
+		var raw := sim.point_destination_raw
+		if (sim.pending_goal != PathWindow.NO_GOAL or sim.path_window.has_goal()) \
+				and (raw == PathWindow.NO_GOAL or HandMode.raw_distance(hero.native_movement.world_position, raw) > 20):
+			return
+		if _collect_rows(hero, _collect_mode, 1).is_empty():
+			_collect_tried[id] = true
+			pending_pickup_id = NO_PICKUP
+			native_pending_currency_ref = 0
+			return
+		_begin_pickup_motion(hero, hero.native_movement.world_position, false)
+		_collect_reaching = true
+	if not _reached_pickup_contact(): return
+	var mode := _collect_mode
+	var taken_cell := -1
+	pending_pickup_id = NO_PICKUP
+	native_pending_currency_ref = 0
+	_collect_reaching = false
+	for row: Dictionary in _collect_rows(hero, mode, 1):
+		if row["rank"] == taken_cell: continue
+		if row.has("coin"):
+			if row["coin"]["consumed"]: continue
+			_take_currency(row["coin"])
+		else:
+			var item := items.instance(int(row["id"]))
+			if item == null or item.location != ItemInstances.Location.GROUND \
+					or not _take_ground_item(item, hero).is_empty():
+				continue
+		taken_cell = int(row["rank"])
+		if _collect_mode < 0: return
+	if taken_cell >= 0:
+		_collect_tried.clear()
+	else:
+		_collect_tried[id] = true
+
+## 8231352: the middle filter includes exceptional socketed and high-rarity items.
+func _collect_allowed(item: ItemInstances.Instance, mode: int) -> bool:
+	# Unlike direct pickup, this selector does not test 0x1000.
+	if item.source_flags & 2: return false
+	var type := item.definition_id
+	var category := _native_items.category_of(type)
+	if mode == 0 or item.source_flags & 0x800 or _native_items.always_collect(type): return true
+	if mode == 2: return false
+	if category == 28 or type in [3999, 5058] or (type >= 5137 and type <= 5141): return true
+	var data := item.native_inline
+	if category == 9 or data.size() != 130: return false
+	var rarity := (data.decode_u32(4) >> 16) & 15
+	if hero_level < 10: return rarity >= 7 or data[12] != 0
+	if hero_level < 25: return rarity >= 10 or (data[12] and data[13])
+	if hero_level < 35: return rarity >= 12 or (data[12] and data[13] and maxi(data[12], data[13]) >= 2)
+	return rarity >= 13 or (data[12] and data[13] and data[14] and maxi(data[12], data[13]) >= 3)
+
+func request_currency(reference: int) -> String:
+	for coin: Dictionary in native_currency:
+		if int(coin["reference"]) != reference or coin["consumed"]: continue
+		var pos: Vector3i = coin["position"]
+		move_command(Movement.native_cell(Vector2i(pos.x,pos.y)), Vector2i(pos.x,pos.y))
+		native_pending_currency_ref = reference
+		return ""
+	return "Gold is no longer on the ground."
 
 func _pickup_ready(actor: ActorState, item: ItemInstances.Instance) -> Dictionary:
 	if not _native_alive(actor) or item.location != ItemInstances.Location.GROUND or not item.native_state.has("ground"):
@@ -4435,11 +9474,145 @@ func _pickup_ready(actor: ActorState, item: ItemInstances.Instance) -> Dictionar
 	recipient.native_movement.bind_native_position(Vector2i(position.x, position.y))
 	recipient.support_layer = int(ground["layer"])
 	recipient.support_ref = int(ground["support"])
-	var visibility := _native_los(actor, recipient)
+	var visibility := _native_los(actor, recipient, false)
 	if visibility.has("error"): return visibility
 	return {"ready": bool(visibility["los"]) and (item.source_flags & (0x10 | 0x1000 | 2)) == 0}
 
-func _commit_item_container(actor: ActorState, staged: ItemInstances) -> String:
+## Stage the ordinary 8282A86 -> 83711A6 lane with the exact created actor,
+## inverse level, zero quality/variation selectors and continued RNG.
+func prepare_scripted_equip(actor: ActorState, definition: int, admission: Dictionary) -> Dictionary:
+	if not _native_alive(actor) or actor.native_runtime.get("origin") != "authored" \
+			or actor.native_reference <= 16 or (int(actor.native_runtime["flags512"]) & 0x2000) != 0 \
+			or actor.native_movement.state252 != 0:
+		return {"error": "scripted equipment requires its immediate idle NPC owner"}
+	var descriptor := _native_weapons.native_payload(_native_items.weapon_row_of(definition))
+	if descriptor.size() != ItemInstances.NATIVE_PAYLOAD_SIZE:
+		return {"error": "scripted equipment lacks its owned descriptor"}
+	var staged := _stage_items(admission["items"])
+	var occupied := 0
+	for item: ItemInstances.Instance in staged.all_instances():
+		if item.owner_id != actor.id or item.location != ItemInstances.Location.EQUIPPED: continue
+		if item.slot in [12, 13] and _native_items.category_of(item.definition_id) == 5:
+			var row := _native_items.weapon_row_of(item.definition_id)
+			var logical := _native_weapons.parent_type(row)
+			if _native_weapons.mode(row) in [2, 3, 4, 7, 12] \
+					or (logical if logical > 0 else item.definition_id) in [4067, 4068, 4069, 4070, 4071, 4072]:
+				# 81AB664 places the same instance at the actor, then clears
+				# the worn binding and 0x1000. The script discards its return.
+				var raw := actor.native_movement.world_position
+				var released := staged.transfer(item.instance_id, ItemInstances.Location.GROUND, 0, 0, -1, Movement.native_cell(raw))
+				if released.is_empty():
+					released = staged.set_ground_source(item.instance_id, Vector3i(raw.x, raw.y, 0),
+						actor.support_layer, actor.support_ref, {})
+				if not released.is_empty(): return {"error": released}
+				item.source_flags &= ~0x1000
+				continue
+		occupied |= 1 << item.slot
+	var readers := _realization_readers(descriptor)
+	if readers.has("error"): return readers
+	if not admission["thresholds"].is_empty(): readers["rarity_thresholds"] = admission["thresholds"]
+	var staged_rng: RefCounted = admission["state"].copy()
+	var level := NativeReward.inverse_level(int(actor.native_runtime["level"]), ambient.difficulty, _native_balance)
+	var result := NativeRealization.realize(level, 0, descriptor.decode_u32(0), 0, descriptor,
+		false, 2, false, 0, readers, staged_rng.draw)
+	if result.has("error"): return result
+	var reference: int = admission["next_reference"]
+	var item_id := staged.import_record({"definition_id": definition, "source_type": definition,
+		"source_ref": reference, "source_flags": result["instance_flags"], "source_relation": actor.native_reference,
+		"native_inline": result["native_inline"], "native_modifiers": result["native_modifiers"],
+		"native_state": {"realization": result}}, ItemInstances.Location.INVENTORY, actor.id)
+	if item_id == 0: return {"error": staged.error}
+	var slot := _native_slot(actor, staged.instance(item_id), staged)
+	if slot < 0: return {"error": "scripted equipment lacks an admissible native slot"}
+	if (occupied & (1 << slot)) != 0:
+		if slot != 13 or (occupied & (1 << 12)) != 0 or _native_items.category_of(definition) != 5:
+			return {"error": "scripted equipment would overwrite an occupied slot"}
+		slot = 12
+	var error := staged.transfer(item_id, ItemInstances.Location.EQUIPPED, actor.id, actor.native_reference, slot)
+	if error.is_empty(): error = _admit_item_container(actor, staged)
+	if not error.is_empty(): return {"error": error}
+	var plan := {"recipient": actor.native_reference, "items": staged, "reference": reference,
+		"start_rng": admission["state"].rng_state, "end_rng": staged_rng.rng_state,
+		"thresholds": result["rarity_thresholds"]}
+	admission["items"] = staged
+	admission["next_reference"] += 1
+	admission["state"].rng_state = staged_rng.rng_state
+	admission["thresholds"] = result["rarity_thresholds"]
+	return plan
+
+
+func commit_scripted_equip(actor: ActorState, plan: Dictionary) -> String:
+	if not _native_alive(actor) or plan.is_empty() or actor.native_reference != plan["recipient"] \
+			or native_next_reference != plan["reference"] or ambient.rng_state != plan["start_rng"]:
+		return "scripted equipment lost its admitted actor/item/RNG order"
+	var error := _publish_item_container(actor, plan["items"])
+	if not error.is_empty(): return error
+	native_next_reference += 1
+	ambient.rng_state = plan["end_rng"]
+	native_rarity_thresholds = plan["thresholds"]
+	return ""
+
+
+func prepare_script_base_attribute(actor: ActorState, value: int, staged: ItemInstances) -> Dictionary:
+	if not _native_alive(actor) or actor.native_reference <= 16 or actor.native_motion == null \
+			or actor.native_runtime.get("origin") != "authored" or actor.native_movement.state252 != 0 \
+			or int(actor.native_runtime["secondary"]) != 0 or actor.hp_max <= 0:
+		return {"error": "scripted base attribute requires an idle authored actor"}
+	var equipment := _native_equipment(actor, staged)
+	if equipment.has("error"): return equipment
+	var inputs := _profile_inputs(actor, equipment, staged)
+	inputs["script_physical_regeneration"] = value
+	var level: int = inputs["level"]
+	var profile := ActorStats.native_profile(_native_creatures, actor.native_type, level,
+		_native_balance, ambient.difficulty, equipment["equipped"], inputs)
+	if profile.has("error"): return profile
+	var reason := _configure_native_actor(ActorState.new(), actor.native_type, int(profile["movement"]),
+		actor.native_movement.mode, int(equipment["first"]), int(equipment["second"]))
+	if not reason.is_empty(): return {"error": reason}
+	inputs.erase("art_definitions")
+	inputs.erase("art_skill_targets")
+	inputs["combat_arts"] = profile["combat_arts"]
+	inputs["hp_cache"] = profile["hp_max"]
+	return {"reference": actor.native_reference, "runtime": inputs, "profile": profile,
+		"first": equipment["first"], "second": equipment["second"], "revision": staged.equipment_revision(actor.id)}
+
+
+func commit_script_base_attribute(actor: ActorState, plan: Dictionary) -> bool:
+	if not _native_alive(actor) or plan.is_empty() or actor.native_reference != plan["reference"] \
+			or items.equipment_revision(actor.id) != plan["revision"]:
+		return false
+	var profile: Dictionary = plan["profile"]
+	if not _configure_native_actor(actor, actor.native_type, int(profile["movement"]),
+			actor.native_movement.mode, int(plan["first"]), int(plan["second"])).is_empty(): return false
+	var percent := 100 * actor.hp / actor.hp_max
+	actor.hp_max = profile["hp_max"]
+	actor.hp = percent * actor.hp_max / 100
+	actor.native_profile = profile
+	actor.native_runtime = plan["runtime"]
+	actor.native_profile_revision = plan["revision"]
+	actor.native_profile_level = actor.native_runtime["level"]
+	return true
+
+
+func _admit_item_container(actor: ActorState, staged: ItemInstances) -> String:
+	if actor.id == player_id:
+		var hair: ItemInstances.Instance
+		var default_head := int(DEFAULT_WEAR.get(Vector2i(actor.native_type, 0), 0))
+		if default_head in InventoryGrid.COSMETIC_HAIR:
+			for item: ItemInstances.Instance in staged.all_instances():
+				if item.owner_id != actor.id: continue
+				if item.location == ItemInstances.Location.EQUIPPED and item.slot == 0:
+					hair = null
+					break
+				if item.location == ItemInstances.Location.INVENTORY and item.definition_id == default_head:
+					hair = item
+			if hair != null:
+				var reason := staged.transfer(hair.instance_id, ItemInstances.Location.EQUIPPED,
+					actor.id, actor.native_reference, 0)
+				if not reason.is_empty(): return reason
+		var layout_error := InventoryGrid.arrange(staged, player_id, _native_items, _native_weapons)
+		if not layout_error.is_empty():
+			return layout_error
 	var equipment := _native_equipment(actor, staged)
 	if equipment.has("error"): return str(equipment["error"])
 	var profile := ActorStats.native_profile(_native_creatures, actor.native_type,
@@ -4447,14 +9620,22 @@ func _commit_item_container(actor: ActorState, staged: ItemInstances) -> String:
 		_native_balance, ambient.difficulty, equipment["equipped"], _profile_inputs(actor, equipment, staged))
 	if profile.has("error"): return str(profile["error"])
 	var probe := ActorState.new()
-	var reason := _configure_native_actor(probe, actor.native_type, int(profile["movement"]),
+	return _configure_native_actor(probe, actor.native_type, int(profile["movement"]),
 		actor.native_movement.mode, int(equipment["first"]), int(equipment["second"]))
-	if reason != "": return reason
+
+
+func _commit_item_container(actor: ActorState, staged: ItemInstances) -> String:
+	var reason := _admit_item_container(actor, staged)
+	return _publish_item_container(actor, staged) if reason.is_empty() else reason
+
+
+func _publish_item_container(actor: ActorState, staged: ItemInstances) -> String:
 	var revision := items.revision
 	items = staged
 	items.revision = revision + 1
 	cancel_attack(actor.id)
 	actor.native_profile_revision = -1
+	var reason := ""
 	if actor.id == player_id:
 		_hero_items_revision = -1
 		reason = refresh_hero_movement()
@@ -4471,59 +9652,93 @@ func _complete_currency_pickup() -> void:
 		if int(currency["reference"]) != native_pending_currency_ref: continue
 		if currency["consumed"]:
 			native_pending_currency_ref = 0
+			pickup_motion = null
 			return
-		var position: Vector3i = currency["position"]
-		if int(currency["support_layer"]) == actor.support_layer \
-				and HandMode.raw_distance(actor.native_movement.world_position, Vector2i(position.x, position.y)) <= 100:
+		if pickup_motion == null:
+			var position: Vector3i = currency["position"]
+			var point := Vector2i(position.x, position.y)
+			if int(currency["support_layer"]) != actor.support_layer \
+					or HandMode.raw_distance(actor.native_movement.world_position, point) > 100:
+				if not _retarget_loot(point): native_pending_currency_ref = 0
+				return
 			var target := ActorState.new()
 			target.native_type = int(currency["definition"])
 			target.native_reference = int(currency["reference"])
-			target.native_movement.bind_native_position(Vector2i(position.x, position.y))
+			target.native_movement.bind_native_position(point)
 			target.support_ref = int(currency["support_ref"])
 			target.support_layer = int(currency["support_layer"])
-			var visibility := _native_los(actor, target)
+			var visibility := _native_los(actor, target, false)
 			if visibility.has("error"):
 				error = str(visibility["error"])
 				native_pending_currency_ref = 0
 				return
 			if not visibility["los"]: return
-			currency["consumed"] = true
-			native_pending_currency_ref = 0
-			hero_gold += int(currency["quantity"])
-			native_transitions.append({"kind": "currency_acquire", "reference": currency["reference"], "quantity": currency["quantity"]})
-			loot_dirty = true
+			_begin_pickup_motion(actor, point)
+		if not _reached_pickup_contact(): return
+		native_pending_currency_ref = 0
+		_take_currency(currency)
 		return
+
+func _take_currency(currency: Dictionary) -> void:
+	currency["consumed"] = true
+	hero_gold += int(currency["quantity"])
+	loot_dirty = true
+	_announce_pickup("%d %s" % [currency["quantity"], _pickup_resource(1004)],
+		registry.get_actor(player_id), Color(0xffff80ff), true)
 
 func _stage_items(container: ItemInstances = items) -> ItemInstances:
 	var staged := ItemInstances.from_snapshot(container.snapshot())
 	staged.restore_next_id(container.next_id())
 	staged.revision = container.revision
 	staged.equipment_revisions = container.equipment_revisions.duplicate()
+	staged.ground_registration = container.ground_registration
 	return staged
 
+const TRANSIENT_COMBAT_DIAGNOSTICS := ["hit", "miss", "art_cast", "irritation", "level_up", "container", "currency_acquire"]
+
+
 func _native_world_snapshot() -> Dictionary:
-	return {"next_reference": native_next_reference, "encounter_quest": native_encounter_quest,
+	var state := {"next_reference": native_next_reference, "encounter_quest": native_encounter_quest,
 		"callbacks": native_callbacks.duplicate(true), "pending_events": native_pending_events.duplicate(true),
-		"transitions": native_transitions.duplicate(true), "rarity_thresholds": native_rarity_thresholds.duplicate(),
+		"transitions": native_transitions.filter(func(row: Dictionary) -> bool:
+			return row["kind"] not in TRANSIENT_COMBAT_DIAGNOSTICS).duplicate(true),
+		"rarity_thresholds": native_rarity_thresholds.duplicate(),
 		"last_rune_ref": native_last_rune_ref, "last_accessory_ref": native_last_accessory_ref,
 		"currency": native_currency.duplicate(true), "pending_currency_ref": native_pending_currency_ref,
 		"context": native_source_context.duplicate(true), "item_revision": items.revision,
 		"retired_actors": native_retired_actors.duplicate(true), "corpse_effects": native_corpse_effects.duplicate(true),
 		"corpse_fx": native_corpse_fx_owner.snapshot() if native_corpse_fx_owner != null and not _native_corpse_fx_pending else native_corpse_fx_state.duplicate(true),
 		"equipment_revisions": items.equipment_revisions.duplicate(), "hero_dead": hero_dead}
+	if not bow_arrows.is_empty(): state["bow_arrows"] = bow_arrows.duplicate(true)
+	return state
 
 func _restore_native_world(state: Dictionary) -> void:
 	native_next_reference = int(state["next_reference"])
 	native_encounter_quest = int(state["encounter_quest"])
 	native_callbacks.assign(state["callbacks"])
 	native_pending_events.assign(state["pending_events"])
-	native_transitions.assign(state["transitions"])
+	bow_arrows.assign(state.get("bow_arrows", []))
+	native_transitions.clear()
+	for row: Dictionary in state["transitions"]:
+		# Legacy saves may contain diagnostics; the snapshot already owns their effects.
+		if row["kind"] not in TRANSIENT_COMBAT_DIAGNOSTICS:
+			native_transitions.append(row)
 	native_rarity_thresholds = state["rarity_thresholds"].duplicate()
 	native_last_rune_ref = int(state["last_rune_ref"])
 	native_last_accessory_ref = int(state["last_accessory_ref"])
 	native_currency.assign(state["currency"])
+	for coin: Dictionary in native_currency:
+		items.ground_registration = maxi(items.ground_registration,
+			int(coin.get("native_generated_placement", {}).get("registration", 0)))
+	# Rebuild the transient scan gate from restored positions on the next tick.
+	_ground_motion_active = true
 	native_pending_currency_ref = int(state["pending_currency_ref"])
 	native_source_context = state["context"].duplicate(true)
+	var hero := registry.get_actor(player_id)
+	if hero != null:
+		var command: Dictionary = hero.native_runtime.get("stationary_attack", {})
+		if command.has("weapon_ref"):
+			command["held"] = false
 	hero_dead = bool(state["hero_dead"])
 	native_retired_actors.assign(state["retired_actors"])
 	native_corpse_effects.assign(state["corpse_effects"])
@@ -4534,14 +9749,62 @@ func _restore_native_world(state: Dictionary) -> void:
 	loot_dirty = true
 	if sim != null and sim.interior != null and sim.walk != null:
 		_source_event_adapter = NativeSourceEvents.new(registry, sim.interior, sim.walk,
-			_native_items, _native_creatures, _native_factions, sim.interior._statics, native_source_context)
+			_native_items,_native_creatures,_native_factions,sim.interior._statics,native_source_context,ambient)
 		native_event_metadata = Callable(_source_event_adapter, "event")
 
-func _validate_native_world(state: Variant, snap: Dictionary, container: ItemInstances) -> String:
-	if not SaveState._keys(state, ["next_reference", "encounter_quest", "callbacks", "pending_events",
-			"transitions", "rarity_thresholds", "last_rune_ref", "last_accessory_ref", "currency",
-			"pending_currency_ref", "context", "item_revision", "equipment_revisions", "hero_dead",
-			"retired_actors", "corpse_effects", "corpse_fx"]):
+## Snapshot pair identity is separate from staged stat/motion reconstruction.
+func _validate_mounted_pair(snap: Dictionary, actors: Dictionary, runtime: Dictionary,
+		mounted_ids: PackedInt64Array, container: ItemInstances) -> String:
+	var rider_id := int(snap.get("player_id", 0))
+	var sim_save: Variant = snap.get("sim")
+	var horse_id := int(sim_save.get("focus_actor_id", 0)) if sim_save is Dictionary else 0
+	if mounted_ids.size() != 2 or rider_id == horse_id \
+			or not mounted_ids.has(rider_id) or not mounted_ids.has(horse_id):
+		return "saved mounted actor requires its reciprocal placement transaction"
+	var rider: Dictionary = actors[rider_id]
+	var horse: Dictionary = actors[horse_id]
+	var rr: Dictionary = runtime[rider_id]
+	var hr: Dictionary = runtime[horse_id]
+	var rider_ref := int(rider["native_source"]["reference"])
+	var horse_ref := int(horse["native_source"]["reference"])
+	var movement: Dictionary = horse["native_movement"]
+	if rider_ref < 1 or rider_ref > 16 or horse_ref <= 16 \
+			or (int(rr["flags512"]) & 0x1c) != 4 or (int(hr["flags512"]) & 0x1c) != 8 \
+			or (int(rider["native_flags"]) & 0x82) != 0x82 or (int(horse["native_flags"]) & 0x82) != 0x80 \
+			or rr.get("linked_ref") != horse_ref or hr.get("linked_ref") != rider_ref \
+			or rr.get("horse_relation1384") != horse_ref or hr.get("horse_relation1384") != rider_ref \
+			or not movement["is_horse"] or movement["linked_ref"] != rider_ref:
+		return "saved mounted rider and horse do not have reciprocal active and ownership links"
+	if not _save_integer(rider.get("hp"), 1, 2147483647) or not _save_integer(horse.get("hp"), 1, 2147483647) \
+			or movement["world_position"] != rider["native_movement"]["world_position"] \
+			or rider["support_ref"] != 0 or horse["support_ref"] != 0 \
+			or rider["support_layer"] != 0 or horse["support_layer"] != 0:
+		return "saved mounted pair lost its shared base-ground placement"
+	var type := int(horse["native_type"])
+	if _ambient_class_of(type) != 4 or hr.get("origin") != "authored" or not hr.get("creation_tags") is Array:
+		return "saved mount lacks an authored HorseData selector"
+	var baseline := ActorStats.authored_horse_movement(_native_balance, hr["creation_tags"])
+	if baseline.has("error") or baseline["movement"] != movement["percentage"]:
+		return "saved mount movement differs from its authored HorseData row"
+	var pose: Variant = rider.get("native_motion")
+	if not pose is Dictionary or not _save_integer(pose.get("active"), 166, 169) \
+			or int(pose["active"]) not in [166, 169] \
+			or pose.get("queued") != 0 or pose.get("request_motion") != 0:
+		return "saved mounted rider lost its authored riding pose"
+	for item: ItemInstances.Instance in container.all_instances():
+		if item.owner_id == horse_id and item.location == ItemInstances.Location.EQUIPPED:
+			return "saved mounted rider requires the horse's equipped contributions"
+	return ""
+
+
+func _validate_native_world(state: Variant, snap: Dictionary, container: ItemInstances,
+		valor_factions: Dictionary, valor_callback_repairs: Array[Dictionary]) -> String:
+	var keys := ["next_reference", "encounter_quest", "callbacks", "pending_events",
+		"transitions", "rarity_thresholds", "last_rune_ref", "last_accessory_ref", "currency",
+		"pending_currency_ref", "context", "item_revision", "equipment_revisions", "hero_dead",
+		"retired_actors", "corpse_effects", "corpse_fx"]
+	if state is Dictionary and state.has("bow_arrows"): keys.append("bow_arrows")
+	if not SaveState._keys(state, keys):
 		return "save lacks the complete native world/action/lethal continuation"
 	for key: String in ["next_reference", "encounter_quest", "last_rune_ref", "last_accessory_ref", "pending_currency_ref", "item_revision"]:
 		if not _save_integer(state[key], -1 if key == "encounter_quest" else 0, 2147483647):
@@ -4552,8 +9815,197 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 			or not _save_integer(state["context"].get("cell_entry_serial"), 0, 2147483647) \
 			or not _save_integer(state["context"].get("global_flags"), 0, 0xffffffff):
 		return "native source feature/engine/occupancy context is malformed"
+	if not quest_log.valid_saved_glorb(state["context"], snap):
+		return "saved Glorb objective lost its mounted quest, cast or drop ownership"
+	if state["context"].has("script_ritual_barriers"):
+		var barriers: Variant = state["context"]["script_ritual_barriers"]
+		if not barriers is Dictionary \
+				or barriers.size() > QuestCast.RITUAL_BARRIERS.size() + QuestCast.MINE_EFFECTS.size() + 8:
+			return "saved ritual barriers are malformed"
+		for label: Variant in barriers:
+			var class_cell := quest_log.opening_barrier_cell(label) if label is String else QuestCast.NO_CELL
+			if campaign != "underworld":
+				var effect: Variant = barriers[label]
+				if class_cell == QuestCast.NO_CELL or not snap["quest_entered"].has(1.0) and not snap["quest_entered"].has(1) \
+						or not SaveState._keys(effect,["ref","raw","support","layer","age"]) \
+						or not _save_integer(effect["ref"],17,int(state["next_reference"])-1) \
+						or effect["raw"] != Movement.cell_center(class_cell) or effect["support"] != 0 or effect["layer"] != 0 \
+						or not effect["age"] is float or not is_finite(effect["age"]) or effect["age"] < 0:
+					return "saved class opening barrier lost its authored placement"
+				continue
+			var chapter_raw := QuestCast.ChapterOne.effect_raw(label) if label is String else Vector2i.ZERO
+			if chapter_raw != Vector2i.ZERO:
+				var effect: Variant = barriers[label]
+				var chapter_keys := ["ref","raw","support","layer","age"]
+				var portal: bool = label == QuestCast.ChapterOne.PORTAL
+				var sector15: bool = snap["sector_lifecycle"]["visited"].has([12,79]) \
+					or snap["sector_lifecycle"]["visited"].has([12.0,79.0])
+				if not quest_log._owns_glorb_source() or not effect is Dictionary or not sector15:
+					return "saved Chapter 1 effect lost its source sector or profile"
+				var effect_age: Variant = effect.get("age")
+				if not effect_age is float or not is_finite(effect_age) or effect_age < 0.0 or effect_age > 1.0e9:
+					return "saved Chapter 1 effect has invalid elapsed time"
+				if portal and effect.has("closed"):
+					chapter_keys.append_array(["closed","scale","close_age"])
+					var scale: Variant = effect.get("scale")
+					var close_age: Variant = effect.get("close_age")
+					if not effect["closed"] is bool or not effect["closed"] or not scale is float or not is_finite(scale) or scale < 0.0 or scale > 1.0 \
+							or not close_age is float or not is_finite(close_age) or close_age < 0.0 or close_age > effect_age \
+							or not snap["quest_entered"].any(func(q): return q == 21 or q == 21.0):
+						return "saved downward portal closed before the Chapter 2 arrival or has invalid fade"
+				if not SaveState._keys(effect,chapter_keys) or not _save_integer(effect["ref"],17,int(state["next_reference"])-1) \
+						or effect["raw"] != chapter_raw or effect["support"] != 0 or effect["layer"] != 0:
+					return "saved Chapter 1 effect differs from its authored raw placement"
+				continue
+			if label == QuestCast.MINE_EXIT:
+				var gate: Variant = barriers[label]
+				if not quest_log._owns_glorb_source() or not snap["quest_entered"].any(func(q): return q == 22) \
+						or not SaveState._keys(gate, ["ref","raw","support","layer","age"]) \
+						or not _save_integer(gate["ref"], 17, int(state["next_reference"]) - 1) \
+						or gate["raw"] != Movement.cell_center(QuestCast.MINE_EXIT_CELL) \
+						or gate["support"] != 0 or gate["layer"] != 0 \
+						or not gate["age"] is float or not is_finite(gate["age"]) or gate["age"] < 0.0 or gate["age"] > 1.0e9:
+					return "saved mine exit differs from the completed Valor choice"
+				continue
+			if label == QuestCast.RITUAL_GATE:
+				var gate: Variant = barriers[label]
+				if not SaveState._keys(gate, ["ref", "raw", "support", "layer", "age"]) \
+						or not _save_integer(gate["ref"], 17, int(state["next_reference"]) - 1) \
+						or gate["raw"] != QuestCast.RITUAL_GATE_RAW or gate["support"] != 0 or gate["layer"] != 0 \
+						or not gate["age"] is float or not is_finite(gate["age"]) \
+						or gate["age"] < 0.0 or gate["age"] > 1.0e9:
+					return "saved opening hellgate differs"
+				continue
+			if QuestCast.MINE_EFFECTS.has(label):
+				var effect: Variant = barriers[label]
+				var cell := quest_log.mine_effect_cell(label)
+				if not Rect2i(1,1,6399,6399).has_point(cell) \
+						or not snap.get("quest_entered", []).any(func(q): return q == 14 or q == 14.0) \
+						or not SaveState._keys(effect, ["ref", "raw", "support", "layer", "age"]) \
+						or not _save_integer(effect["ref"], 17, int(state["next_reference"]) - 1) \
+						or effect["raw"] != Movement.cell_center(cell) or effect["support"] != 0 or effect["layer"] != 0 \
+						or not effect["age"] is float or not is_finite(effect["age"]) or effect["age"] < 0.0 or effect["age"] > 1.0e9:
+					return "saved Quest 14 effect differs from its authored actor or position"
+				continue
+			if not QuestCast.RITUAL_BARRIERS.has(label): return "unknown saved ritual barrier"
+			var row: Variant = barriers[label]
+			var cell: Vector3i = QuestCast.RITUAL_BARRIERS[label]
+			if not SaveState._keys(row, ["ref", "raw", "support", "layer", "age"]) \
+					or not _save_integer(row["ref"], 17, int(state["next_reference"]) - 1) \
+					or row["raw"] != Movement.cell_center(Vector2i(cell.x, cell.y)) \
+					or row["support"] != 0 or row["layer"] != cell.z \
+					or not row["age"] is float or not is_finite(row["age"]) \
+					or row["age"] < 0.0 or row["age"] > 1.0e9:
+				return "saved ritual barrier placement differs"
+	if state["context"].has("script_cast_effect791"):
+		var rituals: Variant = state["context"]["script_cast_effect791"]
+		var daemon_pulse := quest_log.owns_class_opening("type_npc_daemonin")
+		if (campaign != "underworld" and not daemon_pulse) or not rituals is Array or rituals.size() > (1 if daemon_pulse else 64):
+			return "saved ritual effects are malformed"
+		var references := {}
+		for row: Variant in rituals:
+			if not row is Dictionary: return "saved ritual effect is malformed"
+			var effect_keys := ["ref", "raw", "support", "layer", "age", "selector"]
+			if daemon_pulse:
+				if not snap["quest_entered"].any(func(q): return q == 1) or row.get("rgb") != QuestCast.DAEMON_PULSE_RGB \
+						or row.get("selector") != 0 or not row.get("age") is float or row["age"] >= 255.0/104.0:
+					return "saved Daemon opening pulse differs from its source"
+				effect_keys.append("rgb")
+			elif row.has("rgb"):
+				if not quest_log._owns_glorb_source() or row.get("rgb") != QuestCast.ChapterOne.PULSE_RGB \
+						or row.get("selector") != 0 or not QuestCast.ChapterOne.owns_pulse(row.get("raw")):
+					return "saved Chapter 1 pulse lost its original color or placement"
+				effect_keys.append("rgb")
+			if row.has("subtype"):
+				if row.get("selector", 0) not in [-1, -5, -2, -6, -3, -7] \
+						or row["subtype"] not in [21, 22] or not _save_integer(row.get("rate"), 80, 260):
+					return "saved paired ritual effect has an invalid subtype or cast rate"
+				effect_keys.append_array(["subtype", "rate"])
+			if not SaveState._keys(row, effect_keys) \
+					or not _save_integer(row["ref"], 17, int(state["next_reference"]) - 1) \
+					or references.has(row["ref"]) or not row["raw"] is Vector2i \
+					or not Rect2i(0, 0, 6400, 6400).has_point(Movement.native_cell(row["raw"])) \
+					or not _save_integer(row["support"], 0, 2147483647) or not _save_integer(row["layer"], 0, 15) \
+					or not row["age"] is float or not is_finite(row["age"]) or row["age"] < 0.0 \
+					or (row["selector"] != 3 and row["age"] >= 10.0) \
+					or row["selector"] not in [0, 3, -1, -5, -2, -6, -3, -7]:
+				return "saved ritual effect has an invalid placement or lifetime"
+			if row["selector"] == 3 and (row["raw"] != Movement.cell_center(Vector2i(6258, 3871)) \
+					or row["support"] != 0 or row["layer"] != 0):
+				return "saved ritual release differs from its authored placement"
+			references[row["ref"]] = true
+	if state["context"].has("pacified_trade_regions"):
+		var pacified: Variant = state["context"]["pacified_trade_regions"]
+		if not pacified is Dictionary or pacified.size() > 256:
+			return "saved trade region standing is malformed"
+		for region: Variant in pacified:
+			if not region is int or region < 0 or region > 255 or not pacified[region] is bool or not pacified[region]:
+				return "saved trade region standing is malformed"
+	if state["context"].has(QuestCast.DEFINED_POSITIONS):
+		var points: Variant = state["context"][QuestCast.DEFINED_POSITIONS]
+		if not points is Dictionary:
+			return "saved script positions are malformed"
+		for label: Variant in points:
+			if not QuestCast.valid_named_position(label, points[label]):
+				return "saved script positions are malformed"
+	if state["context"].has(QuestCast.POSITION_POOLS):
+		var pools: Variant = state["context"][QuestCast.POSITION_POOLS]
+		if not pools is Dictionary or pools.is_empty():
+			return "saved script position pools are malformed"
+		for label: Variant in pools:
+			var points: Variant = pools[label]
+			if not points is Array or points.is_empty():
+				return "saved script position pools are malformed"
+			for point: Variant in points:
+				if not point is Vector3i or point.z < -1 or point.z > 15 \
+						or not QuestCast.valid_defined_position(label, Vector2i(point.x, point.y)):
+					return "saved script position pools are malformed"
+	if state["context"].has(QuestCast.REGION_POOLS):
+		var pools: Variant = state["context"][QuestCast.REGION_POOLS]
+		if not pools is Dictionary or pools.is_empty(): return "saved script region pools are malformed"
+		for label: Variant in pools:
+			var regions: Variant = pools[label]
+			if not regions is Array or regions.is_empty(): return "saved script region pools are malformed"
+			for row: Variant in regions:
+				if not QuestCast.valid_region_pool(label, row): return "saved script region pools are malformed"
+	if state["context"].has(QuestCast.QUEST_SETUP):
+		var setup: Variant = state["context"][QuestCast.QUEST_SETUP]
+		if not setup is Dictionary or dialogue_runtime == null:
+			return "saved setup quest state is malformed"
+		for quest: Variant in setup:
+			if not quest is int or not dialogue_runtime.table.has_quest(quest) \
+					or not setup[quest] is bool or not setup[quest]:
+				return "saved setup quest identity is malformed"
+	if state["context"].has(QuestCast.HOTSPOTS) \
+			and not quest_log.validate_hotspots(state["context"][QuestCast.HOTSPOTS], state["context"]):
+		return "saved scripted hotspot lost its original placement or callback"
+	if state["context"].has(REGION_LIFETIME):
+		var lifetime: Variant = state["context"][REGION_LIFETIME]
+		if not lifetime is Dictionary or lifetime.size() != 2 or not lifetime.get("active") is int \
+				or not lifetime.get("known") is Dictionary or lifetime["known"].is_empty():
+			return "saved region lifetime is malformed"
+		for physical: Variant in lifetime["known"]:
+			if not physical is int or not lifetime["known"][physical] is int \
+					or lifetime["known"][physical] < 0 or _qualified_script_region(physical) != lifetime["known"][physical]:
+				return "saved region discovery differs from its source remap"
+		var sector: Variant = snap["sector_lifecycle"]["current"]
+		var active: int = lifetime["active"]
+		var expected := -1 if sector == null else _qualified_script_region(map_region(Vector2i(sector[0], sector[1])))
+		if active != expected or (active >= 0 and not lifetime["known"].values().has(active)):
+			return "saved active region differs from the current sector"
+	if state["context"].has(REGION_DISCOVERY):
+		var discovery: Variant = state["context"][REGION_DISCOVERY]
+		if not discovery is Dictionary or discovery.size() > 256:
+			return "saved physical region discovery is malformed"
+		for physical: Variant in discovery:
+			if not physical is int or physical < 0 or physical > 255 or not discovery[physical] is bool \
+					or not discovery[physical]:
+				return "saved physical region discovery has an invalid source flag"
 	for key: String in ["callbacks", "pending_events", "transitions", "rarity_thresholds", "currency", "retired_actors", "corpse_effects"]:
 		if not state[key] is Array: return "native world ledger is not an array: " + key
+	var callbacks: Array = state["callbacks"]
+	if callbacks.is_typed() and callbacks.get_typed_builtin() != TYPE_DICTIONARY:
+		return "native callback ledger has an incompatible array element type"
 	var fx_reason: String = NativeCorpseEffects.validate_snapshot(state["corpse_fx"],
 		float(snap["ambient_source"]["clock_ms"]) * 0.001)
 	if fx_reason != "": return fx_reason
@@ -4566,6 +10018,30 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 			return environment_reason
 	elif not state["corpse_fx"].is_empty():
 		return "saved configured corpse effects lost their source environment owner"
+	if state["context"].has("script_timers"):
+		var timers: Variant = state["context"]["script_timers"]
+		if not state["context"].has("corpse_environment") or not timers is Array or dialogue_runtime == null:
+			return "saved script timers have no calendar, queue, or procedure owner"
+		var minute := _script_calendar_minute(state["context"]["corpse_environment"])
+		var seen := {}
+		for timer: Variant in timers:
+			if not timer is Dictionary or timer.size() != 4 \
+					or not _save_integer(timer.get("id"), 0, 0xfffffff) or seen.has(timer["id"]) \
+					or not _save_integer(timer.get("delay"), 1, 0x7fffffff) \
+					or not _save_integer(timer.get("start"), 0, minute) \
+					or not timer.get("procedure") is String or timer["procedure"].to_utf8_buffer().size() > 63 \
+					or dialogue_runtime.table.procedure(timer["procedure"]).is_empty():
+				return "invalid saved calendar timer"
+			if timer["id"] in [1501,1502,1503,1504] or timer["procedure"].begins_with("timer_hq_150"):
+				if not quest_log._owns_glorb_source() or not QuestCast.ChapterOne.timer_matches(timer["id"],timer["delay"],timer["procedure"]):
+					return "saved Chapter 1 timer lost its ID, delay or source procedure"
+			seen[timer["id"]] = true
+	if state["context"].has("runtime_base_triggers") \
+			and not quest_log.validate_runtime_base_triggers(state["context"]["runtime_base_triggers"]):
+		return "invalid saved runtime base trigger"
+	if state["context"].get("script_ritual_barriers", {}).has(QuestCast.MINE_EXIT) \
+			!= state["context"].get("runtime_base_triggers", []).any(func(row): return row.get("offset") == 66686):
+		return "saved mine exit portal and threshold differ"
 	if state["context"].has(NativeObjectPopulation.CONTEXT_KEY):
 		if dialogue_runtime == null or _source_bootstrap == null or sim == null or sim.interior == null:
 			return "restored corpse producer census requires its actual script/static owners"
@@ -4575,13 +10051,40 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 			return population_reason
 	var actors := {}
 	var references := {}
+	var scripted_effects: Dictionary = state["context"].get("script_ritual_barriers", {})
+	for label: String in scripted_effects:
+		if label != QuestCast.MINE_EXIT and not QuestCast.MINE_EFFECTS.has(label) and QuestCast.ChapterOne.effect_raw(label) == Vector2i.ZERO \
+				and quest_log.opening_barrier_cell(label) == QuestCast.NO_CELL:
+			continue
+		var effect: Dictionary = scripted_effects[label]
+		if effect.is_empty(): continue
+		if references.has(effect["ref"]): return "saved mine effects share a native reference"
+		references[effect["ref"]] = true
+	if state["context"].has(QuestCast.APPARITION):
+		var apparition: Variant = state["context"][QuestCast.APPARITION]
+		if not quest_log.validate_apparition(apparition, state["next_reference"], int(snap["ambient_source"]["clock_ms"])):
+			return "saved Region4 apparition lost its source identity or phase"
+		references[apparition["reference"]] = true
+	if state["context"].has(NativeStargate.KEY):
+		var portal: Variant = state["context"][NativeStargate.KEY]
+		if dialogue_runtime == null or not campaign.is_empty() or start_class != START_CLASS \
+				or not NativeStargate.valid(portal, state["next_reference"]) \
+				or references.has(portal["reference"]) or not stargate_assets_available():
+			return "saved Region20 stargate lost its source reference or phase"
+		var original: Array = dialogue_runtime.vm.decode(dialogue_runtime.code, NativeStargate.CREATE_OFFSET, 33)
+		if original.size() != 1 or not NativeStargate.create_record(original[0]):
+			return "saved Region20 stargate lost its original constructor"
+		references[portal["reference"]] = true
 	var occupancy_orders := {}
 	var actor_runtime: Dictionary = {}
+	var mounted_ids := PackedInt64Array()
 	var expected_groups: Dictionary = {}
+	var ambient_fill_cache: Variant = null
+	var ambient_group_anchors: Dictionary[int, Vector2i] = {}
 	var retired_ids := {}
 	var previous_retired := 0
 	for retired: Variant in state["retired_actors"]:
-		var reason := _validate_retired_corpse(retired, snap, container)
+		var reason := _validate_retired_corpse(retired, snap)
 		if reason != "": return reason
 		var retired_id := int(retired["id"])
 		if retired_id <= previous_retired:
@@ -4610,19 +10113,121 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 				return "native actor reference duplicates/would be reissued"
 			references[ref] = true
 			var runtime: Variant = ActorState.decode_source_data(actor_state.get("runtime"))
+			if runtime is Dictionary and runtime.get("flags512") is int \
+					and (int(runtime["flags512"]) & 0x1c) != 0 \
+					and not ((int(runtime["flags512"]) & 0x1c) == 0x10 \
+						and ((runtime.has(PositionedTeleport.ACTION) \
+							and PositionedTeleport.valid(runtime, incoming["native_movement"], incoming.get("native_motion"))) \
+						or (runtime.has(PositionedMeteor.ACTION) and PositionedMeteor.valid_action(runtime, \
+							incoming["native_movement"], incoming.get("native_motion"), int(state["next_reference"]))))):
+				if retired_ids.has(int(incoming["id"])):
+					return "saved mounted actor cannot be spatially retired"
+				mounted_ids.append(int(incoming["id"]))
+			if runtime is Dictionary and not PositionedMeteor.valid_action(runtime, incoming["native_movement"], \
+					incoming.get("native_motion"), int(state["next_reference"])):
+				return "saved positioned Meteor lost its actor cast control or reserved identities"
 			if not runtime is Dictionary or not _save_integer(runtime.get("cell_entry_order"), 1, int(state["context"]["cell_entry_serial"])) \
 					or occupancy_orders.has(int(runtime["cell_entry_order"])):
 				return "native cell-head entry order is malformed/duplicated"
-			if not PositionedTeleport.valid(runtime, incoming["native_movement"], incoming.get("native_motion")) \
-					or not PositionedMeteor.valid_action(runtime, incoming["native_movement"], incoming.get("native_motion"), int(state["next_reference"])) \
-					or (runtime.has(PositionedTeleport.ACTION) and runtime.has(PositionedMeteor.ACTION)):
-				return "saved positioned spell lost its cast or effect owner"
-			if runtime.has("source_listener8") and (runtime.get("origin") != "authored" \
-					or not runtime["source_listener8"] is int or runtime["source_listener8"] not in [0, 0x80]):
-				return "saved listener byte lacks its authored actor"
-			if not runtime.get("group") is int or runtime["group"] < 0 or runtime["group"] > 0xffffffff \
-					or runtime.get("origin") != "authored" and runtime["group"] != 0:
-				return "native actor group585 is malformed or invented outside authored creation"
+			if runtime.has("script_name_resource"):
+				if runtime.get("origin") == "ambient":
+					var name_error := _validate_ambient_group_name(incoming, runtime, snap,
+						retired_ids.has(int(incoming["id"])))
+					if not name_error.is_empty():
+						return name_error
+				else:
+					var birth := int(runtime.get("source_offset", -1))
+					if runtime["script_name_resource"] != 17784 or runtime.get("group") != 5003 \
+							or runtime.get("origin") != "authored" or not campaign.is_empty() or start_class != START_CLASS \
+							or runtime.has("name_offset") or runtime.has("name_proc") \
+							or runtime.has("name_fill") or runtime.has("name_cell") \
+							or not (QuestCast.valid_goblin_name_birth(birth, 491486) or QuestCast.valid_goblin_name_birth(birth, 504273)):
+						return "saved group name lacks its source constructor and command"
+			elif runtime.has("name_offset") or runtime.has("name_proc") \
+					or runtime.has("name_fill") or runtime.has("name_cell"):
+				return "saved ambient name provenance lacks its name"
+			var equipped_rows: Array = _ambient_equip_rows(snap, int(incoming["id"]))
+			if runtime.has("equip_offset"):
+				var equip_error := _validate_ambient_group_equip(incoming, runtime, snap,
+					equipped_rows, retired_ids.has(int(incoming["id"])))
+				if not equip_error.is_empty():
+					return equip_error
+			elif runtime.get("origin") == "ambient" and not equipped_rows.is_empty():
+				# An equipped ambient birth without its MakeGroup provenance is a
+				# forged association; the unarmed lane and authored/hero owners
+				# never carry one.
+				return "saved ambient equipped item lacks its MakeGroup provenance"
+			if runtime.has("forced_ambush_offset"):
+				var attack_offset: Variant = runtime.get("forced_ambush_offset")
+				if not campaign.is_empty() or start_class != START_CLASS or dialogue_runtime == null \
+						or runtime.get("class") != 13 or runtime.get("field1223") != 1 \
+						or not attack_offset is int or (attack_offset != QuestCast.AMBUSH_TIMER_ATTACK \
+							and attack_offset not in QuestCast.AMBUSH_OPENING_ATTACKS) \
+						or runtime.has("forced_duel_offset") \
+						or not QuestCast.is_ambush_attacker(int(incoming.get("native_type", -1)), runtime):
+					return "saved forced allegiance has no authored timer5002 owner"
+				var source: Array = dialogue_runtime.vm.decode(dialogue_runtime.code, attack_offset, 14)
+				if source.size() != 1 or source[0]["op"] != ScriptVM.OP_ATTACK \
+						or source[0]["args"] != QuestCast.AMBUSH_TIMER_ARGS:
+					return "saved ambush allegiance lost its actual source attack"
+			elif runtime.get("class") == 13 or runtime.has("forced_duel_offset"):
+				if not campaign.is_empty() or start_class != START_CLASS or dialogue_runtime == null \
+						or runtime.get("class") != 13 \
+						or runtime.get("forced_duel_offset") != QuestCast.FORCED_DUEL_OFFSET \
+						or runtime.get("multiplayer") != false \
+						or not QuestCast.is_forced_duel_source(int(incoming.get("native_type", -1)), runtime):
+					return "saved forced allegiance has no authored Region16 owner"
+				var source: Array = dialogue_runtime.vm.decode(dialogue_runtime.code, QuestCast.FORCED_DUEL_OFFSET, 26)
+				if source.size() != 1 or source[0]["op"] != ScriptVM.OP_ATTACK \
+						or source[0]["args"] != QuestCast.FORCED_DUEL_ARGS:
+					return "saved forced allegiance lost its actual source attack"
+			if runtime.has("retype_offset") or (runtime.get("source_offset") == 472894 and incoming.get("native_type") != 646):
+				var offset := int(runtime.get("retype_offset", -1))
+				if not campaign.is_empty() or start_class != START_CLASS or dialogue_runtime == null \
+						or incoming.get("native_type") != 45 or runtime.get("source_type") != 646 \
+						or runtime.get("handle") != "res:17236" or runtime.get("source_offset") != 472894 \
+						or runtime.get("class") != (2 if runtime.has("morph_state_offset") else 3) \
+						or offset not in QuestCast.REGION19_RETYPE_OFFSETS:
+					return "saved Region19 retype lost its original actor or body"
+				var command: Array = dialogue_runtime.vm.decode(dialogue_runtime.code, offset, 20)
+				if command.size() != 1 or int(command[0]["op"]) != ScriptVM.OP_RETYPE_NPC \
+						or command[0]["args"] != QuestCast.REGION19_RETYPE_ARGS:
+					return "saved Region19 retype lost its authored command"
+				if runtime.has("morph_state_offset"):
+					var morph: Array = dialogue_runtime.vm.decode(dialogue_runtime.code, int(runtime["morph_state_offset"]), 25)
+					if morph.size() != 1 or not QuestCast.is_region19_morph_record(morph[0]) \
+							or runtime.get("level") != 1 or (int(runtime.get("flags500", 0)) & 0x80000) == 0:
+						return "saved Region19 morph lost its authored hostility/level command"
+			## Authored creation carries any declared group; an ambient fill birth
+			## may only carry one identity its armed lane drew (5000..10000,
+			## 00018.c:1382) AND the mounted witness cohort's provenance: the owning
+			## Fill record offset plus the immutable admitted birth cell, which the
+			## mounted Enter procedure re-derives (chance-miss rows carry no equip
+			## fields, so the group provenance stands alone).
+			if not runtime.get("group") is int or runtime["group"] < 0 or runtime["group"] > 0xffffffff:
+				return "native actor group585 is malformed"
+			var group_origin: Variant = runtime.get("origin")
+			if int(runtime["group"]) != 0 and group_origin != "authored" \
+				and not (group_origin == "ambient" and int(runtime["group"]) >= 5000
+					and int(runtime["group"]) <= 10000):
+				return "native actor group585 is invented outside authored creation or the fill's drawn range"
+			if int(runtime["group"]) != 0 and group_origin == "ambient":
+				var cell: Variant = runtime.get("group_cell")
+				var anchor: Variant = runtime.get("group_anchor")
+				if not EQUIP_WITNESS_POPULATION.has(int(incoming["native_type"])) \
+						or runtime.get("group_fill") != EQUIP_WITNESS_FILL_OFFSET \
+						or not cell is Vector2i or not anchor is Vector2i:
+					return "saved ambient group lacks its mounted fill provenance"
+				if ambient_fill_cache == null:
+					ambient_fill_cache = _decode_witness_fill_bounds(snap["sector_lifecycle"]["visited"])
+				if not (ambient_fill_cache is Rect2i and (ambient_fill_cache as Rect2i).has_point(anchor)):
+					return "saved ambient group leader is outside its mounted fill rectangle"
+				var delta: Vector2i = (cell - anchor).abs()
+				var group_id := int(runtime["group"])
+				if delta.x > 2 or delta.y > 2 \
+						or ambient_group_anchors.get(group_id, anchor) != anchor:
+					return "saved ambient group birth cells disagree with their admitted leader"
+				ambient_group_anchors[group_id] = anchor
 			actor_runtime[int(incoming["id"])] = runtime
 			var group := int(runtime["group"])
 			if group != 0 and not retired_ids.has(int(incoming["id"])):
@@ -4635,8 +10240,92 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 					or runtime.get("occupancy_layer") != int(incoming["support_layer"]):
 				return "native cell-head entry lost its accepted position/support"
 		actors[int(incoming["id"])] = incoming
+	var carry_found := false
+	for id: int in actor_runtime:
+		var passenger: Dictionary = actors[id]
+		var passenger_runtime: Dictionary = actor_runtime[id]
+		if not passenger_runtime.has("ritual_carrier"): continue
+		var owner_id: Variant = passenger_runtime.get("ritual_carrier")
+		if carry_found or campaign != "underworld" or not owner_id is int \
+				or passenger_runtime.get("handle") != "res:17790" or passenger.get("native_type") != 224 \
+				or retired_ids.has(id) or retired_ids.has(owner_id) or not actor_runtime.has(owner_id):
+			return "saved Vilya carry has no live authored pair"
+		var owner: Dictionary = actors[owner_id]
+		if actor_runtime[owner_id].get("handle") != "res:17801" or owner.get("native_type") != 185 \
+				or owner["support_ref"] != passenger["support_ref"] or owner["support_layer"] != passenger["support_layer"] \
+				or owner["native_movement"]["world_position"] != passenger["native_movement"]["world_position"]:
+			return "saved Vilya carry lost the demon's spatial owner"
+		carry_found = true
+	if state["context"].has(REGION19_MORPH_FX) and not _validate_region19_morph_fx(
+			state["context"][REGION19_MORPH_FX], actors, actor_runtime, references, state["next_reference"]):
+		return "saved Region19 morph lost a real actor, reference or effect phase"
+	if not mounted_ids.is_empty():
+		var mount_error := _validate_mounted_pair(snap, actors, actor_runtime, mounted_ids, container)
+		if not mount_error.is_empty():
+			return mount_error
+	if state["context"].has(SCRIPT_STABLE):
+		var stable: Variant = state["context"][SCRIPT_STABLE]
+		if not stable is Dictionary or stable.size() != 9 or stable.get("body") != 551 \
+				or stable.get("level") != 1 or stable.get("xp_class") != 1 or stable.get("saddle") != 0 \
+				or stable.get("holding_ms") != 160000 or not stable.get("position") is Vector2i \
+				or not _save_integer(stable.get("layer"), 0, 15) or not _save_integer(stable.get("horse"), 17, 0x7fffffff) \
+				or not _save_integer(stable.get("keeper"), 17, 0x7fffffff):
+			return "saved stable entry is malformed"
+		var horse := {}
+		var knight := {}
+		for runtime: Dictionary in actor_runtime.values():
+			if runtime.get("reference") == stable["horse"]: horse = runtime
+			if runtime.get("reference") == stable["keeper"]: knight = runtime
+		if horse.get("source_offset") != 369006 or knight.get("source_offset") != 368898 \
+				or horse.get("horse_relation1384") != stable["keeper"] or knight.get("horse_relation1384") != stable["horse"]:
+			return "saved stable entry lost its reciprocal source actors"
+	var saved_leader: Dictionary = actor_runtime.get(int(snap["player_id"]), {})
+	var leader_ref := int(saved_leader.get("reference", 0))
+	var relations: Variant = saved_leader.get("relations924")
+	if relations is PackedInt32Array and not relations.is_empty():
+		if relations.size() > 99: return "saved party exceeds its source capacity"
+		var seen := {}
+		for reference: int in relations:
+			if reference <= 16 or not references.has(reference) or seen.has(reference):
+				return "saved party has missing or duplicate companion identities"
+			seen[reference] = true
+	for actor_id: int in actor_runtime:
+		var member: Dictionary = actor_runtime[actor_id]
+		var type := int(member.get("source_type", 0))
+		if type not in [83,224,368,679]: continue
+		var handle: Variant = member.get("handle")
+		var owned := int(member.get("owner_ref", 0)) != 0
+		var in_party: bool = relations is PackedInt32Array and relations.has(member["reference"])
+		if not owned and not in_party: continue
+		var primary := type in [224,368]
+		var expected_handle := "res:17433" if type == 679 else ("res:17807" if type == 368 else ("res:17790" if primary else "Res:18103"))
+		var required := 24 if type == 368 else 22
+		if not handle is String or handle.nocasecmp_to(expected_handle) != 0 \
+				or member["owner_ref"] != leader_ref or (int(member["flags500"]) & 0x104) != (0x100 if primary else 4) \
+				or not in_party or (primary and (not quest_log._owns_glorb_source() \
+					or not snap["quest_entered"].any(func(q): return q == required))):
+			return "saved companion lost its registered hero relation"
+		if type == 679 and (member["source_offset"] != 1701594 or not quest_log.owns_class_opening("type_npc_vampirelady") \
+				or not snap["quest_entered"].any(func(q): return q == 10)):
+			return "saved novice lost the Vampiress Quest 10 recruitment"
 	for actor_id: int in actor_runtime:
 		var runtime: Dictionary = actor_runtime[actor_id]
+		if runtime.has("bow_action"):
+			var action: Variant = runtime["bow_action"]
+			if not action is Dictionary or not action.get("target_ref") is int:
+				return "Saved shortbow target binding is malformed."
+			var target_id := int(actors[actor_id]["native_source"].get("target_id", 0))
+			if not actors.has(target_id) or retired_ids.has(target_id) \
+				or actors[target_id]["native_source"]["reference"] != action["target_ref"]:
+				return "Saved shortbow lost its current target reference."
+		if runtime.has("attack_art_approach"):
+			var source: Dictionary = actors[actor_id]
+			var target_id := int(source["native_source"].get("target_id", 0))
+			if not runtime["attack_art_approach"] is bool or not runtime["attack_art_approach"] \
+					or actor_id != int(snap["player_id"]) or source["native_type"] != 1 \
+					or runtime.get("selected_art", 1071) != 1071 or source["native_movement"]["state252"] != 4 \
+					or not actors.has(target_id) or retired_ids.has(target_id):
+				return "Saved Attack approach lost its action or live target."
 		if not runtime.has("art_action"): continue
 		var art_error := AttackArt.validate(runtime["art_action"])
 		if not art_error.is_empty(): return art_error
@@ -4647,6 +10336,20 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 			return "Saved Attack lost its current target/reference lifetime."
 	var groups_error := _validate_source_groups(state["context"].get("groups29968"), expected_groups)
 	if groups_error != "": return groups_error
+	if state["context"].has(VALOR_GROUP_COMPASS):
+		var marker: Variant = state["context"][VALOR_GROUP_COMPASS]
+		if campaign != "underworld" or not SaveState._keys(marker, ["reference", "start_ms", "duration_ms"]) \
+				or not marker["reference"] is int or not _save_integer(marker["start_ms"], 0, 0xffffffff) \
+				or not _save_integer(marker["duration_ms"], VALOR_GROUP_COMPASS_MS, VALOR_GROUP_COMPASS_MS):
+			return "saved GroupDead compass lost its reference or lifetime framing"
+		if marker["reference"] != 0:
+			var guard := false
+			for runtime: Dictionary in actor_runtime.values():
+				if runtime["reference"] != marker["reference"]: continue
+				guard = runtime.get("source_type") == 197 and runtime.get("origin") == "authored" \
+					and runtime.get("source_offset") in [59333, 59381]
+				break
+			if not guard: return "saved GroupDead compass lost its authored guard reference"
 	if state["context"].has(PositionedMeteor.FLIGHTS) and not PositionedMeteor.valid_flights( \
 			state["context"][PositionedMeteor.FLIGHTS], actors, references, int(state["next_reference"])):
 		return "saved positioned Meteor lost its source or independent world drops"
@@ -4660,13 +10363,228 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 					"death_effect789", "post_animation_effect907", "retirement_effect"] \
 				or not ActorState._source_data_only(effect["operand"]):
 			return "pending source corpse effect lost its actual actor/generation/operation"
+	var merchant_grids: Dictionary[Vector2i, PackedByteArray] = {}
 	for item: ItemInstances.Instance in container.all_instances():
+		if item.location == ItemInstances.Location.HERO_CHEST and (item.owner_id != int(snap["player_id"]) \
+				or item.native_state.get("inventory_owner_ref") != CHEST_INVENTORY or item.source_relation != 0 \
+				or not item.native_state.has(InventoryGrid.KEY) or item.definition_id in InventoryGrid.COSMETIC_HAIR):
+			return "saved hero chest item lacks its hero, grid anchor or native inventory binding"
+		if item.owner_id != 0 and item.location == ItemInstances.Location.INVENTORY \
+				and _has_trade_service(int(actors[item.owner_id]["native_type"]), actor_runtime.get(item.owner_id, {})):
+			var tab: Variant = item.native_state.get("inventory_owner_ref")
+			if not tab is int or tab not in [20, 21, 22] or item.source_ref <= 0 or item.source_relation != 0:
+				return "saved merchant stock lacks its tab or native instance binding"
+			var key := Vector2i(item.owner_id, tab)
+			var occupied: PackedByteArray = merchant_grids.get(key, PackedByteArray())
+			if occupied.is_empty(): occupied.resize(InventoryGrid.SIZE.x * InventoryGrid.SIZE.y)
+			if not MerchantStock.occupy(occupied, item, _native_items, _native_weapons):
+				return "saved merchant stock anchor is invalid or overlaps another item"
+			merchant_grids[key] = occupied
+		if item.native_state.has("quest_ground_offset") and _ground_quest_take(item).is_empty():
+			return "saved quest object has no authored Take binding"
+		if item.location == ItemInstances.Location.SOURCE_UNPLACED:
+			var bound := false
+			for id: int in actor_runtime:
+				var author: Dictionary = actor_runtime[id]
+				if author.get("reference") != item.native_state["unplaced_birth"]: continue
+				bound = campaign.is_empty() and start_class == START_CLASS and item.definition_id == 3094 \
+					and actors[id]["native_type"] == 129 and author.get("origin") == "authored" \
+					and author.get("source_offset") in [491392, 504179]
+				break
+			if not bound: return "saved unplaced item lost its original NPC constructor"
 		if item.source_ref == 0: continue
 		if references.has(item.source_ref) or item.source_ref >= int(state["next_reference"]):
 			return "native item reference duplicates/would be reissued"
 		if item.location == ItemInstances.Location.GROUND and not item.native_state.has("ground"):
 			return "native ground item lacks raw source placement/support"
 		references[item.source_ref] = item
+	var door_save: Variant = state["context"].get(QuestCast.BELLEVUE_DOOR_KEY)
+	var script_triggers: Variant = snap.get("script_triggers")
+	var inn_names: Variant = script_triggers.get("names") if script_triggers is Dictionary else null
+	for name: String in QuestCast.PRUTUK_DOORS:
+		var source: Array = QuestCast.PRUTUK_DOORS[name]
+		var pending: Variant = state["context"].get(source[7])
+		var required := 22 if name == "83" else 23
+		if pending != null and (not pending is bool or not pending \
+				or not quest_log._owns_glorb_source() or not snap["quest_entered"].any(func(q): return q == required)):
+			return "saved Prutuk door pending state is malformed"
+		if not inn_names is Dictionary or not inn_names.has(name): continue
+		var store := sim.interior.triggers if sim.interior != null else null
+		if store == null or not store.validate_script_triggers(script_triggers):
+			return "saved Prutuk trigger table is invalid"
+		var id: int = inn_names[name]
+		var row: Dictionary = script_triggers["records"][id - store.count()]
+		var reference := int(row["ref"])
+		if reference != 0:
+			if not quest_log._owns_glorb_source() or pending != null or row["flags"] != 0x81 \
+					or reference <= 16 or reference >= int(state["next_reference"]) or references.has(reference):
+				return "saved Prutuk door lost its original object identity"
+			for dy in range(1,int(source[6])+1):
+				if not script_triggers["patches"].any(func(patch: Array) -> bool:
+						return Vector2i(int(patch[0]),int(patch[1])) == source[2] + Vector2i(0,dy) \
+							and int(patch[2]) == 0 and int(patch[3]) == id):
+					return "saved Prutuk door lost its original floor patch"
+			references[reference] = true
+	var deferred_door: Variant = state["context"].get(QuestCast.REGION22_DOOR_STATE)
+	if deferred_door != null and (not campaign.is_empty() or start_class != START_CLASS \
+			or not SaveState._keys(deferred_door, ["lock"]) or not deferred_door["lock"] is bool):
+		return "saved Region22 door pending state is malformed"
+	if inn_names is Dictionary and inn_names.has(QuestCast.REGION22_DOOR_TRIGGER):
+		var store := sim.interior.triggers if sim.interior != null else null
+		if store == null or not store.validate_script_triggers(script_triggers):
+			return "saved Region22 door trigger table is invalid"
+		var id: int = inn_names[QuestCast.REGION22_DOOR_TRIGGER]
+		var row: Dictionary = script_triggers["records"][id - store.count()]
+		var reference := int(row["ref"])
+		if reference != 0:
+			if deferred_door != null or not campaign.is_empty() or start_class != START_CLASS \
+					or reference <= 16 or reference >= int(state["next_reference"]) or references.has(reference) \
+					or row["flags"] != 0x81 or not script_triggers["patches"].any(func(patch: Array) -> bool:
+						return Vector2i(int(patch[0]), int(patch[1])) == QuestCast.REGION22_DOOR_THRESHOLD \
+							and int(patch[2]) == 0 and int(patch[3]) == id):
+				return "saved Region22 door lost its exact trigger, state or object identity"
+			references[reference] = true
+	for name: String in [QuestCast.DAEMON_CHEST_TRIGGER,QuestCast.DAEMON_INNER_CHEST]:
+		var opened: bool = snap.get("opened_containers",[]).has(name)
+		if not inn_names is Dictionary or not inn_names.has(name):
+			if opened: return "saved open Daemon chest has no constructor"
+			continue
+		var store := sim.interior.triggers if sim.interior != null else null
+		if store == null or not store.validate_script_triggers(script_triggers) \
+				or not quest_log.owns_class_opening("type_npc_daemonin"): return "saved Daemon chest trigger is invalid"
+		var id: int = inn_names[name]
+		var row: Dictionary = script_triggers["records"][id-store.count()]
+		var ref := int(row["ref"])
+		if ref <= 16 or ref >= int(state["next_reference"]) or references.has(ref) or row["flags"] != 0x81 \
+				or (int(row["state"]) & 1) != int(opened):
+			return "saved Daemon chest lost its live reference or open state"
+		references[ref] = true
+	if inn_names is Dictionary and inn_names.has(QuestCast.REGION_CHEST_TRIGGER):
+		var store := sim.interior.triggers if sim.interior != null else null
+		if store == null or not store.validate_script_triggers(script_triggers):
+			return "saved Region7 chest has no valid trigger table"
+		var id: int = inn_names[QuestCast.REGION_CHEST_TRIGGER]
+		var row: Dictionary = script_triggers["records"][id - store.count()]
+		var reference := int(row["ref"])
+		if reference <= 16 or references.has(reference) or reference >= int(state["next_reference"]) \
+				or row["flags"] != 0x81 or not campaign.is_empty() or start_class != START_CLASS \
+				or (int(row["state"]) & 1) != int(snap.get("opened_containers", []).has(QuestCast.REGION_CHEST_TRIGGER)):
+			return "saved Region7 chest lost its exact trigger and object identity"
+		var trigger: int = inn_names.get("trigger701", -1)
+		if not script_triggers["patches"].any(func(patch: Array) -> bool:
+				return Vector2i(int(patch[0]), int(patch[1])) == QuestCast.REGION_CHEST_CELL \
+					and int(patch[2]) == 0 and int(patch[3]) == trigger):
+			return "saved Region7 chest lost its source cell patch"
+		references[reference] = true
+	elif snap.get("opened_containers", []).has(QuestCast.REGION_CHEST_TRIGGER):
+		return "saved open Region7 chest has no constructor"
+	if door_save != null or (inn_names is Dictionary and inn_names.has(QuestCast.BELLEVUE_DOOR_TRIGGER)):
+		if sim.interior == null or sim.interior.triggers == null \
+				or not sim.interior.triggers.validate_script_triggers(script_triggers):
+			return "saved Bellevue trigger table is invalid"
+		var inn_trigger := int(script_triggers["names"].get(QuestCast.BELLEVUE_DOOR_TRIGGER, -1))
+		var inn_ref: int = int(script_triggers["records"][inn_trigger - sim.interior.triggers.count()]["ref"]) \
+			if inn_trigger >= 0 else 0
+		if door_save != null:
+			if not campaign.is_empty() or start_class != START_CLASS or inn_trigger < 0 \
+					or not SaveState._keys(door_save, ["reference", "trigger_id"]) \
+					or not _save_integer(door_save["reference"], 17, int(state["next_reference"]) - 1) \
+					or door_save["reference"] != inn_ref or door_save["trigger_id"] != inn_trigger \
+					or references.has(inn_ref) or not snap["sector_lifecycle"]["visited"].any(func(pair: Array) -> bool:
+						return Vector2i(int(pair[0]), int(pair[1])) == QuestCast.BELLEVUE_SECTOR) \
+					or not script_triggers["patches"].any(func(patch: Array) -> bool:
+						return Vector2i(int(patch[0]), int(patch[1])) == QuestCast.BELLEVUE_THRESHOLD \
+							and patch[2] == 0 and patch[3] == inn_trigger):
+				return "saved Bellevue door lost its source sector, object reference or patched trigger"
+			references[inn_ref] = true
+		elif inn_ref != 0:
+			return "saved Bellevue trigger has no live door"
+	var porto_door_sectors: Dictionary[int, Vector2i] = {}
+	if inn_names is Dictionary and sim.interior != null and sim.interior.triggers != null:
+		var porto_count := {}
+		var expected_porto_count := {}
+		for door: Array in QuestCast.PORTO_DOORS.values():
+			var cell: Vector2i = door[2]
+			var sector := cell / Sacred.SECT
+			expected_porto_count[sector] = int(expected_porto_count.get(sector, 0)) + 1
+			if not inn_names.has(door[1]): continue
+			if not sim.interior.triggers.validate_script_triggers(script_triggers):
+				return "saved Porto door trigger table is invalid"
+			var trigger := int(inn_names[door[1]])
+			var reference := int(script_triggers["records"][trigger - sim.interior.triggers.count()]["ref"])
+			if reference == 0: continue # Older saves acquire real births only on reentry.
+			var threshold: Vector2i = door[4]
+			if not campaign.is_empty() or start_class != START_CLASS or reference >= int(state["next_reference"]) \
+					or references.has(reference) or not snap["sector_lifecycle"]["visited"].any(func(pair: Array) -> bool:
+						return Vector2i(int(pair[0]), int(pair[1])) == sector) \
+					or not script_triggers["patches"].any(func(patch: Array) -> bool:
+						return Vector2i(int(patch[0]), int(patch[1])) == threshold \
+							and int(patch[2]) == 0 and int(patch[3]) == trigger):
+				return "saved Porto door lost its sector, patch or object identity"
+			references[reference] = true
+			porto_door_sectors[reference] = sector
+			porto_count[sector] = int(porto_count.get(sector, 0)) + 1
+		for sector: Vector2i in porto_count:
+			if int(porto_count[sector]) != expected_porto_count[sector]:
+				return "saved Porto sector has a partial door index"
+	for actor_id: int in actor_runtime:
+		var runtime: Dictionary = actor_runtime[actor_id]
+		if not runtime.has("door_target260"): continue
+		var row: Dictionary = actors[actor_id]
+		var movement: Dictionary = row["native_movement"]
+		var ref: Variant = runtime["door_target260"]
+		var cell := Movement.native_cell(Vector2i(movement["world_position"][0], movement["world_position"][1]))
+		if not ref is int or porto_door_sectors.get(ref, Vector2i(-1, -1)) != cell / Sacred.SECT \
+				or retired_ids.has(actor_id) or row["hp"] <= 0 or runtime.get("class") != 14 \
+				or int(row["native_type"]) not in [260, 671] or int(movement["state252"]) != 4 \
+				or row["native_source"]["target_id"] != 0:
+			return "saved pursuit door target lost its live actor or source door"
+	if inn_names is Dictionary and inn_names.has(QuestCast.REGION16_DOOR_TRIGGER):
+		var trigger := int(inn_names[QuestCast.REGION16_DOOR_TRIGGER])
+		var store := sim.interior.triggers if sim.interior != null else null
+		if store == null or not store.validate_script_triggers(script_triggers):
+			return "saved Region16 door trigger table is invalid"
+		var row: Dictionary = script_triggers["records"][trigger - store.count()]
+		var reference := int(row["ref"])
+		if reference != 0:
+			if not campaign.is_empty() or start_class != START_CLASS or reference <= 16 \
+					or row["flags"] != 0x81 or reference >= int(state["next_reference"]) or references.has(reference) \
+					or not snap["sector_lifecycle"]["visited"].any(func(pair: Array) -> bool:
+						return Vector2i(pair[0], pair[1]) == QuestCast.REGION16_DOOR_CELL / Sacred.SECT):
+				return "saved Region16 door lost its source sector or reference"
+			for cell: Vector2i in QuestCast.REGION16_DOOR_PATCHES:
+				if not script_triggers["patches"].any(func(patch: Array) -> bool:
+					return Vector2i(patch[0], patch[1]) == cell and int(patch[2]) == 0 and int(patch[3]) == trigger):
+					return "saved Region16 door lost an original trigger patch"
+			references[reference] = true
+	if state["context"].has(QuestCast.CAGE_KEY):
+		var door: Variant = state["context"][QuestCast.CAGE_KEY]
+		var triggers: Variant = snap.get("script_triggers")
+		if not campaign.is_empty() or start_class != START_CLASS or dialogue_runtime == null \
+				or sim.interior == null or sim.interior.triggers == null \
+				or not SaveState._keys(door, ["reference", "trigger_id"]) \
+				or not snap["sector_lifecycle"]["visited"].any(func(pair: Array) -> bool:
+					return Vector2i(int(pair[0]), int(pair[1])) == QuestCast.CAGE_SECTOR) \
+				or not _save_integer(door["reference"], 17, int(state["next_reference"]) - 1) \
+				or references.has(int(door["reference"])) or not door["trigger_id"] is int \
+				or not sim.interior.triggers.validate_script_triggers(triggers) \
+				or triggers["names"].get(QuestCast.CAGE_TRIGGER, -1) != door["trigger_id"]:
+			return "saved cage door lost its original source reference or named trigger"
+		var trigger: Dictionary = triggers["records"][door["trigger_id"] - sim.interior.triggers.count()]
+		if int(trigger["flags"]) != 0x81 or not triggers["patches"].any(func(patch: Array) -> bool:
+			return int(patch[0]) == QuestCast.CAGE_CELL.x and int(patch[1]) == QuestCast.CAGE_CELL.y + 1 \
+				and int(patch[2]) == 0 and int(patch[3]) == int(door["trigger_id"])):
+			return "saved cage door lost its original trigger class or adjacent patch"
+		references[int(door["reference"])] = true
+	if state["context"].has(QuestCast.PRISON_KEY):
+		var signed_ref: Variant = state["context"][QuestCast.PRISON_KEY]
+		if not state["context"].has(QuestCast.CAGE_KEY) or not quest_log.owns_prison_source() \
+				or not _save_integer(signed_ref, -2147483647, 2147483647):
+			return "saved prison effect lacks its original bootstrap owner"
+		var reference := absi(int(signed_ref))
+		if reference <= 16 or reference >= int(state["next_reference"]) or references.has(reference):
+			return "saved prison effect has an invalid or duplicate reference"
+		references[reference] = true
 	var population: Dictionary = state["context"].get("corpse_object_population", {})
 	for execution: Dictionary in population.get("executions", []):
 		var reference := int(execution["source_reference"])
@@ -4687,6 +10605,42 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 	for owner: Variant in state["equipment_revisions"]:
 		if not owner is int or not actors.has(owner) or not _save_integer(state["equipment_revisions"][owner], 0, 2147483647):
 			return "saved equipment cache revision owner/value differs"
+	var delivered_callbacks := {}
+	var generation_deliveries := {}
+	var reward_deliveries := {}
+	var victim_refs := {}
+	for actor_id: int in actors:
+		var reference := int(actors[actor_id]["native_source"]["reference"])
+		if reference != 0:
+			victim_refs[reference] = actor_id
+	var recovery_rows: Array[Dictionary] = []
+	for transition: Variant in state["transitions"]:
+		if not transition is Dictionary or not transition.get("kind") is String:
+			return "consumed native transition ledger differs"
+		if transition["kind"] in ["generation", "generation_refused"]:
+			var victim: Variant = transition.get("victim")
+			if not victim is int or not actors.has(victim) \
+					or not actors[victim]["native_source"]["generation_consumed"]:
+				return "native generation ledger lost its consumed victim"
+			generation_deliveries[victim] = int(generation_deliveries.get(victim, 0)) + 1
+		elif transition["kind"] == "reward":
+			var event: Variant = transition.get("event")
+			if not event is Dictionary or not event.get("source_ref") is int \
+					or not victim_refs.has(event["source_ref"]):
+				return "native reward ledger lost its actual victim source reference"
+			var victim: int = victim_refs[event["source_ref"]]
+			if not actors[victim]["native_source"]["reward_consumed"]:
+				return "native reward ledger precedes its consumed source latch"
+			reward_deliveries[victim] = int(reward_deliveries.get(victim, 0)) + 1
+		elif transition["kind"] == "callback":
+			var victim: Variant = transition.get("victim")
+			if not victim is int or delivered_callbacks.has(victim) \
+					or not transition.get("source_ref") is int or not transition.get("procedure") is String \
+					or not transition.get("error") is String:
+				return "invalid or duplicate native callback delivery"
+			delivered_callbacks[victim] = transition
+		elif transition["kind"] == "hero_recovery":
+			recovery_rows.append(transition)
 	var callback_actors := {}
 	for row: Variant in state["callbacks"]:
 		if not SaveState._keys(row, ["actor_id", "source_ref", "procedure", "source_offset"]) \
@@ -4694,28 +10648,153 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 				or not row["procedure"] is String or not _save_integer(row["source_offset"], -1, 2147483647):
 			return "native callback registration is malformed"
 		var incoming: Dictionary = actors[int(row["actor_id"])]
-		if incoming["native_source"]["reference"] != row["source_ref"] or incoming["native_source"]["death_consumed"] \
+		if not row["source_ref"] is int or row["source_ref"] <= 0 \
+				or incoming["native_source"]["reference"] != row["source_ref"] \
+				or incoming["native_source"].get("death_consumed") != false \
 				or callback_actors.has(int(row["actor_id"])) or dialogue_runtime == null:
 			return "native callback duplicates/targets a consumed or unidentified actor"
-		var procedure: Dictionary = dialogue_runtime.table.procedure(row["procedure"])
-		if procedure.is_empty() or int(procedure.get("quest", -1)) != int(state["encounter_quest"]):
-			return "native callback lies outside the selected source quest association"
 		callback_actors[int(row["actor_id"])] = row
 	var authored_ids: Dictionary = {}
 	var creation_identities: Dictionary = {}
+	var expected_givers := {}
+	var giver_deletions: Dictionary[int, Vector2i] = {}
+	var dwarf_valor := campaign == "underworld" and start_class == "type_npc_zwerg"
+	var guard_offsets := {}
+	var valor_prunes_needing_witness: Array[int] = []
+	var valor_prune_witness := 0
+	var valor_landed := false
+	var valor_ref := 0
+	var saved_hero_id := int(snap["player_id"])
 	for entry: Variant in snap["cast"]:
 		if not entry is Dictionary: return "native cast is malformed"
 		var declaration: Variant = ActorState.decode_source_data(entry.get("creation"))
 		if not declaration is Dictionary: return "native creation metadata is malformed"
 		var actor_id := int(entry["actor_id"])
-		if actor_id == 0 or not actors.has(actor_id): continue
+		var runtime: Dictionary = actor_runtime.get(actor_id, {})
+		var deleted: bool = entry.get("deleted") == true
+		if dwarf_valor and (declaration.get("source_offset") == DWARF_VALOR_GHOST_OFFSET \
+				or runtime.get("source_offset") == DWARF_VALOR_GHOST_OFFSET \
+				or (entry.get("handle") == DWARF_VALOR_GHOST_HANDLE and entry.get("name") == DWARF_VALOR_GHOST_MARKER)):
+			var spawn: Variant = entry.get("spawn_world")
+			var origin := Movement.cell_center(Vector2i(2320, 1942))
+			if not spawn is Array or spawn.size() != 2 or not _save_integer(spawn[0], origin.x, origin.x) \
+					or not _save_integer(spawn[1], origin.y, origin.y) \
+					or not _is_dwarf_valor_ghost_constructor(entry, declaration, origin) \
+					or not state["context"].get(QuestCast.QUEST_SETUP, {}).has(11):
+				return "saved Valor ghost lost its mounted setup frame or immutable cast origin"
+			if actors.has(actor_id):
+				if not _save_integer(actors[actor_id].get("native_type"), 223, 223) \
+						or runtime.get("origin") != "authored" or runtime.get("source_type") != 223 \
+						or int(actors[actor_id]["native_source"]["reference"]) <= 16 or _ambient_class_of(223) != 11 \
+						or valor_ref != 0:
+					return "saved Valor ghost lost its authored actor/reference"
+				valor_ref = int(actors[actor_id]["native_source"]["reference"])
+				valor_factions[actor_id] = 3
+				if runtime.get("class") == 11:
+					var hero_runtime: Dictionary = actor_runtime.get(saved_hero_id, {})
+					var incoming: Dictionary = actors[actor_id]
+					if deleted or retired_ids.has(actor_id) or incoming["native_source"].get("death_consumed") != false \
+							or not _save_integer(incoming.get("hp"), 1, 2147483647) \
+							or not _save_integer(incoming.get("flags"), 0, 0xffffffff) \
+							or (int(incoming["flags"]) & ActorState.FLAG_ALIVE) == 0 \
+							or runtime.get("secondary") == 6 or incoming["native_movement"].get("state252") == 9 \
+							or incoming["native_movement"].get("positioned") != true \
+							or runtime.get("multiplayer") != false or runtime.get("linked_ref") != 0 \
+							or runtime.get("owner_ref") != 0 or callback_actors.has(actor_id) or delivered_callbacks.has(actor_id) \
+							or not _save_integer(runtime.get("flags512"), 0, 0xffffffff) or (int(runtime["flags512"]) & 0x40) != 0 \
+							or not _save_integer(runtime.get("flags500"), 0, 0xffffffff) or (int(runtime["flags500"]) & 0x08000000) == 0 \
+							or actors.get(saved_hero_id, {}).get("native_type") != 8 \
+							or hero_runtime.get("class") != 1 or snap["ambient_source"]["hero_source_class"] != 1 \
+							or not _save_integer(hero_runtime.get("flags500"), 0, 0xffffffff) \
+							or (int(hero_runtime["flags500"]) & 0x40000) != 0 \
+							or not _native_factions.hostile(11, 1) or _native_factions.hostile(3, 1):
+						return "saved old Valor ghost lost its living Dwarf allegiance owner"
+					var fragment: Dictionary = snap["dialogue"]
+					var binding_entry: Dictionary = fragment["cast_bindings"].get(DWARF_VALOR_GHOST_HANDLE, {})
+					var binding := int(binding_entry.get("dialogue", -1))
+					if binding < 0 or runtime.get("dialogue581") != binding or binding_entry.get("bootstrap") != false \
+							or binding_entry.get("main") != 0 or binding_entry.get("off") != 0 or binding_entry.get("layer") != 0:
+						return "saved old Valor ghost lost its authored dialogue binding"
+					if binding > 0:
+						if binding != dialogue_runtime.definition_index("dlg_valor_hq_11") \
+								or int(fragment["definitions"][binding]["actor_id"]) != actor_id \
+								or fragment["quest_targets"].get("11", {}).get("handle") != DWARF_VALOR_GHOST_HANDLE:
+							return "saved old Valor ghost lost its landed handoff binding"
+						valor_landed = true
+		if actor_id == 0: continue
+		if dwarf_valor and (DWARF_VALOR_BIRTHS.has(declaration.get("source_offset")) \
+				or DWARF_VALOR_BIRTHS.has(runtime.get("source_offset")) \
+				or declaration.get("group") == 1101 or runtime.get("group") == 1101):
+			var offset: Variant = declaration.get("source_offset")
+			if not _is_dwarf_valor_constructor(entry, declaration) \
+					or not state["context"].get(QuestCast.QUEST_SETUP, {}).has(11) or guard_offsets.has(offset):
+				return "saved Valor guard lost its exact mounted setup constructor"
+			# The cast keeps its birth point when the live actor moves or is retired.
+			var cell: Vector3i = DWARF_VALOR_BIRTHS[offset]
+			var birth := Movement.cell_center(Vector2i(cell.x, cell.y))
+			var spawn: Variant = entry.get("spawn_world")
+			if not spawn is Array or spawn.size() != 2 or not _save_integer(spawn[0], birth.x, birth.x) \
+					or not _save_integer(spawn[1], birth.y, birth.y):
+				return "saved Valor guard birth position differs from its mounted constructor"
+			guard_offsets[offset] = 0
+			if actors.has(actor_id):
+				var hero_runtime: Dictionary = actor_runtime.get(saved_hero_id, {})
+				if not _save_integer(actors[actor_id].get("native_type"), 197, 197) \
+						or runtime.get("origin") != "authored" or runtime.get("source_type") != 197 \
+						or runtime.get("multiplayer") != false \
+						or not _save_integer(runtime.get("flags512"), 0, 0xffffffff) \
+						or (int(runtime["flags512"]) & 0x40) != 0 \
+						or not _save_integer(runtime.get("flags500"), 0, 0xffffffff) \
+						or (int(runtime["flags500"]) & 0x4ffff) != 1 \
+						or actors.get(saved_hero_id, {}).get("native_type") != 8 \
+						or hero_runtime.get("class") != 1 or snap["ambient_source"]["hero_source_class"] != 1 \
+						or not _save_integer(hero_runtime.get("flags500"), 0, 0xffffffff) \
+						or (int(hero_runtime["flags500"]) & 0x40000) != 0 \
+						or _ambient_class_of(197) != 7:
+					return "saved Valor guard lost its mounted Dwarf faction/flag owner"
+				valor_factions[actor_id] = 14
+				guard_offsets[offset] = int(actors[actor_id]["native_source"]["reference"])
+		if runtime.get("origin") == "authored" or (deleted and not actors.has(actor_id)):
+			if not declaration.get("tags") is Array: return "saved dynamic quest giver tags are malformed"
+			var giver: Variant = ScriptVM.dynamic_quest_giver(declaration["tags"])
+			if giver == null or (giver.x >= 0 and not quest_log.matches_giver_constructor(entry, declaration, giver)):
+				return "saved dynamic quest giver lost its mounted constructor handle or operand: %s at %s" \
+					% [entry.get("handle"), declaration.get("source_offset")]
+			if giver.x >= 0 and giver.x != 0xffff:
+				if deleted and (retired_ids.has(actor_id) or not actors.has(actor_id)):
+					if not _save_integer(entry["actor_id"], 1, int(snap["next_actor_id"]) - 1):
+						return "saved dynamic quest giver deletion lost its actor identity"
+					var deletions: Vector2i = giver_deletions.get(giver.x, Vector2i(actor_id, 0))
+					giver_deletions[giver.x] = Vector2i(mini(deletions.x, actor_id), deletions.y + 1)
+				elif deleted:
+					return "saved dynamic quest giver deletion retained its live actor"
+				else:
+					expected_givers[runtime["reference"]] = [giver, actor_id]
+		if not actors.has(actor_id): continue
+		var is_valor_guard: bool = valor_factions.get(actor_id) == 14
 		if retired_ids.has(actor_id) and not entry.get("deleted", false):
 			return "retired source actor retained a live cast binding"
-		if actor_runtime.has(actor_id) and actor_runtime[actor_id].get("origin") == "authored":
-			var runtime: Dictionary = actor_runtime[actor_id]
+		if runtime.get("origin") == "authored":
 			var declared_group := _source_creation_group(declaration)
 			if declared_group.has("error"): return str(declared_group["error"])
-			if authored_ids.has(actor_id) or runtime["group"] != declared_group["group"] \
+			var pruned: bool = runtime["group"] == 0 and declared_group["group"] == QuestCast.PRUTUK_GUARD_GROUP \
+				and delivered_callbacks.get(actor_id, {}).get("error") == "" \
+				and _is_prutuk_guard_callback(int(actors[actor_id]["native_type"]), declaration["source_offset"], declaration["death_callback"])
+			var pruned_group: bool = campaign == "underworld" and declared_group["group"] == 1101 \
+				and runtime["group"] == 0 and runtime.get("source_type") == 197 \
+				and runtime.get("source_offset") in [59333, 59381] \
+				and declaration.get("death_callback") == "gd_1101" \
+				and (int(runtime["flags500"]) & 0x02000000 != 0 \
+					or (delivered_callbacks.get(actor_id, {}).get("procedure") == "gd_1101" \
+						and delivered_callbacks[actor_id].get("error") == ""))
+			pruned_group = pruned_group or pruned
+			# The survivor's GroupDead can also prune a legacy corpse that never got its own callback.
+			if not pruned_group and is_valor_guard and runtime["group"] == 0 \
+					and actors[actor_id]["native_source"].get("death_consumed") == true \
+					and not delivered_callbacks.has(actor_id):
+				valor_prunes_needing_witness.append(actor_id)
+				pruned_group = true
+			if authored_ids.has(actor_id) or (not pruned_group and runtime["group"] != declared_group["group"]) \
 					or runtime.get("creation_tags") != declaration["tags"] \
 					or runtime.get("source_offset") != declaration["source_offset"] \
 					or runtime.get("handle") != entry.get("handle"):
@@ -4728,31 +10807,111 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 					return "saved authored group duplicates its bootstrap creation record"
 				creation_identities[offset] = true
 			authored_ids[actor_id] = true
-		var callback := str(declaration.get("death_callback", ""))
+		var mine := _is_mine_demon_state(int(actors[actor_id]["native_type"]), runtime)
+		if runtime.has("mine_demon_state") and (not mine or not snap.get("quest_entered", []).any(func(q): return q == 14 or q == 14.0)):
+			return "saved Ssskrak lost the authored Quest 14 state"
+		var callback := MINE_DEMON_DEATH if mine else str(declaration.get("death_callback", ""))
+		var callback_offset := MINE_DEMON_STATE if mine else int(declaration["source_offset"])
 		if callback.is_empty(): continue
 		var procedure: Dictionary = dialogue_runtime.table.procedure(callback) if dialogue_runtime != null else {}
-		if procedure.is_empty() or int(procedure.get("quest", -1)) != int(state["encounter_quest"]): continue
-		var consumed: Variant = actors[actor_id]["native_source"]["death_consumed"]
+		if not is_valor_guard and (procedure.is_empty() or (int(procedure.get("quest", -1)) != int(state["encounter_quest"]) \
+				and not mine and not _is_sakkara_callback(entry["handle"], callback_offset, callback) \
+				and not _is_prutuk_guard_callback(int(actors[actor_id]["native_type"]), callback_offset, callback) \
+				and not _is_wilbur_champion(entry["handle"], callback_offset, callback))): continue
+		var incoming: Dictionary = actors[actor_id]
+		var consumed: Variant = incoming["native_source"].get("death_consumed")
+		if is_valor_guard:
+			if procedure.is_empty() or procedure.get("quest") != 11 or procedure.get("offset") != 58160 \
+					or procedure.get("length") != 169 or not consumed is bool or not runtime.get("secondary") is int \
+					or not _save_integer(incoming.get("hp"), 0, 2147483647) \
+					or not _save_integer(incoming.get("flags"), 0, 0xffffffff):
+				return "saved Valor death callback lost its mounted endpoint or actor lifecycle"
+			var native_dead: bool = incoming["hp"] == 0 and (int(incoming["flags"]) & ActorState.FLAG_ALIVE) == 0 \
+				and incoming["native_movement"]["state252"] == 9 and runtime.get("secondary") == 6
+			if consumed:
+				if not native_dead: return "saved Valor callback consumption disagrees with native death"
+				# No receipt existed for this old death. Do not replay it on admission.
+				if not delivered_callbacks.has(actor_id): continue
+			else:
+				if delivered_callbacks.has(actor_id) or retired_ids.has(actor_id) or deleted \
+						or incoming["hp"] == 0 or (int(incoming["flags"]) & ActorState.FLAG_ALIVE) == 0 \
+						or incoming["native_movement"]["state252"] == 9 or runtime.get("secondary") == 6:
+					return "saved Valor callback registration lacks a living, pre-delivery guard"
+				if not callback_actors.has(actor_id):
+					valor_callback_repairs.append({"actor_id": actor_id, "source_ref": int(incoming["native_source"]["reference"]),
+						"procedure": callback, "source_offset": int(declaration["source_offset"])})
+					continue
 		if consumed == callback_actors.has(actor_id):
 			return "selected source callback consumption/registration differs"
-		if not consumed and (callback_actors[actor_id]["source_offset"] != declaration["source_offset"]
+		if not consumed and (callback_actors[actor_id]["source_offset"] != callback_offset \
 				or callback_actors[actor_id]["procedure"] != callback):
 			return "selected source callback registration lost its original identity"
-		var deliveries := 0
-		for transition: Variant in state["transitions"]:
-			if not transition is Dictionary:
-				return "native callback consumption ledger is malformed"
-			if transition.get("kind") != "callback" or transition.get("victim") != actor_id:
-				continue
-			if transition.get("source_ref") != actors[actor_id]["native_source"]["reference"] \
-					or transition.get("procedure") != callback or not transition.get("error") is String:
-				return "consumed callback lost its original actor/source/procedure"
-			deliveries += 1
-		if deliveries != (1 if consumed else 0):
+		if delivered_callbacks.has(actor_id) != consumed:
 			return "native callback was lost or delivered more than once for its source identity"
+		if consumed:
+			var delivery: Dictionary = delivered_callbacks[actor_id]
+			if delivery.get("source_ref") != actors[actor_id]["native_source"]["reference"] \
+					or delivery["procedure"] != callback:
+				return "consumed callback lost its original actor/source/procedure"
+			if is_valor_guard:
+				if not SaveState._keys(delivery, ["kind", "victim", "source_ref", "procedure", "error"]):
+					return "saved Valor callback receipt is malformed"
+				if delivery["error"] == "":
+					if runtime["group"] != 0:
+						return "successful Valor callback did not prune its own guard"
+					valor_prune_witness = actor_id
+	# Both frames share a one-time setup receipt and its increasing native allocator.
+	var first_guard_ref: int = guard_offsets.get(59333, 0)
+	var second_guard_ref: int = guard_offsets.get(59381, 0)
+	if first_guard_ref != 0 and second_guard_ref != 0 and first_guard_ref >= second_guard_ref:
+		return "saved Valor guards reverse their mounted constructor birth order"
+	if valor_ref != 0 and ((first_guard_ref != 0 and valor_ref >= first_guard_ref) \
+			or (second_guard_ref != 0 and valor_ref >= second_guard_ref)):
+		return "saved Valor ghost and guards reverse their mounted constructor birth order"
+	for actor_id: int in valor_prunes_needing_witness:
+		var reference := int(actors[actor_id]["native_source"]["reference"])
+		if valor_prune_witness == 0 \
+				or not _valor_witness_follows_death(state["transitions"], actor_id, reference, valor_prune_witness):
+			return "saved legacy Valor corpse pruning lacks a successful group callback after its proven death"
+	if valor_landed and (valor_prune_witness == 0 or first_guard_ref == 0 or second_guard_ref == 0 \
+			or not actors[victim_refs[first_guard_ref]]["native_source"]["death_consumed"] \
+			or not actors[victim_refs[second_guard_ref]]["native_source"]["death_consumed"] \
+			or state["context"]["groups29968"].has(1101)):
+		return "saved old Valor ghost landed without the authored guard handoff"
+	var previous_guard_ref := 0
+	for row: Dictionary in callbacks:
+		var actor_id := int(row["actor_id"])
+		if valor_factions.get(actor_id) == 14:
+			var source_ref: int = row["source_ref"]
+			if source_ref <= previous_guard_ref:
+				return "saved Valor callbacks reverse their mounted constructor birth order"
+			previous_guard_ref = source_ref
+			continue
+		var procedure: Dictionary = dialogue_runtime.table.procedure(row["procedure"])
+		var runtime: Dictionary = actor_runtime.get(actor_id, {})
+		var type := int(actors[actor_id]["native_type"])
+		var mine: bool = row["source_offset"] == MINE_DEMON_STATE and row["procedure"] == MINE_DEMON_DEATH \
+			and _is_mine_demon_state(type, runtime)
+		if procedure.is_empty() or (dwarf_valor and row["procedure"] == "gd_1101") \
+				or (int(procedure.get("quest", -1)) != int(state["encounter_quest"]) \
+					and not mine \
+					and not _is_prutuk_guard_callback(type, row["source_offset"], row["procedure"]) \
+					and not _is_sakkara_callback(runtime.get("handle", ""), row["source_offset"], row["procedure"]) \
+					and not _is_wilbur_champion(runtime.get("handle", ""), row["source_offset"], row["procedure"])):
+			return "native callback lies outside its source quest or mounted Valor association"
+	if dwarf_valor:
+		for actor_id: int in delivered_callbacks:
+			if delivered_callbacks[actor_id].get("procedure") == "gd_1101" and valor_factions.get(actor_id) != 14:
+				return "saved Valor callback receipt lacks its original guard owner"
 	for actor_id: int in actor_runtime:
 		if actor_runtime[actor_id].get("origin") == "authored" and not authored_ids.has(actor_id):
 			return "saved authored group actor has no original cast declaration"
+		if dwarf_valor and actor_runtime[actor_id].get("source_offset") == DWARF_VALOR_GHOST_OFFSET \
+				and valor_factions.get(actor_id) != 3:
+			return "saved Valor ghost has no original cast declaration"
+	if not QuestCast.valid_dynamic_quest_givers(state["context"].get(QuestCast.DYNAMIC_QUEST_GIVERS, {}),
+			expected_givers, giver_deletions):
+		return "saved dynamic quest giver vectors lost their region, operands, actor references or append order"
 	var previous_threshold := -1
 	for threshold: Variant in state["rarity_thresholds"]:
 		if not threshold is Vector2i or threshold.x <= previous_threshold or threshold.y < 0:
@@ -4778,31 +10937,6 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 		if payload.decode_u32(0) != int(held.get("definition", 0)) \
 				or payload.decode_u32(4) != int(held.get("reference", 0)):
 			return "pending native kind5 packet lost its retained actual hand"
-	var generation_deliveries := {}
-	var reward_deliveries := {}
-	var victim_refs := {}
-	for actor_id: int in actors:
-		var reference := int(actors[actor_id]["native_source"]["reference"])
-		if reference != 0:
-			victim_refs[reference] = actor_id
-	for transition: Variant in state["transitions"]:
-		if not transition is Dictionary or not transition.get("kind") is String:
-			return "consumed native transition ledger differs"
-		if transition["kind"] in ["generation", "generation_refused"]:
-			var victim: Variant = transition.get("victim")
-			if not victim is int or not actors.has(victim) \
-					or not actors[victim]["native_source"]["generation_consumed"]:
-				return "native generation ledger lost its consumed victim"
-			generation_deliveries[victim] = int(generation_deliveries.get(victim, 0)) + 1
-		elif transition["kind"] == "reward":
-			var event: Variant = transition.get("event")
-			if not event is Dictionary or not event.get("source_ref") is int \
-					or not victim_refs.has(event["source_ref"]):
-				return "native reward ledger lost its actual victim source reference"
-			var victim: int = victim_refs[event["source_ref"]]
-			if not actors[victim]["native_source"]["reward_consumed"]:
-				return "native reward ledger precedes its consumed source latch"
-			reward_deliveries[victim] = int(reward_deliveries.get(victim, 0)) + 1
 	for actor_id: int in actors:
 		var source: Dictionary = actors[actor_id]["native_source"]
 		if source["reference"] == 0:
@@ -4811,7 +10945,7 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 				or int(generation_deliveries.get(actor_id, 0)) != (1 if source["generation_consumed"] else 0) \
 				or int(reward_deliveries.get(actor_id, 0)) > (1 if source["reward_consumed"] else 0):
 			return "native lethal generation/reward ledgers were lost or consumed more than once"
-	var recovery_reason := _validate_hero_recovery_history(state, actors, actor_runtime, int(snap["player_id"]))
+	var recovery_reason := _validate_hero_recovery_history(recovery_rows, actors, actor_runtime, int(snap["player_id"]))
 	if not recovery_reason.is_empty():
 		return recovery_reason
 	if actors.has(int(snap["player_id"])) \
@@ -4822,24 +10956,60 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 		if not currency is Dictionary or not _save_integer(currency.get("reference"), 17, 2147483647) \
 				or references.has(int(currency["reference"])) or currency["reference"] >= state["next_reference"] \
 				or not currency.get("position") is Vector3i or not currency.get("consumed") is bool \
+				or not _save_integer(currency.get("definition"), 1, 65535) \
 				or not _save_integer(currency.get("quantity"), 0, 2147483647) \
 				or not _save_integer(currency.get("support_layer"), 0, 15) \
 				or not _save_integer(currency.get("support_ref"), 0, 0xffffffff):
 			return "native currency construction/ownership ledger differs"
+		if currency.has("native_generated_placement") and (not currency["native_generated_placement"] is Dictionary \
+				or not GroundLootMotion.valid(currency["native_generated_placement"], currency["position"])):
+			return "malformed native currency flight"
 		references[int(currency["reference"])] = true
 		if int(currency["reference"]) == int(state["pending_currency_ref"]) and not currency["consumed"]:
 			pending_currency_found = true
 	if not pending_currency_found: return "pending currency refers to a consumed/absent construction"
-	return ""
+	var arrows: Variant = state.get("bow_arrows", [])
+	if not arrows is Array or arrows.size() > WoodElfBow.MAX_ACTIVE:
+		return "Saved shortbow flight ledger is malformed."
+	if not arrows.is_empty():
+		var hero: Dictionary = actors.get(int(snap["player_id"]), {})
+		if hero.get("native_type") != 5: return "Saved shortbow flight has the wrong hero."
+		var hero_ref := int(hero["native_source"]["reference"])
+		for arrow: Variant in arrows:
+			if not WoodElfBow.valid_arrow(arrow, hero_ref, int(state["next_reference"])) \
+					or references.has(arrow.reference):
+				return "Saved shortbow projectile has invalid identity or trajectory."
+			references[arrow.reference] = true
+	var hero_id := int(snap["player_id"])
+	return NativePistolGround.validate_save(state, actors.get(hero_id, {}), actor_runtime.get(hero_id, {}),
+		references, container)
+
+## The lethal consumer writes callback, reward, then generation. The reward
+## carries the actual victim reference; the generation row carries its actor ID.
+func _valor_witness_follows_death(transitions: Array, actor_id: int, reference: int, witness: int) -> bool:
+	var reward_joined := false
+	var death_joined := false
+	for row: Dictionary in transitions:
+		match row["kind"]:
+			"reward":
+				var event: Dictionary = row["event"]
+				if event["source_ref"] == reference and event.get("action") is int and event["action"] == 269 \
+						and event.get("word2") is int and event["word2"] == reference \
+						and event.get("word6") is int and event["word6"] == reference:
+					reward_joined = true
+			"generation", "generation_refused":
+				if row["victim"] == witness: return false
+				if row["victim"] == actor_id: death_joined = reward_joined
+			"callback":
+				if row["victim"] == witness: return death_joined
+	return false
 
 ## Episode receipts own spent healing/gold/events after the actor is live again.
 ## They do not reserve new identities and never stand in for source FX receipts.
-func _validate_hero_recovery_history(state: Dictionary, actors: Dictionary,
+func _validate_hero_recovery_history(recovery_rows: Array[Dictionary], actors: Dictionary,
 		runtimes: Dictionary, hero_id: int) -> String:
 	var receipts := {}
-	for row: Dictionary in state["transitions"]:
-		if row["kind"] != "hero_recovery":
-			continue
+	for row in recovery_rows:
 		if not SaveState._keys(row, ["kind", "actor_id", "source_reference", "generation",
 				"gold_before", "gold_after", "difficulty", "hp_max", "hp_cache", "flags512_before",
 				"flags512_after", "positioned", "world_position", "support_layer", "support_ref",
@@ -4887,7 +11057,7 @@ func _validate_hero_recovery_history(state: Dictionary, actors: Dictionary,
 	return ""
 
 ## Tombstones keep complete source/control/latch evidence, never live objects.
-func _validate_retired_corpse(incoming: Variant, snap: Dictionary, container: ItemInstances) -> String:
+func _validate_retired_corpse(incoming: Variant, snap: Dictionary) -> String:
 	if not SaveState._keys(incoming, SaveState.ACTOR_FIELDS):
 		return "retired corpse lacks its full actor identity packet"
 	for key: String in ["id", "record_id", "native_type", "native_flags", "support_layer", "support_ref",
@@ -4925,22 +11095,11 @@ func _validate_retired_corpse(incoming: Variant, snap: Dictionary, container: It
 			or not actor.native_corpse.removed or not actor.native_death_consumed \
 			or not actor.native_reward_consumed or not actor.native_generation_consumed:
 		return "retired source corpse lost its completed once-only lethal ledgers"
-	var world: Dictionary = ActorState.decode_source_data(snap["native_world"])
-	var generation_attempts := 0
-	var reward_deliveries := 0
-	for transition: Variant in world["transitions"]:
-		if not transition is Dictionary:
-			return "retired source lethal ledger is malformed"
-		if transition.get("kind") in ["generation", "generation_refused"] and transition.get("victim") == actor.id:
-			generation_attempts += 1
-		if transition.get("kind") == "reward" and transition.get("event") is Dictionary \
-				and transition["event"].get("source_ref") == actor.native_reference:
-			reward_deliveries += 1
-	if generation_attempts != 1 or reward_deliveries > 1:
-		return "retired source generation/reward ledgers were lost or consumed more than once"
-	return _validate_native_actor_profile(incoming, snap, container)
+	# The shared actor pass checks receipt counts and profiles for live AND retired actors.
+	return ""
 
-func _validate_native_actor_profile(incoming: Dictionary, snap: Dictionary, container: ItemInstances) -> String:
+func _validate_native_actor_profile(incoming: Dictionary, snap: Dictionary, container: ItemInstances,
+		corrected_life: Dictionary, retained_ids: Dictionary, valor_faction: int) -> String:
 	var state: Variant = incoming.get("native_source")
 	if not state is Dictionary: return "saved source actor state missing"
 	var runtime: Variant = ActorState.decode_source_data(state.get("runtime"))
@@ -4954,6 +11113,37 @@ func _validate_native_actor_profile(incoming: Dictionary, snap: Dictionary, cont
 	actor.native_flags = int(incoming["native_flags"])
 	actor.native_reference = int(state["reference"])
 	actor.native_runtime = runtime
+	if runtime.has("source_listener8") and (runtime.get("origin") != "authored" \
+			or not runtime["source_listener8"] is int or runtime["source_listener8"] not in [0, 0x80]):
+		return "saved listener byte lacks its original authored actor"
+	if not PositionedTeleport.valid(runtime, incoming["native_movement"], incoming.get("native_motion")):
+		return "saved positioned Teleport lost its source cast or emitter owner"
+	if runtime.has("main_quest_items"):
+		var quest_items: Variant = runtime["main_quest_items"]
+		if actor.id != int(snap["player_id"]) or not quest_items is Dictionary:
+			return "saved main quest items lack their hero owner"
+		for definition: Variant in quest_items:
+			if not definition is int or not _ground_quest_category(definition) \
+					or not quest_items[definition] is int or not _save_integer(quest_items[definition], 1, 0x7fffffff):
+				return "saved main quest item differs from mounted metadata"
+	if runtime.has("bow_action"):
+		var bow: Variant = runtime["bow_action"]
+		var motion: Variant = incoming.get("native_motion")
+		if not SaveState._keys(bow, ["target_ref", "weapon_ref", "control", "released"]) or bow.size() != 4 \
+			or not _save_integer(bow["target_ref"], 17, 2147483647) \
+			or not _save_integer(bow["weapon_ref"], 1, 2147483647) \
+			or not _save_integer(bow["control"], 1, 2147483647) or not bow["released"] is bool \
+			or not motion is Dictionary or actor.native_type != 5 or actor.id != int(snap["player_id"]) \
+			or int(incoming["hp"]) <= 0 or runtime.get("secondary") != 5 or runtime.get("state336") != 5:
+			return "Saved shortbow control lost its living action owner."
+		if not ((motion.get("active_identity") == bow.control and motion.get("active") == WoodElfBow.MOTION) \
+				or (motion.get("queued_identity") == bow.control and motion.get("queued") == WoodElfBow.MOTION)):
+			return "Saved shortbow lost its authored animation."
+		var matched := false
+		for item: ItemInstances.Instance in container.all_instances():
+			if item.owner_id == actor.id and item.location == ItemInstances.Location.EQUIPPED and item.slot == 12:
+				matched = item.source_ref == bow.weapon_ref and item.definition_id == WoodElfBow.BOW
+		if not matched: return "Saved shortbow action lost its equipped bow."
 	if runtime.has("confusion"):
 		var confusion: Variant = runtime["confusion"]
 		if not SaveState._keys(confusion, ["remaining", "turn_clock", "caster_ref"]) \
@@ -4996,6 +11186,10 @@ func _validate_native_actor_profile(incoming: Dictionary, snap: Dictionary, cont
 	for key: String in ["action96", "dialogue581", "flags695", "state336", "state338", "group",
 			"class", "flags500", "flags512", "flags696", "hp_cache", "cell_entry_order"]:
 		if not runtime.get(key) is int: return "native actor runtime lacks integer " + key
+	var old_valor_class := 7 if valor_faction == 14 else 11
+	if valor_faction != 0 and (runtime["class"] not in [old_valor_class, valor_faction] \
+			or runtime.get("hostile_to_current_hero") != _native_factions.hostile(runtime["class"], 1)):
+		return "saved Valor faction cache differs from its owned source inputs"
 	for key: String in ["flags176", "field288", "field92", "action108",
 			"recovery701", "recovery705", "recovery709"]:
 		if not runtime.get(key) is int:
@@ -5029,10 +11223,31 @@ func _validate_native_actor_profile(incoming: Dictionary, snap: Dictionary, cont
 			or not runtime.get("relations924") is PackedInt32Array \
 			or runtime["cell_entry_order"] <= 0:
 		return "native actor life/action/relations/occupancy runtime differs"
+	if runtime.has("life_recovery_fraction") and not _save_integer(runtime["life_recovery_fraction"], 0, 4095):
+		return "native actor has an invalid life recovery fraction"
+	var ambient_birth := {}
+	var previous_ambient_max := 0
 	if runtime.get("origin") == "ambient":
-		var profile := _ambient_profile(actor.native_type, int(runtime["level"]), int(snap["ambient_source"]["difficulty"]))
-		if profile.has("error"): return str(profile["error"])
-		return "" if cached == profile and incoming["hp_max"] == profile["hp_max"] else "ambient native profile differs from source birth"
+		ambient_birth = _ambient_profile(actor.native_type, int(runtime["level"]), int(snap["ambient_source"]["difficulty"]))
+		if ambient_birth.has("error"): return str(ambient_birth["error"])
+		if incoming["hp_max"] != ambient_birth["hp_max"]:
+			var previous := ActorStats.ambient_profile(_native_creatures, actor.native_type,
+				int(runtime["level"]), _native_balance, int(snap["ambient_source"]["difficulty"]), true)
+			if not _can_upgrade_life(incoming, int(ambient_birth["hp_max"])) \
+					or incoming["hp_max"] != previous.get("hp_max"):
+				return "ambient native profile differs from source birth"
+			previous_ambient_max = int(previous["hp_max"])
+			previous["movement"] = ambient_birth["movement"]
+			if cached == previous:
+				corrected_life[actor.id] = _row_with_current_maximum(incoming, ambient_birth)
+				return ""
+		if cached == ambient_birth:
+			return "" # Existing schema-17 birth-only cache rehydrates on demand.
+		var hostile := _native_factions.hostile(int(runtime["class"]), int(snap["ambient_source"]["hero_source_class"]))
+		# The MakeGroup equipment lane also births nonhostile members; either
+		# standing owns its admission when the runtime records exactly it.
+		if runtime.get("hostile_to_current_hero") != hostile:
+			return "saved ambient combat profile does not own hostile admission"
 	var equipment := _native_equipment(actor, container)
 	if equipment.has("error"): return str(equipment["error"])
 	var hero_id := int(snap["player_id"])
@@ -5040,21 +11255,87 @@ func _validate_native_actor_profile(incoming: Dictionary, snap: Dictionary, cont
 	if actor.id == hero_id and (runtime.get("base_attributes") != PackedInt32Array(snap["hero_base_attributes"])
 			or runtime.get("allocated") != PackedInt32Array(snap["hero_attribute_points"])):
 		return "saved hero runtime disagrees with permanent native inputs"
-	if runtime.get("reference") != actor.native_reference or runtime.get("flags") != actor.native_flags \
-			or runtime.get("weapon_mode") != int(equipment["hand"]["mode"]):
-		return "saved native runtime/reference/equipment join differs"
+	if runtime.get("reference") != actor.native_reference or runtime.get("flags") != actor.native_flags:
+		return "saved native runtime/reference join differs"
+	var current_mode := int(equipment["hand"]["mode"])
+	var legacy_mode := int(_hand_mode.legacy_equipped_mode(int(equipment["first"]), int(equipment["second"])))
+	var legacy := false
+	if runtime.get("weapon_mode") != current_mode:
+		# A pre-correction classifier save: admit ONLY when every cached signal
+		# still matches the exact previous derivation of the same authoritative
+		# item pair -- never a marker, and never the saved mode on its own.
+		var saved_motion: Variant = incoming.get("native_motion")
+		if runtime.get("weapon_mode") != legacy_mode or legacy_mode == current_mode \
+				or saved_motion != null and (not saved_motion is Dictionary \
+					or int(saved_motion.get("weapon_mode", -1)) != legacy_mode) \
+				or runtime.get("ranged") != (legacy_mode in [1, 7]):
+			return "saved native runtime/reference/equipment join differs"
+		legacy = true
 	var profile_runtime: Dictionary = runtime.duplicate()
 	if _art_data != null and _art_data.found:
 		profile_runtime["art_definitions"] = _art_data.profile_definitions()
 		profile_runtime["art_skill_targets"] = _art_data.skill_art_targets()
-	var profile := ActorStats.native_profile(_native_creatures, actor.native_type, level,
-		_native_balance, int(snap["ambient_source"]["difficulty"]), equipment["equipped"], profile_runtime)
+	var difficulty := int(snap["ambient_source"]["difficulty"])
+	var mounted := (int(runtime["flags512"]) & 12) != 0
+	var profile := _unsaddled_mount_profile(actor.native_type, level, difficulty, equipment,
+		profile_runtime, actor.id != hero_id) if mounted else ActorStats.native_profile(
+		_native_creatures, actor.native_type, level, _native_balance, difficulty, equipment["equipped"], profile_runtime)
 	if profile.has("error"): return str(profile["error"])
+	if not ambient_birth.is_empty():
+		profile["hp_max"] = ambient_birth["hp_max"]
+		profile["movement"] = ambient_birth["movement"]
 	var comparison := profile.duplicate()
 	if not cached.has("combat_arts"):
 		comparison.erase("combat_arts") # Legacy schema17 caches predate this derived art field.
-	if cached != comparison or incoming["hp_max"] != profile["hp_max"]:
-		return "saved actor profile differs from its owned source inputs"
+	if legacy:
+		# The cached profile must be the exact legacy-input derivation of the
+		# same authoritative pair, or the save is mutated, not legacy.
+		if cached != comparison or int(incoming["hp_max"]) != int(profile["hp_max"]):
+			return "saved actor profile differs from its owned legacy source inputs"
+		var in_flight: Variant = state.get("melee")
+		if in_flight is Dictionary and int(in_flight.get("phase", 0)) == 3:
+			# An in-flight action owns its committed control and staged packets:
+			# retain the legacy mode for the action; the close boundary
+			# (_apply_melee_result) then re-derives, and the corrected mode
+			# refuses any NEW initiation meanwhile (MeleeAction.request).
+			retained_ids[actor.id] = true
+			pass
+		else:
+			# Quiescent/locomotion: stage the corrected profile and current
+			# mode. Life must be untouched; the commit boundary stays atomic.
+			profile_runtime["weapon_mode"] = current_mode
+			profile_runtime["ranged"] = current_mode in [1, 7]
+			var corrected_runtime: Dictionary = runtime.duplicate()
+			corrected_runtime["weapon_mode"] = current_mode
+			corrected_runtime["ranged"] = current_mode in [1, 7]
+			var corrected := _unsaddled_mount_profile(actor.native_type, level, difficulty, equipment,
+				profile_runtime, actor.id != hero_id) if mounted else ActorStats.native_profile(
+				_native_creatures, actor.native_type, level, _native_balance, difficulty,
+				equipment["equipped"], profile_runtime)
+			if corrected.has("error"): return str(corrected["error"])
+			if not ambient_birth.is_empty():
+				corrected["hp_max"] = ambient_birth["hp_max"]
+				corrected["movement"] = ambient_birth["movement"]
+			if int(incoming["hp_max"]) != int(corrected["hp_max"]):
+				return "hand-mode correction must not change the actor's life"
+			corrected_life[actor.id] = _row_with_current_mode(incoming, corrected_runtime, corrected, current_mode)
+			profile = corrected
+	elif cached != comparison or incoming["hp_max"] != profile["hp_max"]:
+		if not _can_upgrade_life(incoming, int(profile["hp_max"])):
+			return "saved actor profile differs from its owned source inputs"
+		var previous: Dictionary
+		if previous_ambient_max > 0:
+			previous = comparison.duplicate()
+			previous["hp_max"] = previous_ambient_max
+		elif ambient_birth.is_empty() and (actor.native_type in ActorStats.TRIPLED_BOSS_LIFE_TYPES \
+				or _native_creatures.class_of(actor.native_type) == 10):
+			previous = ActorStats.native_profile(_native_creatures, actor.native_type, level,
+				_native_balance, int(snap["ambient_source"]["difficulty"]), equipment["equipped"], profile_runtime, true)
+			if not cached.has("combat_arts"):
+				previous.erase("combat_arts")
+		if cached != previous or incoming["hp_max"] != previous.get("hp_max"):
+			return "saved actor profile differs from its owned source inputs"
+		corrected_life[actor.id] = _row_with_current_maximum(incoming, comparison)
 	if incoming["native_motion"] == null:
 		if not runtime.get("motion_admission_error") is String:
 			return "saved actor lacks motion metadata without a source refusal"
@@ -5064,10 +11345,41 @@ func _validate_native_actor_profile(incoming: Dictionary, snap: Dictionary, cont
 		if reason == "" or reason != runtime["motion_admission_error"]:
 			return "saved motion metadata refusal differs from mounted source"
 	elif incoming["native_movement"]["percentage"] != profile["movement"] \
-			or incoming["native_motion"]["weapon_mode"] != equipment["hand"]["mode"]:
+			or (not legacy and int(incoming["native_motion"]["weapon_mode"]) != current_mode):
+		# A legacy row keeps its saved control mode (verified above); the
+		# corrected mode rides the staged row, never a live mutation.
 		return "saved actor movement/control differs from owned source inputs"
 	if state["profile_revision"] != container.equipment_revision(actor.id) or state["profile_level"] != level:
 		return "saved actor stat cache is stale"
+	if valor_faction != 0 and runtime["class"] == old_valor_class:
+		# The original cache was admitted above; stage the new faction and derived values.
+		var admitted: Dictionary = corrected_life.get(actor.id, incoming)
+		var switched_runtime: Dictionary = ActorState.decode_source_data(admitted["native_source"]["runtime"])
+		switched_runtime["class"] = valor_faction
+		switched_runtime["hostile_to_current_hero"] = _native_factions.hostile(valor_faction, 1)
+		profile_runtime["class"] = switched_runtime["class"]
+		profile_runtime["hostile_to_current_hero"] = switched_runtime["hostile_to_current_hero"]
+		var switched := ActorStats.native_profile(_native_creatures, actor.native_type, level,
+			_native_balance, difficulty, equipment["equipped"], profile_runtime)
+		if switched.has("error"): return str(switched["error"])
+		if valor_faction == 14 and switched["hp_max"] != admitted["hp_max"] \
+				and not _can_upgrade_life(admitted, int(switched["hp_max"])):
+			return "saved Valor guard faction correction cannot preserve its life"
+		if valor_faction == 3 and not _save_integer(admitted.get("hp"), 1, int(admitted["hp_max"])):
+			return "saved Valor ghost life exceeds its admitted old maximum"
+		if not cached.has("combat_arts"): switched.erase("combat_arts")
+		var row := _row_with_current_maximum(admitted, switched)
+		if valor_faction == 3 and int(switched["hp_max"]) < int(admitted["hp_max"]):
+			# As in live profile refresh, only life above the corrected cap is reduced.
+			row["hp"] = mini(int(admitted["hp"]), int(switched["hp_max"]))
+			switched_runtime["hp_cache"] = mini(int(switched_runtime["hp_cache"]), int(switched["hp_max"]))
+		row["native_source"]["runtime"] = var_to_bytes(switched_runtime).hex_encode()
+		if switched["movement"] != profile["movement"]:
+			var movement: Dictionary = row["native_movement"].duplicate()
+			# Movement's prepared rate and accumulators belong to the saved path.
+			movement["percentage"] = switched["movement"]
+			row["native_movement"] = movement
+		corrected_life[actor.id] = row
 	return ""
 
 func _native_minutes() -> int:
@@ -5161,7 +11473,7 @@ func _bind_source_adapters(force: bool = false, publish_context: bool = true) ->
 	if publish_context and sim != null and sim.interior != null and sim.walk != null:
 		if _source_event_adapter == null or force:
 			_source_event_adapter = NativeSourceEvents.new(registry, sim.interior, sim.walk,
-				_native_items, _native_creatures, _native_factions, sim.interior._statics, native_source_context)
+				_native_items,_native_creatures,_native_factions,sim.interior._statics,native_source_context,ambient)
 			native_event_metadata = Callable(_source_event_adapter, "event")
 	return ""
 
@@ -5173,8 +11485,9 @@ func _stamp_native_cell(actor: ActorState, force: bool = false) -> void:
 			and runtime.get("occupancy_support") == actor.support_ref \
 			and runtime.get("occupancy_layer") == actor.support_layer:
 		return
-	native_source_context["cell_entry_serial"] = int(native_source_context["cell_entry_serial"]) + 1
-	runtime["cell_entry_order"] = int(native_source_context["cell_entry_serial"])
+	if not actor.is_attached_rider() and not runtime.has("ritual_carrier"):
+		native_source_context["cell_entry_serial"] = int(native_source_context["cell_entry_serial"]) + 1
+		runtime["cell_entry_order"] = int(native_source_context["cell_entry_serial"])
 	runtime["occupancy_cell"] = cell
 	runtime["occupancy_support"] = actor.support_ref
 	runtime["occupancy_layer"] = actor.support_layer
@@ -5182,10 +11495,31 @@ func _stamp_native_cell(actor: ActorState, force: bool = false) -> void:
 func _after_native_actor_step(actor_id: int) -> void:
 	var actor := registry.get_actor(actor_id)
 	if actor != null and not actor.native_runtime.is_empty():
+		var prior: Variant = actor.native_runtime.get("occupancy_cell")
 		_stamp_native_cell(actor)
 		_sync_native_runtime(actor)
+		_sync_ritual_carry(actor)
+		if actor_id == player_id:
+			_dispatch_hero_cell_entry(actor, prior)
+		elif actor.native_movement.is_horse and actor_id == sim.focus_actor_id and local_move_actor() == actor:
+			var rider := registry.get_actor(player_id)
+			var rider_prior: Variant = rider.native_runtime.get("occupancy_cell")
+			rider.native_movement.world_position = actor.native_movement.world_position
+			rider.cell = actor.cell
+			rider.support_ref = actor.support_ref
+			rider.support_layer = actor.support_layer
+			_stamp_native_cell(rider)
+			_dispatch_hero_cell_entry(rider, rider_prior)
 		if game_active and not actor.native_runtime.is_empty() and _native_alive(actor):
 			_advance_source_group_scheduler(actor, sim.last_elapsed)
+
+## Native movement queries the rectangle only on a committed cell change (35586–35681).
+func _dispatch_hero_cell_entry(hero: ActorState, prior: Variant) -> void:
+	if game_active and _native_alive(hero) and prior is Vector2i \
+			and prior != hero.native_runtime.get("occupancy_cell") and dialogue_runtime != null:
+		var reason := quest_log.enter_runtime_base_trigger(hero.native_runtime["occupancy_cell"], hero.support_layer, hero.id)
+		if not reason.is_empty(): error = reason
+
 
 func _sync_native_runtime(actor: ActorState) -> void:
 	var runtime := actor.native_runtime
@@ -5201,14 +11535,70 @@ func _sync_native_runtime(actor: ActorState) -> void:
 	if not entry.is_empty():
 		runtime["dialogue581"] = int(entry["dialogue"])
 
+func _porto_market_pursuit(actor: ActorState, target: ActorState) -> bool:
+	return campaign.is_empty() and start_class == START_CLASS and target.id == player_id \
+		and ((actor.support_ref == 0 and actor.support_layer == 0 and target.support_layer == 1 \
+			and NativePursuit.is_porto_market_support(actor.native_type,target.support_ref))
+			or (target.support_ref == 0 and target.support_layer == 0 and actor.support_layer == 1 \
+				and NativePursuit.is_porto_market_support(actor.native_type,actor.support_ref)))
+
+
+## 8246046 joins class9 (base to child1) and class10 (child1 to base).
+func _pursuit_door(actor: ActorState, target: ActorState) -> Vector2i:
+	if (actor.native_type not in Sim.PURSUIT_TRANSITION_TYPES and not _porto_market_pursuit(actor,target)) \
+			or target.id != player_id or sim.interior == null \
+			or not ((actor.support_layer == 0 and target.support_layer == 1) \
+			or (actor.support_layer == 1 and target.support_layer == 0)):
+		return PathWindow.NO_GOAL
+	var entering := actor.support_layer == 0
+	var child := target.support_ref if entering else actor.support_ref
+	if _porto_market_pursuit(actor,target):
+		var door := porto_door("735")
+		if door.is_empty() or (sim.interior.triggers.state(door["trigger_id"]) & 1) == 0:
+			return PathWindow.NO_GOAL
+		var threshold := Vector2i(3198,2799)
+		var data := sim.interior.cell_data(threshold,actor.support_ref)
+		if data.size() == Sacred.CELL and (data[31] & 15) == (Sacred.Regions.DOOR if entering else Sacred.Regions.STEP) \
+				and sim.interior.support_ref_at(threshold,1) == child \
+				and sim.walk.is_open_at_support(threshold.x,threshold.y,actor.support_ref,actor.support_layer):
+			return Movement.cell_center(threshold)
+		return PathWindow.NO_GOAL
+	var region := sim.interior.support_region(child)
+	if region.is_empty(): return PathWindow.NO_GOAL
+	var bounds := Rect2i(region["cell"], region["size"])
+	var from := Movement.native_cell(actor.native_movement.world_position)
+	bounds = bounds.intersection(Rect2i(from - Vector2i(27, 27), Vector2i(55, 55)))
+	var edge := PathWindow.NO_GOAL
+	var best_cost := 0x7fffffff
+	for y in range(bounds.position.y, bounds.end.y):
+		for x in range(bounds.position.x, bounds.end.x):
+			var cell := Vector2i(x, y)
+			var data := sim.interior.cell_data(cell, actor.support_ref)
+			if data.size() != Sacred.CELL or (data[31] & 15) != (Sacred.Regions.DOOR if entering else Sacred.Regions.STEP) \
+					or sim.interior.support_ref_at(cell, 1) != child \
+					or not sim.walk.is_open_at_support(x, y, actor.support_ref, actor.support_layer):
+				continue
+			var raw := Movement.cell_center(cell)
+			# shortcut: rank adjacent authored threshold cells by travel distance;
+			# separate competing entrances require the native layered search.
+			var cost := HandMode.raw_distance(actor.native_movement.world_position, raw) \
+				+ HandMode.raw_distance(raw, target.native_movement.world_position)
+			if cost < best_cost:
+				best_cost = cost
+				edge = raw
+	return edge
+
+
 func _tick_native_pursuit(actor: ActorState, target: ActorState, radius: int, context: Dictionary) -> bool:
 	var movement := actor.native_movement
 	var pursuit := actor.native_pursuit
 	if movement.state252 not in [4,8]: return false
 	pursuit.target_xy = target.native_movement.world_position
-	if actor.native_type not in [1,313,308] or movement.is_horse or movement.linked_ref != 0 \
-			or actor.support_ref != target.support_ref or actor.support_layer != target.support_layer:
-		error = "ordinary pursuit requires hero1/313/308 unmounted same-support operands; linked/support-transition families are not admitted"
+	var different_support := actor.support_ref != target.support_ref or actor.support_layer != target.support_layer
+	var market := different_support and _porto_market_pursuit(actor,target)
+	if movement.is_horse or movement.linked_ref != 0 \
+			or (different_support and not market and (actor.native_type not in Sim.PURSUIT_TRANSITION_TYPES or target.id != player_id)):
+		error = "ordinary pursuit requires unmounted same-support operands; linked/support-transition families are not admitted"
 		return false
 	if not context["hostile"] or context["target_untargetable"]:
 		cancel_attack(actor.id)
@@ -5232,7 +11622,7 @@ func _tick_native_pursuit(actor: ActorState, target: ActorState, radius: int, co
 	if movement.substate254 == 0:
 		pursuit.attempt = 0
 		pursuit.retreat_attempt = 0
-		if low <= distance and distance <= high:
+		if not different_support and low <= distance and distance <= high:
 			movement.substate254 = 2
 		else:
 			movement.substate254 = 1
@@ -5242,6 +11632,36 @@ func _tick_native_pursuit(actor: ActorState, target: ActorState, radius: int, co
 		movement.state252 = 0
 		movement.substate254 = 0
 		return false
+	if different_support:
+		var door := pursuit.endpoint if not market and pursuit.moving() and pursuit.stop_mode == 0 and pursuit.radius == 0 \
+				and not pursuit.inverted and pursuit.support == actor.support_ref \
+				and pursuit.layer == actor.support_layer else _pursuit_door(actor, target)
+		if door == PathWindow.NO_GOAL or movement.world_position == door:
+			if market:
+				cancel_attack(actor.id)
+				return false
+			error = "ordinary pursuit has no admitted support transition (%d type%d %s layer%d/%d to %d %s layer%d/%d via %s)" % [
+				actor.id, actor.native_type, Movement.native_cell(movement.world_position), actor.support_layer, actor.support_ref,
+				target.id, Movement.native_cell(pursuit.target_xy), target.support_layer, target.support_ref, door]
+			return false
+		if not pursuit.moving() or pursuit.endpoint != door:
+			pursuit.approach(actor, target, radius, false)
+			pursuit.endpoint = door
+			pursuit.support = actor.support_ref
+			pursuit.layer = actor.support_layer
+			pursuit.stop_mode = 0
+			pursuit.radius = 0
+		movement.substate254 = 2
+		return false
+	if pursuit.moving() and pursuit.stop_mode == 0 and pursuit.radius == 0 \
+			and pursuit.endpoint != pursuit.target_xy and not pursuit.inverted \
+			and (actor.native_type in Sim.PURSUIT_TRANSITION_TYPES or NativePursuit.is_porto_market_support(actor.native_type, actor.support_ref) \
+				or NativePursuit.is_porto_market_support(actor.native_type, pursuit.support)):
+		pursuit.clear()
+		movement.substate254 = 1
+		actor.native_runtime["secondary"] = 0
+		actor.native_runtime["state336"] = 0
+		actor.native_runtime["state338"] = 0
 	if movement.substate254 == 1:
 		var too_close: bool = not context["source_controllable"] and distance < low
 		if distance > high or too_close:
@@ -5285,7 +11705,12 @@ func _tick_native_pursuit(actor: ActorState, target: ActorState, radius: int, co
 			pursuit.inverted = true
 			pursuit.retreat_attempt = (pursuit.retreat_attempt + 1) & 255
 		else:
-			pursuit.approach(actor,target,radius,distance < low)
+			# 81D83E8 refreshes 344/348 and stop mode, not radius374 or
+			# the one-shot occupancy exemption601 consumed by route admission.
+			pursuit.endpoint = pursuit.target_xy
+			pursuit.layer = target.support_layer
+			pursuit.stop_mode = 15
+			pursuit.inverted = false
 			pursuit.attempt = (pursuit.attempt + 1) & 255
 		return false
 	# Stopped secondary:8307F80 and navigation admission are separate guards.
@@ -5300,10 +11725,89 @@ func _tick_native_pursuit(actor: ActorState, target: ActorState, radius: int, co
 		if absi(returned.x-pursuit.target_xy.x) < radius+80 and absi(returned.y-pursuit.target_xy.y) < radius+80:
 			movement.substate254 = 0
 			return false
-	# The door selector consumes real sector-local cObject refs and their
-	# cItemBin+52 state, not static art or an invented no-door assumption.
-	error = "81C7BCE requires the source sector door-object/cItemBin population before its refusal transition can be consumed"
+	var door := _dispatch_porto_pursuit_door(actor)
+	if door.has("error"):
+		error = door["error"]
+	elif int(door["reference"]) == 0:
+		# 81D83E8 clears only primary252/254 on a zero result.
+		movement.state252 = 0
+		movement.substate254 = 0
 	return false
+
+
+func _initial_pursuit_door(actor: ActorState) -> Dictionary:
+	var pursuit := actor.native_pursuit
+	if actor.native_movement.state252 != 4 or pursuit.attempt != 0 or pursuit.retreat_attempt != 0 \
+			or actor.native_target_id != player_id or not _native_alive(registry.get_actor(player_id)) \
+			or (int(actor.native_runtime["flags500"]) & 4) != 0:
+		return {"error": "81C7BCE initial pursuit retry or relationship successor is not admitted"}
+	return _dispatch_porto_pursuit_door(actor)
+
+
+func _dispatch_porto_pursuit_door(actor: ActorState) -> Dictionary:
+	var chosen := _porto_pursuit_door(actor)
+	if chosen.has("error") or chosen["reference"] == 0: return chosen
+	var runtime := actor.native_runtime
+	if actor.native_movement.state252 != 4 or runtime.has("door_target260") \
+			or ((int(runtime["flags512"]) & 0x10) != 0 and (int(runtime["flags500"]) & 0x2000) == 0):
+		return {"error": "event7 door retarget has no admitted ordinary primary4 owner"}
+	# 8171ABF writes the noncreature reference to +260, not a registry ID.
+	actor.native_target_id = 0
+	runtime["door_target260"] = chosen["reference"]
+	return chosen
+
+
+func _consume_porto_door_target(actor: ActorState) -> void:
+	var ref := int(actor.native_runtime["door_target260"])
+	var xy := actor.native_pursuit.target_xy
+	if sim.interior != null and sim.interior.triggers != null:
+		var store := sim.interior.triggers
+		for door: Array in QuestCast.PORTO_DOORS.values():
+			var trigger := store.script_trigger_at(door[4], 0)
+			if store.has_trigger(trigger) and int(store.record(trigger)["ref"]) == ref:
+				xy = door[3]
+				break
+	# 81D83E8 resolves cObject XY, then the creature cast fails. It stops
+	# this ordinary non-player pursuit without opening or attacking the door.
+	cancel_attack(actor.id)
+	actor.native_runtime["flags512"] = int(actor.native_runtime["flags512"]) & ~0x10
+	actor.native_movement.stop()
+	actor.native_pursuit.target_xy = xy
+
+
+func _porto_pursuit_door(actor: ActorState) -> Dictionary:
+	# Scope each result to the mounted census and reached actor family.
+	var sector := Movement.native_cell(actor.native_movement.world_position) / Sacred.SECT
+	var offset := (sector - _sector_current).abs()
+	var actor_class := int(actor.native_runtime.get("class", -1))
+	var garrison := sector in [Vector2i(53, 39), Vector2i(53, 40)] \
+		and actor_class == 14 and actor.native_type in [260, 671]
+	var doorless := (sector == Vector2i(51, 43) and actor_class == 14 and actor.native_type == 691) \
+		or (sector == Vector2i(53, 41) and ((actor_class == 8 and actor.native_type == 76) \
+			or (actor_class == 14 and actor.native_type == 671)))
+	if not actor.native_movement.positioned or not (garrison or doorless) or maxi(offset.x, offset.y) > 1 \
+			or not campaign.is_empty() or start_class != START_CLASS or not _sector_visited.has(sector) \
+			or _content_identity.get("sha256") != "623e3d9a44eaf823f4af0f6d1ab3989921d60acb9ee4b984d9c4bde45845de3e" \
+			or sim.interior == null or sim.interior.triggers == null:
+		return {"error": "81C7BCE lacks an admitted door index: actor%d type%d class%d sector%s" % [
+			actor.id, actor.native_type, actor_class, sector]}
+	# Mounted 51043/53041 Init/Enter and the CreateObj census rule out kind10.
+	if doorless:
+		return {"ok": true, "reference": 0}
+	var store := sim.interior.triggers
+	var rows: Array[Dictionary] = []
+	for door: Array in QuestCast.PORTO_DOORS.values():
+		var cell: Vector2i = door[2]
+		if cell / Sacred.SECT != sector: continue
+		var trigger := store.script_trigger_at(door[4], 0)
+		if not store.has_trigger(trigger):
+			return {"error": "81C7BCE Porto door lacks its authored trigger patch"}
+		var ref := int(store.record(trigger)["ref"])
+		if ref <= 16:
+			return {"error": "81C7BCE Porto door requires actual Enter birth on this sector; restore does not replay it"}
+		rows.append({"type": door[0], "itembin52": trigger, "source_reference": ref,
+			"layer": 0, "position": door[3]})
+	return NativeObjectPopulation.select_door_rows(actor, rows, _native_items, store)
 
 func _handoff_native_melee(actor: ActorState) -> bool:
 	var cached_target := actor.native_pursuit.target_xy
@@ -5346,34 +11850,6 @@ func _tick_native_defence(actor: ActorState) -> bool:
 	motion._blend(idle, 0.05, 1.0, 10000)
 	return true
 
-func collect_nearby(mode: int) -> Dictionary:
-	var actor := registry.get_actor(player_id)
-	if mode == 0 or not _native_alive(actor) or pending_pickup_id != NO_PICKUP:
-		return {"ok": true, "collected": 0}
-	var count := 0
-	if mode == 1:
-		for item: ItemInstances.Instance in items.all_instances():
-			if item.location != ItemInstances.Location.GROUND:
-				continue
-			var ready := _pickup_ready(actor, item)
-			if ready.get("ready", false):
-				var problem := pickup_item(item.instance_id)
-				if not problem.is_empty():
-					return {"ok": false, "error": problem, "collected": count}
-				count += 1
-	for currency: Dictionary in native_currency:
-		if currency["consumed"] or int(currency["support_layer"]) != actor.support_layer:
-			continue
-		var position: Vector3i = currency["position"]
-		if HandMode.raw_distance(actor.native_movement.world_position, Vector2i(position.x, position.y)) > 100:
-			continue
-		native_pending_currency_ref = int(currency["reference"])
-		_complete_currency_pickup()
-		native_pending_currency_ref = 0
-		if currency["consumed"]:
-			count += 1
-	return {"ok": true, "collected": count}
-
 const HUD_POTIONS := [
 	[5171, 5145, 5140, 5056, 5057, 5058, 3999],
 	[5169, 5143, 5138], [5170, 5144, 5139],
@@ -5405,6 +11881,7 @@ func select_art(art_id: int) -> String:
 	if actor == null: return "No active hero."
 	for art: Dictionary in actor.native_runtime["combat_arts"]:
 		if int(art["id"]) == art_id:
+			if art_id != 1071 and actor.native_runtime.has("attack_art_approach"): cancel_attack(player_id)
 			actor.native_runtime["selected_art"] = art_id
 			return ""
 	return "The hero has not learned that art."
@@ -5424,40 +11901,89 @@ func hud_state() -> Dictionary:
 	if actor == null: return {}
 	var potions: Array[Dictionary] = []
 	for name: String in HUD_POTION_NAMES: potions.append({"name": name, "count": 0})
+	var weapon: ItemInstances.Instance
+	var shield := 0
 	for item: ItemInstances.Instance in items.all_instances():
-		if item.owner_id != player_id or item.location != ItemInstances.Location.INVENTORY: continue
+		if item.owner_id != player_id: continue
+		if item.location == ItemInstances.Location.EQUIPPED and item.slot in [12, 13] \
+				and _native_items.category_of(item.definition_id) == 5:
+			if weapon == null or item.slot == 12: weapon = item
+		if item.location == ItemInstances.Location.EQUIPPED and item.slot == 12 \
+				and _native_items.category_of(item.definition_id) == 13:
+			shield = item.definition_id
+		if item.location != ItemInstances.Location.INVENTORY: continue
 		for index in HUD_POTIONS.size():
 			if HUD_POTIONS[index].has(item.definition_id):
 				potions[index]["count"] = int(potions[index]["count"]) + 1
 				break
+	var weapon_damage := Vector4i.ZERO
+	if weapon != null and weapon.native_inline.size() == 130:
+		var data := weapon.native_inline
+		for channel in 4:
+			weapon_damage[channel] = data.decode_s16(28 + channel * 2) + data.decode_s16(36 + channel * 2)
 	var arts := learned_arts()
 	var selected := int(actor.native_runtime.get("selected_art", int(arts[0]["id"]) if not arts.is_empty() else 0))
 	var chosen := {}
 	for art: Dictionary in arts:
 		if int(art["id"]) == selected: chosen = art
+	return {"hp": actor.hp, "hp_max": actor.hp_max, "level": hero_level, "xp": hero_xp,
+		"next_xp": Progression.xp_threshold(hero_level), "gold": hero_gold, "potions": potions,
+		"arts": arts, "art": chosen, "selected_art": selected,
+		"weapon": weapon.definition_id if weapon != null else 0, "weapon_damage": weapon_damage,
+		"shield": shield,
+		"learn_points": int(actor.native_runtime.learn_points),
+		"free_attributes": int(actor.native_runtime["free_attribute_points"])}
+
+func character_text() -> String:
+	var actor := registry.get_actor(player_id)
 	var profile := actor.native_profile
 	var text := "Level %d   Health %d / %d\nXP %d / %d   Gold %d\n\n" % [
 		hero_level, actor.hp, actor.hp_max, hero_xp, Progression.xp_threshold(hero_level), hero_gold]
-	var labels := ["Strength", "Endurance", "Dexterity", "Physical regeneration", "Mental regeneration", "Charisma"]
-	for i in 6: text += "%s: %d\n" % [labels[i], profile["attributes"][i]]
+	for i in 6: text += "%s: %d\n" % [ATTRIBUTE_NAMES[i], profile["attributes"][i]]
 	text += "\nAttack: %.1f   Defence: %.1f\n" % [profile["attack_rating"], profile["defence_rating"]]
 	for channel in 4:
 		text += "%s: damage %.1f – %.1f   armour %.1f   resistance %d%%\n" % [
 			["Physical", "Fire", "Magic", "Poison"][channel],
 			profile["damage_lower"][channel], profile["damage_upper"][channel],
 			profile["armour"][channel], profile["resistance"][channel]]
-	text += "\nUnspent skill points: %d\n" % hero_skill_points
+	text += "\nAvailable attribute points: %d\nUnspent skill points: %d\n" % [actor.native_runtime["free_attribute_points"], hero_skill_points]
 	for skill: Dictionary in profile["skills"]:
-		text += "Skill %d: rank %d\n" % [skill["id"], skill["total"]]
-	var book := ""
+		if skill["total"] != skill["level"]:
+			text += "%s: effective rank %d\n" % [skill_name(skill["id"]), skill["total"]]
+	return text
+
+func journal_entries() -> Array[Dictionary]:
+	if _hud_resources == null: _hud_resources = Sacred.Resources.new(install.path_join("scripts/us/global.res"))
+	var grouped := {}
+	var entries: Array[Dictionary] = []
 	for line: Dictionary in quest_log.lines:
 		var value := str(line["text"])
 		if value.is_empty(): value = _hud_resources.resolve(str(line["key"]))
-		book += "%s%s\n\n" % ["Completed: " if quest_log.is_done(int(line["quest"])) and int(line["kind"]) == 0 else "", value.replace("<n>", "\n")]
-	return {"hp": actor.hp, "hp_max": actor.hp_max, "level": hero_level, "xp": hero_xp,
-		"next_xp": Progression.xp_threshold(hero_level), "gold": hero_gold, "potions": potions,
-		"arts": arts, "art": chosen, "selected_art": selected, "character": text,
-		"journal": book if not book.is_empty() else "No journal entries yet."}
+		var id := int(line["quest"])
+		if not grouped.has(id):
+			var entry := {"id": id, "title": "Quest %d" % id, "pages": [], "done": quest_log.is_done(id)}
+			if quest_log.is_failed(id): entry["failed"] = true
+			grouped[id] = entry
+			entries.append(entry)
+		value = Sacred.Resources.presentation_text(value)
+		if int(line["kind"]) == 0: grouped[id]["title"] = value
+		elif not value.is_empty(): grouped[id]["pages"].append(value)
+	var hero := registry.get_actor(player_id)
+	if hero != null and hero.native_runtime.has("main_quest_items"):
+		var names := PackedStringArray()
+		var quest_items: Dictionary = hero.native_runtime["main_quest_items"]
+		for definition: int in quest_items:
+			var name := Sacred.Resources.presentation_text(_hud_resources.by_id(quest_items[definition]))
+			names.append(name if not name.is_empty() else definition_label(definition))
+		var title := Sacred.Resources.presentation_text(_hud_resources.by_id(9033))
+		entries.append({"id": -2, "title": title, "pages": ["\n".join(names)], "done": false})
+	if hero != null:
+		for definition in hero.native_runtime.get("read_books", []):
+			var ref := _native_items.book_reference(int(definition))
+			if ref == 0: continue
+			entries.append({"id": -int(definition), "title": _pickup_resource(ref),
+				"pages": [_pickup_resource(ref + 1)], "done": false})
+	return entries
 
 ## 836250A/83625D4 -> 816C244 health/33:4/33:5/30/recovery events.
 func use_potion(index: int) -> String:
@@ -5471,15 +11997,95 @@ func use_potion(index: int) -> String:
 			selected = item
 			break
 	if selected == null: return "No %s in inventory." % HUD_POTION_NAMES[index].to_lower()
+	return drink_item(selected.instance_id)
+
+func _inventory_rune_id(definition: int) -> int:
+	return _native_items.native_rune_descriptor(definition) if _native_items.category_of(definition) == 28 else 0
+
+
+func use_inventory_item(id: int) -> String:
+	var actor := registry.get_actor(player_id)
+	var item := items.instance(id)
+	if not game_active or not _native_alive(actor): return "Using items requires a living active hero."
+	if item == null or item.location != ItemInstances.Location.INVENTORY or item.owner_id != player_id:
+		return "That item is not in your backpack."
+	if potion_slot(item.definition_id) >= 0: return drink_item(id)
+	var book := _native_items.book_reference(item.definition_id)
+	if book != 0:
+		if _pickup_resource(book).is_empty() or _pickup_resource(book + 1).is_empty():
+			return "This book's text is missing from the installed resources."
+		var read: Array = actor.native_runtime.get_or_add("read_books", [])
+		if not read.has(item.definition_id): read.append(item.definition_id)
+		if (item.source_flags & 0x08000000) != 0: items.despawn(id)
+		return ""
+	var art_id := _inventory_rune_id(item.definition_id)
+	if art_id <= 0 or not _art_data.can_learn(art_id, actor.native_type):
+		return "This hero cannot learn that art."
+	var problem := _item_admission(actor, item)
+	if not problem.is_empty(): return problem
+	var equipment := _native_equipment(actor)
+	if equipment.has("error"): return str(equipment["error"])
+	var inputs := _profile_inputs(actor, equipment)
+	var arts: Array = inputs["combat_arts"]
+	var upgraded: Dictionary = {}
+	var partner := _rune_partner(art_id, actor.native_type, arts)
+	for target in [art_id, partner]:
+		if target == 0: continue
+		var rank := {}
+		for art: Dictionary in arts:
+			if art.id == target:
+				rank = art
+				break
+		if rank.is_empty():
+			rank = {"id": target, "level": 0, "temp": 0, "total": 0.0, "remaining": 0.0}
+			arts.append(rank)
+		if rank.level == 255:
+			if target == art_id: return "This combat art is already at maximum rank."
+			continue
+		upgraded[target] = Vector2(rank.total, rank.remaining)
+		rank.level += 1
+	var profile := ActorStats.native_profile(_native_creatures, actor.native_type, hero_level,
+		_native_balance, ambient.difficulty, equipment["equipped"], inputs)
+	if profile.has("error"): return str(profile["error"])
+	for art: Dictionary in profile["combat_arts"]:
+		if not upgraded.has(art.id): continue
+		var old: Vector2 = upgraded[art.id]
+		art.remaining = minf(art.total, old.y + maxf(0.0, art.total - old.x))
+	items.despawn(id)
+	actor.native_runtime["combat_arts"] = profile["combat_arts"]
+	actor.native_profile["combat_arts"] = profile["combat_arts"]
+	return ""
+
+
+func _rune_partner(id: int, hero_type: int, arts: Array) -> int:
+	# 8217FB6/8219FCE share ranks with the matching transformation art.
+	const FORM_PAIRS := [[1022, 1023], [1024, 1025], [1026, 1027], [1028, 1029],
+		[1073, 1038], [1074, 1039], [1075, 1040], [1076, 1041]]
+	const DEMON_PAIRS := [[1094, 1091], [1097, 1092], [1099, 1101], [1098, 1102], [1100, 1103]]
+	if hero_type in [6, 7, 9]:
+		for pair: Array in DEMON_PAIRS if hero_type == 9 else FORM_PAIRS:
+			if id == pair[0]: return pair[1]
+			if id == pair[1]: return pair[0]
+	var existing := int(preload("res://world/art_profile.gd").PAIRED.get(id, 0))
+	for row: Dictionary in arts:
+		if row.id == existing: return existing
+	return 0
+
+
+func drink_item(id: int) -> String:
+	var actor := registry.get_actor(player_id)
+	var selected := items.instance(id)
+	if not game_active or not _native_alive(actor): return "Potions require a living active hero."
+	if selected == null or selected.location != ItemInstances.Location.INVENTORY or selected.owner_id != player_id:
+		return "That bottle is not in your backpack."
+	var index := potion_slot(selected.definition_id)
+	if index < 0: return "That item is not a potion."
 	var size := clampi(HUD_POTIONS[index].find(selected.definition_id), 0, 2)
 	if index == 0:
 		size = 0 if selected.definition_id in [5171, 5056] else (1 if selected.definition_id in [5145, 5057] else 2)
 		if actor.hp >= actor.hp_max: return "Health is already full."
-		var divisor := _native_balance.i32(4608 + ambient.difficulty * 4)
-		if divisor <= 0: return "The owned healing-potion divisor is invalid."
-		var strength := mini(100, _native_balance.i32(4596 + size * 4) / divisor)
-		actor.hp = mini(actor.hp_max, actor.hp + strength * actor.hp_max / 100)
-		player_hp = actor.hp
+		var problem := _heal(actor, size)
+		if not problem.is_empty(): return problem
 	elif index in [1, 3]:
 		var duration := float(int(_native_balance.f32((4392 if index == 1 else 4456) + size * 20 + ambient.difficulty * 4)))
 		if not is_finite(duration) or duration <= 0: return "The owned potion duration is invalid."
@@ -5514,10 +12120,20 @@ func use_potion(index: int) -> String:
 	invalidate_actor_profile(player_id)
 	return ""
 
+
+func _heal(actor: ActorState, size: int) -> String:
+	var divisor := _native_balance.i32(4608 + ambient.difficulty * 4)
+	if divisor <= 0: return "The owned healing divisor is invalid."
+	var strength := mini(100, _native_balance.i32(4596 + size * 4) / divisor)
+	actor.hp = mini(actor.hp_max, actor.hp + strength * actor.hp_max / 100)
+	player_hp = actor.hp
+	return ""
+
 func _tick_hero_recovery(elapsed: float) -> void:
 	var actor := registry.get_actor(player_id)
 	if not _native_alive(actor) or not game_active: return
 	var dt := minf(elapsed, 0.3)
+	_tick_hero_life(actor, dt)
 	var fields: Dictionary = actor.native_profile["native_fields"]
 	for art: Dictionary in actor.native_runtime["combat_arts"]:
 		if float(art["remaining"]) <= 0: continue
@@ -5532,7 +12148,43 @@ func _tick_hero_recovery(elapsed: float) -> void:
 			effects.remove_at(i)
 			invalidate_actor_profile(player_id)
 
-func cast_selected_art(target_id: int) -> Dictionary:
+
+func _tick_hero_life(actor: ActorState, elapsed: float) -> void:
+	# 81F118A advances live life with a Q12 accumulator, then retains only
+	# the low ten bits after a gain. The eased HP cache is a separate lane.
+	if actor.hp >= actor.hp_max:
+		actor.native_runtime.erase("life_recovery_fraction")
+		return
+	var tuning := 2296 # RegNoEnemy
+	if (int(actor.native_runtime["flags512"]) & 0x8000) != 0:
+		tuning = 2288 # RegInFight
+	else:
+		for id: int in registry.ids():
+			var other := registry.get_actor(id)
+			if (other.native_target_id == player_id or id == actor.native_target_id) \
+					and is_hostile(id) and HandMode.raw_distance(actor.native_movement.world_position,
+						other.native_movement.world_position) <= 1000:
+				tuning = 2292 # RegEnemyNear
+				break
+	var pool := 2 * int(actor.native_profile["attributes"][3])
+	var constitution := _skill_total(actor, 33)
+	if constitution > 0:
+		var bonus := Combat.skill_rating(_native_balance.f32(404), constitution,
+			_native_balance.f32(408), _native_balance.f32(412))
+		pool = int(pool + pool * bonus * 0.0099999998)
+	for effect: Dictionary in actor.native_runtime["effects"]:
+		if int(effect["id"]) == 12:
+			pool = int(pool + pool * float(effect["value20"]))
+	var fraction := int(int(actor.native_runtime.get("life_recovery_fraction", 0))
+		+ pool * _native_balance.i32(tuning) * elapsed)
+	if fraction >= 4096:
+		actor.hp = mini(actor.hp_max, actor.hp + (fraction >> 12))
+		player_hp = actor.hp
+		fraction &= 0x3ff
+	actor.native_runtime["life_recovery_fraction"] = fraction
+
+## Shared read-only admission for casting and cursor glow; never spends recovery.
+func selected_art_target(target_id: int) -> Dictionary:
 	var actor := registry.get_actor(player_id)
 	if not game_active or not _native_alive(actor):
 		return {"ok": false, "error": "Casting requires a living active hero."}
@@ -5552,20 +12204,37 @@ func cast_selected_art(target_id: int) -> Dictionary:
 	var target := registry.get_actor(target_id)
 	if not _native_alive(target) or not is_hostile(target_id):
 		return {"ok": false, "error": "Point at or select a living enemy before casting."}
-	var context := _melee_context(actor, target)
+	var context := _native_los(actor, target)
 	if context.has("error"): return {"ok": false, "error": context["error"]}
-	if not context["los"] or actor.support_layer != target.support_layer:
+	if not context["los"] or actor.support_layer != target.support_layer or actor.support_ref != target.support_ref:
 		return {"ok": false, "error": "The selected enemy is not visible on the same floor."}
-	if selected == 1071:
-		var distance := HandMode.raw_distance(actor.native_movement.world_position, target.native_movement.world_position)
-		var reach := (HandMode.body_radius(actor.native_type, actor.native_motion.weapon_mode)
-			+ HandMode.body_radius(target.native_type, target.native_motion.weapon_mode)) / 2
-		if distance > reach: return {"ok": false, "error": "Move closer to cast this art."}
+	if actor.native_motion == null or target.native_motion == null:
+		return {"ok": false, "error": "native art requires both actors' authored motion metadata"}
+	var controller := AttackArt.admission(self, actor, selected)
+	if not controller["ok"]:
+		return controller
+	if selected == 1071 and HandMode.raw_distance(actor.native_movement.world_position, target.native_movement.world_position) > 2000:
+		return {"ok": false, "error": "The selected enemy is outside pursuit range."}
+	return {"ok": true, "actor": actor, "target": target, "id": selected}
+
+func cast_selected_art(target_id: int) -> Dictionary:
+	var selection := selected_art_target(target_id)
+	if not selection["ok"]:
+		return selection
+	var actor: ActorState = selection["actor"]
+	var target: ActorState = selection["target"]
+	var selected: int = selection["id"]
+	if selected == 1071 and not AttackArt._within_melee_reach(actor, target):
+		var approach := request_attack(target_id)
+		if approach["ok"]:
+			actor.native_runtime["attack_art_approach"] = true
+		return approach
+	var reason := _refresh_actor_profile(actor)
+	if reason.is_empty(): reason = _refresh_actor_profile(target)
+	if not reason.is_empty():
+		return {"ok": false, "error": reason}
 	_bind_sim_hooks()
-	var result := AttackArt.begin(self, actor, target, selected)
-	if result["ok"]:
-		native_transitions.append({"kind": "art_cast", "source": player_id, "target": target_id, "art": selected})
-	return result
+	return AttackArt.begin(self, actor, target, selected)
 
 func _apply_irritation(caster: ActorState, target: ActorState, art: Dictionary) -> String:
 	if not _native_alive(target): return "Irritation lost its living recipient."
@@ -5622,4 +12291,9 @@ func quest_marker_states() -> Dictionary[int, int]:
 			state = int(dialogue_runtime.definitions[index]["state"])
 		else: continue
 		out[id] = state
+	# Service markers do not depend on a quest dialogue. The ordinary
+	# market and inn trader share the same admission as click-to-trade.
+	for id: int in registry.ids():
+		if not out.has(id) and _is_merchant(registry.get_actor(id)):
+			out[id] = 33
 	return out

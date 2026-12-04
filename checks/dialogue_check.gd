@@ -95,6 +95,12 @@ func _init() -> void:
 	_conditions()
 	_callback_definition_context(runtime)
 	_seraphim_acknowledgement(install)
+	host.mark_entered(5001)
+	var before_fanfare := host.effects.size()
+	expect(runtime.end_quest(5001) and host.is_done(5001) and runtime.end_quest(5001),
+		"the authored side quest transitions to completed once")
+	expect(host.effects.size() == before_fanfare + 1 and host.effects.back().get("kind") == "QuestFanfare",
+		"successful side-quest completion queues one native fanfare, not one per repeated EndQuest")
 	print("dialogue_check OK Romata installed text, trigger03, purse, registry, flags and restore")
 	finish()
 
@@ -184,7 +190,7 @@ func _seraphim_acknowledgement(install: String) -> void:
 		if int(actor["id"]) == session.player_id:
 			actor["native_movement"]["state252"] = 0
 	expect(session.restore(invalid).contains("deferred native idle") and session.snapshot() == paused,
-		"an unconstructed motion control outside startup is rejected without replacing the session")
+"an absent control outside the startup dialogue is rejected transactionally")
 	var paused_error := session.restore(JSON.parse_string(JSON.stringify(paused)))
 	var resumed := runtime.result()
 	if not expect(paused_error == "" and not session.game_active \
@@ -193,7 +199,7 @@ func _seraphim_acknowledgement(install: String) -> void:
 			"paused help restore retains its real resume acknowledgement: %s" % paused_error):
 		return
 	expect(session.registry.get_actor(session.player_id).native_motion.active == 0,
-		"paused Help restores the original absence of an animation control")
+"paused Help restores the absence of an animation control")
 	expect(not runtime.choose(1, help["revision"]).get("ok", false),
 		"restore invalidates the old presentation callback revision")
 	help = runtime.result()
@@ -292,13 +298,14 @@ func _before_movement_handoff(session: GameSession, target_id: int) -> void:
 	expect(session.snapshot()["script_lifetime"]["talk"]["target_id"] == target_id,
 		"dialogue enqueue cannot prematurely complete primary/secondary talk ownership")
 	expect(hero.native_motion.queued == 177 and hero.native_motion.queued_repetitions == 10000,
-		"ordinary novice handoff installs the hero's long-running native TALK control")
+"ordinary novice handoff installs the hero's long-running native TALK control")
 	var opened: Dictionary = session.dialogue_runtime.open(request["handle"])
 	if expect(opened.get("ok", false), "real novice owns the handed-off conversation"):
 		session._after_talk_tick()
 		session.sim.tick_once(session.registry, hero.cell, 0.25)
 		session.sim.tick_once(session.registry, hero.cell, 0.016)
-		expect(hero.native_motion.action_name() == "TALK" and hero.native_movement.world_position == before,
+		expect(hero.native_motion.action_name() == "TALK" and hero.native_motion.sample_active == 177 \
+				and hero.native_movement.world_position == before,
 			"visible conversation samples TALK after its blend without moving the hero")
 		session.dialogue_runtime.close()
 		session._after_talk_tick()

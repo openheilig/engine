@@ -45,6 +45,14 @@ func _init() -> void:
 
 	var midx := models.index_of(MODEL)
 	assert(midx >= 0, "no model entry named %s" % MODEL)
+	# The archive contains both a mesh and a motion named GLADIATOR.GRN.
+	var motion := models.clip_index_of(MODEL)
+	expect(motion > midx and models.kind_of(midx) == Sacred.Models.KIND_MESH
+		and models.kind_of(motion) == Sacred.Models.KIND_MOTION, "same-name mesh and motion resolve independently")
+	var bytes_before := Sacred.Pak.read_bytes
+	expect(models.index_of(" gladiator ") == midx and models.clip_index_of("gladiator") == motion,
+		"reused names retain case-insensitive, first-entry lookup")
+	expect(Sacred.Pak.read_bytes == bytes_before, "repeating a known mesh/clip lookup must not rescan archive headers")
 	var clip := _measure(models, midx, CLIP)
 	var ctrl := _measure(models, midx, CONTROL)
 

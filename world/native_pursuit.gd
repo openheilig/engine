@@ -27,6 +27,9 @@ var cursor := 0
 var admission := 0
 var ray_result := 0
 
+static func is_porto_market_support(type: int, support_ref: int) -> bool:
+	return support_ref == 741226 and type in [76,260,669]
+
 func moving() -> bool:
 	return secondary == 1 and live_reference != 0 and substate in [0, 1, 2]
 

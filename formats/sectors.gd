@@ -1,5 +1,6 @@
 extends RefCounted
 const Pak := preload("res://formats/pak.gd")
+const Common := preload("res://formats/common.gd")
 ## `world/sectors.keyx` -- the per-sector ENVIRONMENT record, and with it the
 ## answer to a standing open question: what selects the music and atmosphere as
 ## the player moves (row 960).
@@ -133,6 +134,33 @@ func climate(sx: int, sy: int) -> int:
 func region(sx: int, sy: int) -> int:
 	return _u8(index_of(sx, sy), O_REGION)
 
+
+## 811AC50 translates the physical region byte before selecting script hooks.
+## Only the owned Linux 1.0.02 table is admitted; do not treat adjacent ELF data
+## as remaps for unknown physical regions.
+static func region_script_ids(install: String) -> PackedByteArray:
+	var path := install.path_join("sacred")
+	var offset := Common.elf_vaddr_offset(path, 0x8734e40)
+	if offset < 0 or Common.elf_vaddr_offset(path, 0x8734e84) != offset + 68:
+		return PackedByteArray()
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null: return PackedByteArray()
+	file.seek(offset)
+	var ids := file.get_buffer(69)
+	var hash := HashingContext.new()
+	hash.start(HashingContext.HASH_SHA256)
+	hash.update(ids)
+	return ids if hash.finish().hex_encode() == "e94d0050af544b6a4d41700500b7d75f9baa55d19a1854912e4473144509644a" \
+		else PackedByteArray()
+
+static func environment_has_room(bytes: PackedByteArray, offset: int) -> bool:
+	var enabled := int(bytes[offset + 4])
+	for i in 4:
+		if (enabled & (1 << i)) != 0 and bytes.decode_u16(offset + 5 + 28 * i) == 4:
+			return true
+	return false
+
+
 ## FillSector resolves the independently copied cSectorEnvironment of its
 ## rectangle origin. Kind4 uses enabled bits+4 and four28-byte descriptors.
 ## The sector+48 negative-lookup cache starts0 in the sector constructor; it
@@ -146,11 +174,7 @@ func ambient_metadata(sector: Vector2i) -> Dictionary:
 			"region_dungeon": false, "dungeon_birth": false,
 			"initial_timer_ms": 0, "spawn_count_percent": 0, "spawn_level_low": 0, "spawn_level_high": 0}
 	var offset := HEADER + row * REC + O_ENV
-	var enabled := int(_b[offset + 4])
-	var dungeon := false
-	for i in 4:
-		if (enabled & (1 << i)) != 0 and _b.decode_u16(offset + 5 + 28 * i) == 4:
-			dungeon = true
+	var dungeon := environment_has_room(_b, offset)
 	return {"present": true, "region_id": int(_b[offset + 215]), "region_present": true,
 		"region_dungeon": dungeon, "dungeon_birth": dungeon,
 		"initial_timer_ms": _b.decode_u32(offset + 154),
@@ -190,3 +214,34 @@ func env_of(sx: int, sy: int) -> Dictionary:
 		"music": _u32(i, O_MUSIC),
 		"atmo2": _u32(i, O_ATMO2),
 	}
+
+## cWorldView2::showWorld reads four enabled 28-byte descriptors, independent
+## of the sector music and climate. Intervals are real seconds, not game hours.
+func weather_profile(sector: Vector2i) -> Dictionary:
+	var row := index_of(sector.x, sector.y)
+	if row < 0: return {}
+	var offset := HEADER + row * REC + O_ENV
+	var bands: Array[Vector4] = []
+	var interior := false
+	for i in 4:
+		if (_b[offset + 4] & (1 << i)) == 0: continue
+		var p := offset + 5 + i * 28
+		var kind := _b.decode_u16(p)
+		if kind == 4: interior = true
+		if kind > 2: continue
+		# shortcut: repeat the midpoint of each authored range until the native weather RNG is ported.
+		var clear := (_b.decode_u32(p+2) + _b.decode_u32(p+6)) * 0.5
+		var wet := (_b.decode_u32(p+10) + _b.decode_u32(p+14)) * 0.5
+		if wet > 0.0:
+			bands.append(Vector4(kind, clear, wet, clampf((_b[p+18]+_b[p+19])*0.005, 0.0, 1.0)))
+	return {"interior": interior, "bands": bands}
+
+static func weather_strength(profile: Dictionary, seconds: float) -> Vector3:
+	var strength := Vector3.ZERO
+	if profile.is_empty() or profile["interior"]: return strength
+	for band: Vector4 in profile["bands"]:
+		var age := fmod(seconds, band.y + band.z) - band.y
+		if age <= 0.0: continue
+		var ramp := minf(5.0, band.z * 0.25)
+		strength[int(band.x)] = band.w * smoothstep(0.0, ramp, minf(age, band.z-age))
+	return strength

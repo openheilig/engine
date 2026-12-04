@@ -114,21 +114,14 @@ static func certify_ordinary(start: RefCounted, vm: RefCounted, table: RefCounte
 	var reason := _census_records(records, vm, table, funkcode, items, census, {}, "startcode")
 	if not reason.is_empty():
 		return {"error": reason}
-	# Use existing Statics.blob: no second PAK decoder or static/object conflation.
-	var count := statics.count()
-	if count <= 1:
-		return {"error": "869 absence requires the complete nonempty static source table"}
-	for index: int in range(1, count):
-		var row := statics.blob(index)
-		if row.size() < 64 or row.decode_u32(0) != index:
-			return {"error": "869 static producer census cannot admit record%d" % index}
-		if row.decode_u32(4) == SOULCATCHER:
-			return {"error": "static source record%d can produce869; an actual active object population is required" % index}
+	reason = _static_census(statics)
+	if not reason.is_empty():
+		return {"error": reason}
 	var scopes: Array = census["scopes"].keys()
 	scopes.sort()
 	var proof := {"schema": SCHEMA, "boundary": BOUNDARY,
 		"bootstrap_sha256": _sha256(source_code), "funkcode_sha256": _sha256(funkcode),
-		"static_records": count - 1, "static869_declarations": 0,
+		"static_records": statics.count() - 1, "static869_declarations": 0,
 		"object_declarations": census["object_declarations"], "bootstrap869_declarations": 0,
 		"procedure_scopes": scopes, "door_declarations": census["door_declarations"],
 		"door_offsets": census["door_offsets"], "blocked_producers": BLOCKED_PRODUCERS.duplicate(),
@@ -139,6 +132,26 @@ static func certify_ordinary(start: RefCounted, vm: RefCounted, table: RefCounte
 	# Deliberately DO NOT set corpse_objects=[]: this certifies only type869,
 	# not a complete empty world and not the absence of actual door objects.
 	return {"ok": true, "population": proof}
+
+static func _static_census(statics: Sacred.Statics) -> String:
+	var count := statics.count()
+	if count <= 1:
+		return "869 absence requires the complete nonempty static source table"
+	for first in range(1, count, 4096):
+		var n := mini(4096, count - first)
+		var block := statics.packed_records(first, n)
+		for j in n:
+			var index := first + j
+			var bytes := block
+			var at := j * 64
+			if block.is_empty():
+				bytes = statics.blob(index)
+				at = 0
+			if bytes.size() < at + 64 or bytes.decode_u32(at) != index:
+				return "869 static producer census cannot admit record%d" % index
+			if bytes.decode_u32(at + 4) == SOULCATCHER:
+				return "static source record%d can produce869; an actual active object population is required" % index
+	return ""
 
 static func _census_records(records: Array, vm: RefCounted, table: RefCounted,
 		code: PackedByteArray, items: Sacred.Items, census: Dictionary,
@@ -354,21 +367,25 @@ static func nearest_door(actor: ActorState, context: Dictionary,
 		return {"error": "81C7BCE requires executed startup OP8 kind10 registrations and actual cItemBin+52 bindings; declarations/static art cannot prove no doors"}
 	if actor == null or not actor.native_movement.positioned or items == null or triggers == null or sector <= 0:
 		return {"error": "81C7BCE requires positioned creature, actual admitted sector id and live items/trigger owners"}
-	var rows: Array = context[ROWS_KEY]
-	var count := 0
-	for row: Dictionary in rows:
+	var rows: Array[Dictionary] = []
+	for row: Dictionary in context[ROWS_KEY]:
 		reason = _validate_row(row)
 		if not reason.is_empty():
 			return {"error": reason}
 		if row["door_registered"] and row["sector_id"] == sector:
-			count += 1
-	if count > 1000:
+			rows.append(row)
+	if rows.size() > 1000:
 		return {"error": "81C7BCE sector index exceeds1000; native index-clear mutation must be owned before querying"}
+	return select_door_rows(actor, rows, items, triggers)
+
+
+## The caller owns completeness of this one admitted sector index.
+static func select_door_rows(actor: ActorState, rows: Array[Dictionary],
+		items: Sacred.Items, triggers: RefCounted) -> Dictionary:
 	var selected: Dictionary = {}
 	var closest := 10000
 	for row: Dictionary in rows:
-		if not row["door_registered"] or row["sector_id"] != sector \
-				or items.native_definition_kind(row["type"]) != 10 or row["itembin52"] == 0:
+		if items.native_definition_kind(row["type"]) != 10 or row["itembin52"] == 0:
 			continue
 		if not triggers.has_trigger(row["itembin52"]):
 			return {"error": "81C7BCE object%d has unavailable cItemBin+52 trigger%d" % [row["source_reference"], row["itembin52"]]}

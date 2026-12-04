@@ -24,19 +24,19 @@ func _init() -> void:
 
 	# --- ownership transfer; hero picks up a, then b ---
 	var hero_id := 1
-	var err := items.transfer(a, ItemInstances.Location.INVENTORY, hero_id)
+	var err := items.transfer(a, ItemInstances.Location.INVENTORY, hero_id, 42)
 	if err != "" or items.instance(a).location != ItemInstances.Location.INVENTORY \
-			or items.instance(a).owner_id != hero_id:
+			or items.instance(a).owner_id != hero_id or items.instance(a).native_state["inventory_owner_ref"] != 42:
 		fails += 1
 		printerr("pickup failed: %s" % err)
-	err = items.transfer(b, ItemInstances.Location.INVENTORY, hero_id)
+	err = items.transfer(b, ItemInstances.Location.INVENTORY, hero_id, 42)
 	if err != "":
 		fails += 1
 		printerr("second pickup of the same definition must be independent: %s" % err)
 
 	# --- invalid transfer changes NOTHING ---
 	var before: Dictionary = items.instance(a).duplicate()
-	err = items.transfer(a, ItemInstances.Location.EQUIPPED, 999)  # owner 9 has nothing; missing slot
+	err = items.transfer(a, ItemInstances.Location.EQUIPPED, 999, 91) # missing worn slot
 	if err == "" or items.instance(a).location != int(before["location"]) \
 			or items.instance(a).owner_id != int(before["owner_id"]):
 		fails += 1
@@ -88,9 +88,10 @@ func _check_native_payloads() -> void:
 	expect(a > 0 and b > a, "import must allocate distinct monotonic identities")
 	if a <= 0 or b <= 0:
 		return
-	expect(items.transfer(a, ItemInstances.Location.EQUIPPED, 7, 13) == "",
-		"an imported item must equip ordinarily")
-	expect(items.transfer(b, ItemInstances.Location.GROUND, 0, -1, Vector2i(11, 12)) == "",
+	expect(items.transfer(a, ItemInstances.Location.EQUIPPED, 7, 31, 13) == ""
+		and items.instance(a).source_relation == 31 and items.instance(a).owner_id == 7,
+		"an imported item must equip with the native actor reference, not the registry ID")
+	expect(items.transfer(b, ItemInstances.Location.GROUND, 0, 0, -1, Vector2i(11, 12)) == "",
 		"an imported item must drop ordinarily")
 	var saved: Array = JSON.parse_string(JSON.stringify(items.snapshot()))
 	expect(ItemInstances.validate_snapshot(saved) == "", "JSON payload snapshot must validate")
@@ -123,8 +124,10 @@ func _check_native_payloads() -> void:
 		"truncated vector payload must be refused")
 	expect(items.import_record(records[1], ItemInstances.Location.GROUND, 7) == 0,
 		"ground import cannot retain an actor owner")
-	expect(items.transfer(a, ItemInstances.Location.GROUND, 7) != "",
+	expect(items.transfer(a, ItemInstances.Location.GROUND, 7, 0) != "",
 		"ground transfer cannot retain an actor owner")
+	expect(items.transfer(a, ItemInstances.Location.INVENTORY, 7, 0) != "",
+		"a missing native inventory ID refuses before moving the item")
 	expect(items.snapshot() == before and items.next_id() == watermark,
 		"refused imports/transfers must preserve items and identity watermark")
 	var invalid := saved.duplicate(true)
@@ -163,7 +166,7 @@ func _check_native_statistics_revision() -> void:
 	var id := items.spawn(75, Vector2i.ZERO)
 	expect(items.revision > revision, "successful spawn must invalidate item consumers")
 	revision = items.revision
-	expect(items.transfer(id, ItemInstances.Location.EQUIPPED, 7, 13) == ""
+	expect(items.transfer(id, ItemInstances.Location.EQUIPPED, 7, 31, 13) == ""
 		and items.revision > revision, "successful equip must invalidate item consumers")
 	revision = items.revision
 	var before := items.snapshot()
@@ -181,7 +184,7 @@ func _check_native_statistics_revision() -> void:
 	modifiers.clear()
 	expect(items.set_native_statistics(id + 1, inline, modifiers) != "",
 		"statistics of an unknown instance must be refused")
-	expect(items.transfer(id, ItemInstances.Location.EQUIPPED, 0, 13) != "",
+	expect(items.transfer(id, ItemInstances.Location.EQUIPPED, 0, 31, 13) != "",
 		"failed equip must not invalidate consumers")
 	items.despawn(id + 1)
 	expect(items.revision == revision and items.snapshot() == before,

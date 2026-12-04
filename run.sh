@@ -15,6 +15,14 @@ set -eu
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 GODOT=${GODOT:-godot}
 
+require_godot() {
+    version=$("$GODOT" --version) || exit 2
+    case "$version" in
+    4.7.2.stable|4.7.2.stable.*) ;;
+    *) printf 'OpenHeilig requires Godot 4.7.2 stable; found %s\n' "$version" >&2; exit 2 ;;
+    esac
+}
+
 case "${1:-}" in
 --checks)
 	shift
@@ -29,9 +37,11 @@ case "${1:-}" in
 	;;
 --layers)
 	shift
+	require_godot
 	exec "$GODOT" --headless --path "$DIR" --script res://parity/verify.gd -- "$@"
 	;;
 *)
+	require_godot
 	exec "$GODOT" --path "$DIR" -- "$@"
 	;;
 esac

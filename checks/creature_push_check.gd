@@ -1,9 +1,5 @@
 extends "res://checks/check.gd"
-## creature_push_check.gd -- F1 (row 1370): a walking actor whose next cell
-## carries a standing creature displaces it along the walker's direction --
-## the mechanism behind retail's opening hero displacement (the quest-1 nun
-## walks south through the hero's column; the port's hero previously stood
-## frozen while retail's was pushed).
+## Ordinary actor contact must not relocate the player in either direction.
 
 func _init() -> void:
 	super()
@@ -23,6 +19,7 @@ func _init() -> void:
 	var hero_id := reg.spawn(661, Vector2(3236.5, 2511.5), 119, 119)
 	var hero := reg.get_actor(hero_id)
 	var walker_id := reg.spawn(679, Vector2(3236.5, 2510.5), 40, 40)
+	sim.focus_actor_id = hero_id
 	var walker := reg.get_actor(walker_id)
 	for actor: ActorState in [hero, walker]:
 		actor.support_ref = sim.interior.initial_support_ref(Vector2i(actor.cell), actor.record_id, 1)
@@ -35,21 +32,30 @@ func _init() -> void:
 	walker.native_movement.local_target = Movement.world_to_cell(Movement.cell_center(Vector2i(hero.cell)))
 
 	var start_cell := hero.cell
-	var pushed := false
+	var stationary := hero.native_movement.world_position
 	for i in 200:
 		sim.advance(sim.tick_dt(), reg, hero.cell)
-		if hero.cell.distance_to(start_cell) >= 0.5:
-			pushed = true
-			break
-	expect(pushed, "the standing hero must be displaced by the walker")
-	if pushed:
-		# The displacement is along the walker's direction (south): x stays.
-		expect(absf(hero.cell.x - start_cell.x) < 1.0,
-			"push must be along the walk direction (x drifted %f)"
-				% absf(hero.cell.x - start_cell.x))
-		expect(hero.cell.y > start_cell.y,
-			"push must be southward (y %f -> %f)" % [start_cell.y, hero.cell.y])
+		if Vector2i(walker.cell) == Vector2i(start_cell): break
+	expect(Vector2i(walker.cell) == Vector2i(start_cell)
+		and hero.native_movement.world_position == stationary,
+		"an NPC walking through the player does not move the player's world position")
+
+	# Reverse ownership, not the trajectory: the focus actor can enter the
+	# same cell without translating the standing NPC.
+	sim.focus_actor_id = walker_id
+	hero.cell = start_cell
+	hero.native_movement.rebind_position(start_cell)
+	var npc_at := hero.native_movement.world_position
+	walker.cell = Vector2(3236.5, 2510.5)
+	walker.native_movement.rebind_position(walker.cell)
+	walker.heading = Vector2.DOWN
+	walker.native_movement.local_target = Movement.world_to_cell(Movement.cell_center(Vector2i(start_cell)))
+	for i in 100:
+		sim.advance(sim.tick_dt(), reg, walker.cell)
+		if Vector2i(walker.cell) == Vector2i(start_cell): break
+	expect(Vector2i(walker.cell) == Vector2i(start_cell) and hero.native_movement.world_position == npc_at,
+		"player movement through an NPC cell does not displace the NPC")
 
 
-	print("creature_push_check\tOK\tpushed=%s" % pushed)
+	print("creature_push_check\tOK")
 	finish()

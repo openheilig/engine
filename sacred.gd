@@ -81,6 +81,7 @@ const Resources := preload("res://formats/resources.gd")
 const NpcDressing := preload("res://world/npc_dressing.gd")
 
 const CFG := "user://openheilig.cfg"
+const RetailStage := preload("res://formats/retail_stage.gd")
 
 
 ## Resolves the retail install directory. Order: --install=PATH on the command
@@ -105,7 +106,14 @@ static func find_install() -> String:
 			return ""
 		save_install(cli)
 		return cli
-	for candidate in [_cfg_install(), _sibling_install()]:
+	if OS.get_name() == "Android" and FileAccess.file_exists(RetailStage.SELECTION):
+		var selected := RetailStage.selected_install()
+		if selected.is_empty(): return ""
+		last_profile = InstallProfile.probe(selected)
+		return selected if last_profile.ok() else ""
+	var platform_install := ProjectSettings.globalize_path("user://retail") \
+		if OS.get_name() == "Android" else _sibling_install()
+	for candidate in [_cfg_install(), platform_install]:
 		if candidate != "" and is_install(candidate):
 			last_profile = InstallProfile.probe(candidate)
 			return candidate

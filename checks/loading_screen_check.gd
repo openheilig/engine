@@ -9,6 +9,7 @@ class Host extends "res://main.gd":
 
 func _init() -> void:
 	super()
+	allow_frames(4000)
 	call_deferred("exercise")
 
 func exercise() -> void:
@@ -27,7 +28,11 @@ func exercise() -> void:
 	var retail := Sacred.SettingsCfg.new(install.path_join("settings.cfg"))
 	var screen := Loading.new(install)
 	root.add_child(screen)
+	var graphical := DisplayServer.get_name() != "headless"
+	var mouse_mode := Input.mouse_mode
 	screen.open(Loading.setting_image(retail, "GFXLOADING"))
+	if graphical:
+		expect(Input.mouse_mode == Input.MOUSE_MODE_HIDDEN, "startup hides the platform pointer before software cursor setup")
 	expect(screen._image != null and screen._full != null and screen._empty != null and screen._font != null,
 		"configured image, both bar halves and the shipped font resolve case-insensitively")
 	expect(screen._drawn_width == 23, "an empty bar still draws the 23px cap")
@@ -53,16 +58,36 @@ func exercise() -> void:
 	screen._text = "Views"
 	screen._process(0.0)
 	expect(screen._drawn_text == "Views", "the bar keeps easing on later frames, not only at step calls")
+	screen.close()
+	if graphical:
+		expect(Input.mouse_mode == mouse_mode, "the platform pointer returns after startup")
 	screen.queue_free()
 	var host := Host.new()
 	root.add_child(host)
 	host._loading = Loading.new(install)
 	host.add_child(host._loading)
+	if graphical:
+		host._cursor = RetailCursor.new()
+		host.add_child(host._cursor)
+		expect(host._cursor.configure(Sacred.Pak.new(install.path_join("pak/texture.pak"))), "retail cursor mounts")
+		host._loading.visibility_changed.connect(host._update_cursor)
+		host._loading.open("LOADGAME.BMP")
+		expect(not host._cursor.visible and Input.mouse_mode == Input.MOUSE_MODE_HIDDEN,
+			"loading hides both pointers before the first draw")
+		host._loading.open("SAVEGAME.BMP")
+		host._loading.close()
+		expect(host._cursor.visible and Input.mouse_mode == Input.MOUSE_MODE_HIDDEN,
+			"closing a reused loading layer restores only the retail pointer")
 	var path := "user://loading_screen_check_save.json"
 	var problem: String = await host._write_save(path, {"schema": 1})
 	expect(problem == "" and FileAccess.file_exists(path), "the save still writes: " + problem)
 	expect(not host._loading.visible, "the save screen closes after writing")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(cfg_path))
+	if graphical:
+		host._loading.open("LOADGAME.BMP")
 	host.queue_free()
+	await process_frame
+	if graphical:
+		expect(Input.mouse_mode == mouse_mode, "scene teardown during loading releases the global pointer")
 	finish()

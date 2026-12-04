@@ -27,8 +27,11 @@ func _init() -> void:
 	expect(talk.bind_definition(1729, definitions[1729]) == "" and talk.bind_definition(1200, definitions[1200]) == "", "actual normalized equipment could not bind")
 	expect(weapons.mode(weapons.row_for_type(1729)) == 1, "installed sword descriptor mode moved")
 	expect(weapons.mode(weapons.row_for_type(1200)) == 0, "installed off-hand descriptor mode moved")
-	expect(talk.equipped_mode(1729, 1200) == {"ok": true, "mode": 8}, "native two-object mode mapping differs")
-	expect(talk.equipped_mode(1200, 1729) == {"ok": true, "mode": 1}, "native category13 exception differs")
+	# 81988EC: the shield (family13) does not survive the cWeapon3D cast, so
+	# either slot order is the sword's single mode, never dual mode8.
+	expect(talk.equipped_mode(1729, 1200) == {"ok": true, "mode": 1}, "native two-object mode mapping differs")
+	expect(talk.equipped_mode(1729, 1729) == {"ok": true, "mode": 8}, "two surviving cWeapon3D casts still form dual mode8")
+	expect(talk.equipped_mode(1200, 1729) == {"ok": true, "mode": 1}, "native shield order no longer changes the single mode")
 	expect(Talk.body_radius(8, 0) == 130 and Talk.body_radius(297, 0) == 80 and Talk.body_radius(297, 1) == 110, "native body radius table differs")
 	expect(Talk.raw_distance(Vector2i.ZERO, Vector2i(3, 4)) == 5, "native 3-4-5 distance differs")
 	expect(Talk.raw_distance(Vector2i.ZERO, Vector2i(1, 1)) == 1 and Talk.raw_distance(Vector2i.ZERO, Vector2i(2, 2)) == 3, "native nearest-integer square root differs")

@@ -47,7 +47,7 @@ func _init() -> void:
 	var map := preload("res://view/world_map.gd").new()
 	root.add_child(map)
 	var pak := Sacred.Pak.new(install.path_join("pak/texture.pak"))
-	map.configure(s,pak,UiElements.new(install,pak),install,null)
+	map.configure(s,pak,UiElements.new(install,pak),install)
 	map.open()
 	map.begin_waypoint()
 	var release := InputEventMouseButton.new()

@@ -43,6 +43,7 @@ const MARGIN := (WINDOW_EDGE - STRIDE) / 2
 ## world grid is a bounded sector count times Sacred.SECT cells per axis,
 ## many orders of magnitude smaller).
 const NO_GOAL := Vector2i(-1000000, -1000000)
+const NEAR_RAY_LIMIT := 25
 
 var _walk: Walkable
 var _astar := AStarGrid2D.new()
@@ -51,6 +52,8 @@ var _has_origin := false
 var _support_ref: int = 0
 var _support_layer: int = 0
 var _interior: Interior = null
+var _supports_exit := true
+var _navigation_revision := -1
 var _goal := NO_GOAL
 var _path: PackedVector2Array = PackedVector2Array()
 var _needs_fill := false
@@ -76,6 +79,9 @@ func _init(walk: Walkable) -> void:
 	_astar.default_compute_heuristic = AStarGrid2D.HEURISTIC_MANHATTAN
 	_astar.default_estimate_heuristic = AStarGrid2D.HEURISTIC_MANHATTAN
 	_astar.jumping_enabled = false
+	# AStar uses window-local IDs; moving the window only replaces occupancy.
+	_astar.region = Rect2i(0, 0, WINDOW_EDGE, WINDOW_EDGE)
+	_astar.update()
 
 
 ## Pure function of one cell: the window origin that cell falls inside,
@@ -110,7 +116,7 @@ static func point_count() -> int:
 ## Task 3's origin-perturbation flag, sourced from the composition root
 ## (main.gd), never from anything in this file.
 ##
-## Recomputes on origin, goal or authoritative support changes.
+## Recomputes on origin, goal, support or authored navigation-trigger changes.
 ## returns an event Dictionary describing what happened this tick, or {} if
 ## neither the origin changed nor a path was (re)computed -- the caller uses
 ## this to decide whether an "astar" dump line is due.
@@ -120,26 +126,33 @@ func track(cell: Vector2i, goal: Vector2i, origin_offset: Vector2i) -> Dictionar
 	var goal_changed := goal != NO_GOAL and goal != _goal
 	var support_changed := _walk != null and (
 		_walk.support_ref != _support_ref or _walk.support_layer != _support_layer
-		or _walk.interior != _interior)
+		or _walk.interior != _interior or _supports_exit == _walk.restrict_to_support)
+	var navigation_revision := _walk.interior.triggers.navigation_revision \
+		if _walk != null and _walk.interior != null and _walk.interior.triggers != null else -1
+	var navigation_changed := navigation_revision != _navigation_revision
 	# Save restore retains the exact path/cursor but defers mask rebuilding
 	# until Sim has rebound the actor's restored support to Walkable.
 	if _needs_fill and not origin_changed and not support_changed:
 		_fill_window()
 		_needs_fill = false
+		_navigation_revision = navigation_revision
+		navigation_changed = false
 
 	if goal != NO_GOAL:
 		_goal = goal
 
-	if not origin_changed and not goal_changed and not support_changed:
+	if not origin_changed and not goal_changed and not support_changed and not navigation_changed:
 		return {}
 
-	if origin_changed or support_changed:
+	if origin_changed or support_changed or navigation_changed:
+		_navigation_revision = navigation_revision
 		_origin = new_origin
 		_has_origin = true
 		if _walk != null:
 			_support_ref = _walk.support_ref
 			_support_layer = _walk.support_layer
 			_interior = _walk.interior
+			_supports_exit = not _walk.restrict_to_support
 		_fill_window()
 		_needs_fill = false
 
@@ -152,7 +165,7 @@ func track(cell: Vector2i, goal: Vector2i, origin_offset: Vector2i) -> Dictionar
 		"origin": _origin,
 		"goal": _goal,
 		"path_len": _path.size(),
-		"filled": origin_changed or support_changed,
+		"filled": origin_changed or support_changed or navigation_changed,
 	}
 
 
@@ -176,22 +189,16 @@ func clear_goal() -> void:
 
 
 ## Rebuilds the AStarGrid2D region and solid mask for the current origin.
-## Every cell's openness comes from Walkable.is_open() (D-08/D-09) -- never
-## a second allowlist copy. Takes no timing measurement itself -- this class
-## never touches a wall clock (D-14) -- the caller (Sim.tick_once(), never
+## Walkable owns both scalar and sector-wise admission. This class never
+## touches a wall clock (D-14); the caller (Sim.tick_once(), never
 ## this file) measures and prints fill timing to stdout only, keyed off the
 ## "filled" flag track() returns, never into anything routed to the state
 ## dump.
 func _fill_window() -> void:
-	_astar.region = Rect2i(_origin.x, _origin.y, WINDOW_EDGE, WINDOW_EDGE)
-	_astar.cell_size = Vector2(1.0, 1.0)
-	_astar.update()
-	for y in WINDOW_EDGE:
-		for x in WINDOW_EDGE:
-			var wx := _origin.x + x
-			var wy := _origin.y + y
-			var open := _walk != null and _walk.is_open(wx, wy)
-			_astar.set_point_solid(Vector2i(wx, wy), not open)
+	if _walk == null:
+		_astar.fill_solid_region(_astar.region, true)
+	else:
+		_walk.fill_navigation_grid(_astar, _origin)
 
 
 ## Requests a path from `from_cell` (the actor's own current cell, supplied
@@ -202,11 +209,13 @@ func _fill_window() -> void:
 ## pushed engine error for an out-of-region query rather than merely an
 ## empty result.
 func _compute_path(from_cell: Vector2i) -> void:
-	var region: Rect2i = _astar.region
-	if not region.has_point(from_cell) or not region.has_point(_goal):
+	var local_start := from_cell - _origin
+	var local_goal := _goal - _origin
+	var region := _astar.region
+	if not region.has_point(local_start) or not region.has_point(local_goal):
 		_path = PackedVector2Array()
 		return
-	if _astar.is_point_solid(from_cell) or _astar.is_point_solid(_goal):
+	if _astar.is_point_solid(local_start) or _astar.is_point_solid(local_goal):
 		_path = PackedVector2Array()
 		return
 	if _straight_path(from_cell):
@@ -215,7 +224,9 @@ func _compute_path(from_cell: Vector2i) -> void:
 		if from_cell != _goal:
 			_path[1] = Vector2(_goal)
 		return
-	_path = _astar.get_id_path(from_cell, _goal)
+	_path = _astar.get_id_path(local_start, local_goal)
+	for index in _path.size():
+		_path[index] += Vector2(_origin)
 
 ## LGP8248B36 / ENG4FABE0 tries a near cell ray before obstacle routing.
 ## Actor support stays bound in Walkable; diagonal rays must admit both
@@ -224,7 +235,7 @@ func _straight_path(from_cell: Vector2i) -> bool:
 	var delta := _goal - from_cell
 	var dx := absi(delta.x)
 	var dy := absi(delta.y)
-	if dx > 25 or dy > 25:
+	if dx > NEAR_RAY_LIMIT or dy > NEAR_RAY_LIMIT:
 		return false
 	var major := maxi(dx, dy)
 	var error := major / 2
@@ -277,8 +288,13 @@ static func validate_snapshot(state: Variant) -> String:
 		if not SaveState._pair(point):
 			return "invalid saved path coordinate"
 		var cell := Vector2i(int(point[0]), int(point[1]))
-		if not region.has_point(cell) or previous != NO_GOAL and absi(cell.x - previous.x) + absi(cell.y - previous.y) != 1:
+		if not region.has_point(cell):
 			return "saved path is outside window or not contiguous"
+		if previous != NO_GOAL:
+			var delta := (cell - previous).abs()
+			if delta.x + delta.y != 1 and (state["path"].size() != 2 or delta == Vector2i.ZERO \
+					or maxi(delta.x, delta.y) > NEAR_RAY_LIMIT):
+				return "saved path is outside window or not contiguous"
 		previous = cell
 	var goal := Vector2i(int(state["goal"][0]), int(state["goal"][1]))
 	if not state["path"].is_empty() and (not state["has_origin"] or goal == NO_GOAL or previous != goal):

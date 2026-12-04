@@ -115,8 +115,7 @@ func source_set(row: int) -> int:
 	return int(_set[row]) if found and row >= 0 and row < _set.size() else -1
 
 ## Stamp all weapon-row indices BEFORE copying any inherited definition.
-## PackedByteArray assignment has value semantics; later parent mutations
-## must not retroactively alter an earlier child (nor chase forward links).
+## Copy the parent as it exists at this row, without modifying it.
 func apply_to(definitions: Array[PackedByteArray]) -> void:
 	if not found:
 		return
@@ -143,7 +142,7 @@ func apply_to(definitions: Array[PackedByteArray]) -> void:
 			return
 		var weapon_row := definitions[type].decode_u16(24)
 		var resource := definitions[type].decode_u32(32)
-		var inherited := definitions[parent]
+		var inherited := definitions[parent].duplicate()
 		inherited.encode_u16(24, weapon_row)
 		inherited.encode_u32(32, type if resource == 0 else resource)
 		definitions[type] = inherited

@@ -99,6 +99,7 @@ func _init() -> void:
 			or inst2.cell != drop_cell or inst2.owner_id != 0:
 		fails += 1
 		printerr("instance not back on the ground after drop: %s" % str(inst2.to_dict() if inst2 else {}))
+	var release: Vector3i = inst2.native_state["ground"]["position"]
 
 	# Earn native residues and keep both authored start controls alive.
 	s.steer_command(Vector2.RIGHT)
@@ -176,6 +177,15 @@ func _init() -> void:
 		s.sim.tick_once(s.registry, s.registry.get_actor(s.player_id).cell, dt)
 		s2.sim.tick_once(s2.registry, s2.registry.get_actor(s2.player_id).cell, dt)
 		expect(s.snapshot() == s2.snapshot(), "restored native movement/motion continues exactly")
+	s2._advance_ground_loot(0.1)
+	var rising: Vector3i = inst3.native_state["ground"]["position"]
+	expect(rising.z == release.z + 15 and Vector2i(rising.x, rising.y) != Vector2i(release.x, release.y),
+		"a restored inventory throw advances both native position and height")
+	for step in 90:
+		s2._advance_ground_loot(1.0 / 60.0)
+	expect(inst3.native_state["ground"]["position"].z < release.z
+		and not inst3.native_state["ground"]["placement"]["flight"]["airborne"],
+		"the physical throw hits the terrain and settles")
 
 	print("session_items_check\tOK\tinstances=%d" % s.items.count())
 	finish(1 if fails > 0 else 0)

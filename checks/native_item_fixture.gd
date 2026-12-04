@@ -7,6 +7,7 @@ static func bind(session: GameSession) -> String:
 		Interior.Triggers.new(session.install.path_join("world/triggers.pak")))
 	var walk := Walkable.new(world)
 	walk.interior = interior
+	walk.bind_chests(session._source_bootstrap.objects, session.native_items())
 	session.sim.walk = walk
 	session.sim.interior = interior
 	session.sim.path_window = PathWindow.new(walk)
@@ -21,7 +22,7 @@ static func bind(session: GameSession) -> String:
 	session.native_source_context.merge(context, true)
 	session._source_event_adapter = SourceEventMetadata.new(session.registry, interior, walk,
 		session._native_items, session._native_creatures, session._native_factions, statics,
-		session.native_source_context)
+		session.native_source_context,session.ambient)
 	session.native_event_metadata = Callable(session._source_event_adapter, "event")
 	session._source_item_adapter = preload("res://world/source_item_metadata.gd").new(
 		session.install, session._native_items, session._native_weapons,

@@ -31,6 +31,8 @@ var native_profile: Dictionary = {}
 var native_profile_revision: int = -1
 var native_profile_level: int = -1
 var native_target_id: int = 0
+var native_ring_time := 0.0  ## actor+524, transient ground-symbol timer
+var native_ring_last_dispatch := -1.0  ## unregistered until first admitted Sim tick
 var native_melee: MeleeAction = MeleeAction.new()
 var native_pursuit: NativePursuit = NativePursuit.new()
 var native_corpse: CorpseAction = CorpseAction.new()
@@ -84,6 +86,11 @@ var flags: int = 0
 var ticks_simulated: int = 0
 
 
+## The rider retains a transform but has no independent cell-head insertion.
+func is_attached_rider() -> bool:
+	return (int(native_runtime.get("flags512", 0)) & 4) != 0
+
+
 ## Sector this actor's cell currently falls in. Computed on demand, NEVER
 ## stored: a stored sector field would make the sector an owner again, which
 ## is exactly what ActorRegistry exists to prevent.
@@ -113,8 +120,11 @@ func native_snapshot() -> Dictionary:
 		"reward_consumed": native_reward_consumed, "generation_consumed": native_generation_consumed,
 		"pursuit": native_pursuit.snapshot(), "corpse": native_corpse.snapshot()}
 
+const MAX_SOURCE_BYTES := 8 * 1024 * 1024
+const WORLD_SIZE_ERROR := "Native world exceeds the 8 MiB save limit."
+
 static func decode_source_data(encoded: Variant) -> Variant:
-	if not encoded is String or encoded.length() % 2 != 0 or encoded.length() > 16777216:
+	if not encoded is String or encoded.length() % 2 != 0 or encoded.length() > 2 * MAX_SOURCE_BYTES:
 		return null
 	var bytes: PackedByteArray = encoded.hex_decode()
 	if bytes.hex_encode() != encoded: return null

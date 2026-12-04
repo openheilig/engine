@@ -1,8 +1,6 @@
 extends "res://checks/check.gd"
-## session_pickup_walk_check.gd -- C2 wiring, arrival-based pickup: clicking
-## an item's cell routes a pickup REQUEST through the session; the pickup
-## executes when the hero's path completes at the item's cell, exactly as a
-## walk command does. Bounded sim ticks; no wall-clock waits.
+## Clicking a real dropped item approaches it and stops within retail pickup
+## reach, not at the centre of its cell. Bounded ticks, no wall-clock waits.
 
 func _init() -> void:
 	super()
@@ -22,6 +20,13 @@ func _init() -> void:
 		finish()
 		return
 	var iid := int(dropped["id"])
+	for step in 90:
+		s.sim.tick_once(s.registry, hero.cell, 1.0 / 60.0)
+		s.after_tick()
+		if not s.items.instance(iid).native_state["ground"]["placement"]["flight"]["airborne"]: break
+	expect(not s.items.instance(iid).native_state["ground"]["placement"]["flight"]["airborne"],
+		"walk control measures pickup reach from the settled drop, not its launch point")
+	var raw: Vector3i = s.items.instance(iid).native_state["ground"]["position"]
 	# Leave a real dropped source instance behind using the same public command,
 	# then request its pickup from outside the native100-unit admission radius.
 	s.move_command(Vector2i(3239, 2511))
@@ -31,6 +36,8 @@ func _init() -> void:
 			break
 	expect(Movement.native_cell(hero.native_movement.world_position) == Vector2i(3239, 2511),
 		"pickup control physically leaves the genuine dropped item")
+	expect(GameSession.HandMode.raw_distance(hero.native_movement.world_position, Vector2i(raw.x, raw.y)) > 100,
+		"the settled item is out of pickup range before the click")
 	expect(s.request_pickup(iid).is_empty(), "genuine source-ground request enters ordinary destination ownership")
 
 	# Drive the sim until arrival or a generous tick bound.
@@ -39,11 +46,11 @@ func _init() -> void:
 		s.tick += 1
 		s.sim.advance(s.sim.tick_dt(), s.registry, s.registry.get_actor(s.player_id).cell)
 		s.after_tick()
-		if s.pending_pickup_id == 0 \
-				and hero.cell.distance_to(Vector2(ground_cell) + Vector2(0.5, 0.5)) < 1.5:
+		if s.pending_pickup_id == 0 and GameSession.HandMode.raw_distance(
+				hero.native_movement.world_position, Vector2i(raw.x, raw.y)) <= 100:
 			arrived = true
 			break
-	expect(arrived, "hero must arrive at the item's cell within the tick bound")
+	expect(arrived, "hero must stop within retail's 100-unit pickup reach")
 	var inst := s.items.instance(iid)
 	if inst == null or inst.location != ItemInstances.Location.INVENTORY \
 			or inst.owner_id != s.player_id:

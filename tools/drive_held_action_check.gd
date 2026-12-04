@@ -33,8 +33,9 @@ func _exercise() -> void:
 	# moves the world beneath it; mouse-motion events alone are insufficient.
 	camera.set_zoom_index(1)
 	camera.look_at_cell(Vector2(1000.0, 1000.0))
+	camera.set_input_clock(1.0)
 	var goals: Array[Vector2i] = []
-	camera.move_click.connect(func(cell: Vector2i) -> void: goals.append(cell))
+	camera.move_click.connect(func(cell: Vector2i, _raw: Vector2i) -> void: goals.append(cell))
 	result = await Drive.run(host,
 		["--drive=0 hold 640 400; 17 key iso_right 200; 250 release", "--drive-clock=frames", output])
 	expect(result["ok"], "held-pointer input must complete")

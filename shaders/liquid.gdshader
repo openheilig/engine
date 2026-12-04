@@ -9,6 +9,7 @@ uniform sampler2DArray frames : filter_linear, repeat_enable;
 uniform float frame_count = 1.0;
 // LGP 80E3EB2 uses a shared 2ms bucket from the sampled native scene clock.
 global uniform int native_liquid_tick;
+global uniform int native_liquid_detail;
 global uniform bool native_liquid_exterior_day;
 
 // NOT the channel rotation floor_canvas.gdshader has to undo. That one exists
@@ -20,7 +21,8 @@ varying flat float frame_index;
 
 void vertex() {
 	corner_modulation = COLOR;
-	frame_index = floor(float(native_liquid_tick) * frame_count * 0.0009765625);
+	frame_index = native_liquid_detail == 0 ? 0.0
+		: floor(float(native_liquid_tick) * frame_count * 0.0009765625);
 }
 
 void fragment() {

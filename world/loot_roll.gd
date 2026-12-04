@@ -31,6 +31,31 @@ const PERCENT: float = 0.009999999776482582
 ## q1 requires sets:Array of ordered member-definition Arrays, worn_inline
 ## (actual worn payloads), and set_member_worn(definition,worn_inline)->bool.
 ## q0 requires rare_translations:Dictionary[EWT, ordered definition Array].
+## 82D0146 uses the first libc rand() after srand(time(NULL)).
+## Keep this draw separate from the port's existing continued loot stream.
+static func authored_drop_percent(seed: int) -> int:
+	seed &= 0xffffffff
+	if seed == 0: seed = 1
+	var state := PackedInt64Array()
+	state.resize(31)
+	state[0] = seed
+	var word := seed if seed < 0x80000000 else seed - 0x100000000
+	for i in range(1, 31):
+		word = posmod(word * 16807, 2147483647)
+		state[i] = word
+	for i in 311:
+		var front := (i + 3) % 31
+		state[front] = (state[front] + state[i % 31]) & 0xffffffff
+	return (state[313 % 31] >> 1) % 100 + 1
+
+
+static func authored_drop_at(rows: Array, type: int, second: int) -> int:
+	for row: Vector3i in rows:
+		if row.x == type:
+			return row.y if authored_drop_percent(second) <= row.z else 0
+	return 0
+
+
 static func process_death(victim: Dictionary, beneficiary: Dictionary,
 		context: Dictionary, readers: Dictionary, random_draw: Callable) -> Dictionary:
 	var producer := Producer.new()
@@ -60,16 +85,10 @@ static func fill_container(container: Dictionary, beneficiary: Dictionary,
 	producer.context = context
 	producer.readers = readers
 	producer.random_draw = random_draw
+	producer.chest = true
 	if producer.prepare():
 		for definition in explicit:
-			var q := 16
-			var fixed: PackedByteArray = producer.payload(definition)
-			if fixed.size() == 130:
-				if readers.weapons.source_set(readers.items.weapon_row_of(definition)) != 0:
-					q = 1
-				elif (fixed.decode_u32(4) & 0xf0000) == 0xf0000:
-					q = 0
-			producer.create_output(definition, q, true, int(beneficiary.ref))
+			producer.create_output(definition, 16, true, int(beneficiary.ref))
 		for index in scrolls:
 			var scroll := producer.draw(203) + 4100
 			if producer.draw(3) == 0:
@@ -89,6 +108,9 @@ static func fill_container(container: Dictionary, beneficiary: Dictionary,
 			# FillChest pays its leftover budget in gold, so a valued chest is never empty.
 			if producer.produced.is_empty() and producer.error.is_empty():
 				producer.create_output(producer.gold_definition(), 16, true, int(beneficiary.ref))
+		if producer.error.is_empty():
+			for drop: Dictionary in producer.produced:
+				drop["native_generated_placement"] = producer.chest_placement()
 	return producer.result()
 
 ## User-local, bounded EXACT-LGP tables; never a guaranteed first/type drop.
@@ -123,6 +145,8 @@ class Producer:
 	var readers: Dictionary
 	var random_draw: Callable
 	var balance: RefCounted
+	var factory_type: Callable
+	var chest := false
 	var draw_count: int = 0
 	var error: String = ""
 	var events: Array[Dictionary] = []
@@ -390,13 +414,13 @@ class Producer:
 		if draw(100) < probability:
 			outer(potion(5),0,0.0,0)
 
-	func potion(limit: int = -1) -> int:
+	func potion(limit: int = -1, minimum: int = 0) -> int:
 		if not readers.has("potion_pool") or readers.potion_pool.size() != 18:
 			fail("8159AFE requires native ordered 6x3 potion pool")
 			return 0
 		var index: int = 5
 		if draw(1000) > 600:
-			index = inclusive(0,4)
+			index = inclusive(minimum,4)
 		if limit >= 0 and limit <= 5:
 			index = limit
 		var column: int = 2
@@ -440,15 +464,15 @@ class Producer:
 			chance = Reward.f32(bf(4524) * chance)
 		return 30.0 * bf(1788) * chance
 
-	func quality(boost: int) -> int:
+	func quality(boost: int, chest_spawn := false) -> int:
 		var probability: float = 1.0
-		if float(Reward.inverse_level(int(victim.level),difficulty,balance) + 9) / (int(hero.level) + 9) < bf(2480):
+		if not chest_spawn and float(Reward.inverse_level(int(victim.level),difficulty,balance) + 9) / (int(hero.level) + 9) < bf(2480):
 			probability = Reward.f32(factor())
 		# 81B13C0..13D4 keeps scale in x87; only probability is spilled to f32.
 		var scale: float = ((1.0 - bf(4636)) * probability + bf(4636)) * 10.0
 		var chosen: int = draw(10000) + 1
 		var total: int = 0
-		var adjusted: int = mini(boost & 0xffff, 700)
+		var adjusted: int = (boost & 0xffffffff) if chest_spawn else mini(boost & 0xffff, 700)
 		for entry: Vector2i in quality_weights:
 			total += int(entry.y * scale * (1.0 if entry.x == 16 else adjusted * PERCENT + 1.0) + 0.5)
 			if chosen < total:
@@ -461,6 +485,8 @@ class Producer:
 			return
 		if explicit_definition == 0:
 			explicit_definition = int(source_meta.authored_drop_override)
+			if explicit_definition == 0:
+				explicit_definition = int(context.get("source_drop_definition", 0))
 		if (int(victim.flags20) & 0x10) != 0:
 			return
 		var hero_bytes: PackedByteArray = hero.context_bytes
@@ -546,7 +572,7 @@ class Producer:
 								var flag: int = 2 if draw(3) != 0 else 0
 								category = 5
 								var preference: int = int(hero.type) if draw(2) == 0 else 0
-								definition = picker(category,preference,flag,rare_limit)
+								definition = picker(category,preference,flag,rare_limit,int(victim.level))
 							else:
 								var armour_draw: int = draw(1000)
 								if armour_draw < bi(2212) and creature_class != 11:
@@ -555,12 +581,12 @@ class Producer:
 									if category == 29:
 										category = ARM_CATEGORIES[draw(11)]
 									var preference: int = int(hero.type) if draw(2) == 0 else 0
-									definition = picker(category,preference,flag,rare_limit)
+									definition = picker(category,preference,flag,rare_limit,int(victim.level))
 								elif int(victim.ref) != last_accessory:
 									last_accessory = int(victim.ref)
 									category = OTHER_CATEGORIES[draw(3)]
 									var preference: int = int(hero.type) if draw(2) == 0 else 0
-									definition = picker(category,preference,0,rare_limit)
+									definition = picker(category,preference,0,rare_limit,int(victim.level))
 				# Fallback is ONLY this established outer candidate-validation arm.
 				if category == 0 or definition == 0 or definition > 8191:
 					category = 5
@@ -609,10 +635,8 @@ class Producer:
 				continue
 			if (int(readers.items.draw_flags(definition)) & 0x02000000) != 0 or (definition >= 5120 and definition <= 5131) or definition in [5632,5633]:
 				continue
-			var data: Dictionary = meta(definition)
-			if not error.is_empty():
-				return pool
-			if not bool(data.enabled) or (category == 28 and not bool(data.rune_descriptor)):
+			var flags: int = readers.items.draw_flags(definition)
+			if (flags & 0x08000000) != 0 or (category == 28 and readers.items.native_rune_descriptor(definition) == 0):
 				continue
 			var record: int = wp_record(definition)
 			if record >= 0 and field(record,38) == -1:
@@ -623,8 +647,8 @@ class Producer:
 		candidate_cache[category] = pool
 		return pool
 
-	func picker(category: int, preference: int, flags: int, rare_limit: int) -> int:
-		var level: int = mini(28,int(victim.level) & 0xffff)
+	func picker(category: int, preference: int, flags: int, rare_limit: int, selected_level: int) -> int:
+		var level: int = mini(28,selected_level & 0xffff)
 		var pool: Array[int] = []
 		for definition: int in candidates(category):
 			var spread: int = 1
@@ -650,7 +674,7 @@ class Producer:
 				for slot in 8:
 					bonus = bonus or descriptor.decode_u16(106 + slot * 2) != 0
 				if bonus: continue
-			if field(record,38) == -1 or field(record,39) > int(victim.level) or field(record,40) > rare_limit or readers.weapons.source_set(row) != 0:
+			if field(record,38) == -1 or field(record,39) > selected_level or field(record,40) > rare_limit or readers.weapons.source_set(row) != 0:
 				continue
 			if (descriptor.decode_u32(4) & 0xf0000) == 0xf0000 and field(record,38) == 29:
 				continue
@@ -672,8 +696,9 @@ class Producer:
 				selected = choose(pool)
 				temporary_instances.append(selected)
 				allocation_events.append({"kind":"temporary","definition":selected})
-				var data: Dictionary = meta(selected)
-				if bool(data.get("creation_admitted",false)) and admitted(selected):
+				var created: int = factory_type.call(selected) if factory_type.is_valid() else selected
+				var data: Dictionary = meta(created)
+				if bool(data.get("creation_admitted",false)) and admitted(created):
 					break
 			return selected
 		return choose(pool)
@@ -797,7 +822,8 @@ class Producer:
 		if realize and not bool(data.skip_realization) and int(realization.category) not in [28,26,30,31]:
 			# 835DCC0 preserves the copied payload while switching native type/mask.
 			var translation: int = int(data.hero_translation)
-			if (descriptor.decode_u32(4) & 0x30000000) != 0 or int(realization.set_id) == 0:
+			var chest_spawn := chest and explicit
+			if not chest_spawn and ((descriptor.decode_u32(4) & 0x30000000) != 0 or int(realization.set_id) == 0):
 				if translation != 0 and translation != definition and translation != 32352:
 					definition = translation
 					descriptor.encode_u32(0,translation)
@@ -812,10 +838,25 @@ class Producer:
 				return
 			var effective: int = int(float(int(victim.level) - bi(4564 + index * 4)) / divisor)
 			var upper: int = int(effective * 1.05 + 0.5)
-			var joined: Dictionary = realization_readers(descriptor)
+			# 83711A6 returns without changing the descriptor when the row lookup misses.
+			var intact_source_drop: bool = q == 16 and explicit and definition == int(context.get("source_drop_definition", 0)) \
+				and wp_record(descriptor.decode_u32(0)) < 0
+			var joined: Dictionary = {} if intact_source_drop else realization_readers(descriptor)
 			joined["instance_flags"] = int(data.instance_flags)
 			if not error.is_empty(): return
-			if q == 0 and not explicit:
+			if chest_spawn:
+				# FillChest's event3/subtype4 constructs through 8371BB8(...,-1),
+				# even when the authored *world* definition is a rare variant.
+				var level := int(hero.level)
+				var selected := inclusive(level, maxi(1, int(level * 1.05)))
+				var magic := maxf(0.0, float(hero["query840"]))
+				var boost := int(sqrt(magic * 100.0) + interpolate(0.0,float(context.game_minutes),120.0,50.0) * bf(4640))
+				q = mini(16, quality(boost, true))
+				var rarity := mini(11, 16 - q) if q >= 2 else 0
+				realization = Realization.realize(selected & 0xffff, rarity, descriptor.decode_u32(0),
+					draw(3) + 1, descriptor, false, int(joined.instance_flags), false, 0,
+					joined, Callable(self,"raw_draw"))
+			elif q == 0 and not explicit:
 				var candidates: Array[int] = rare_candidates(descriptor)
 				if not error.is_empty(): return
 				if not candidates.is_empty() and draw(100) <= 29:
@@ -841,7 +882,9 @@ class Producer:
 			elif q == 1 or (q == 0 and explicit):
 				realization = rescale_special(descriptor,effective,joined)
 			elif q == 16:
-				realization = Realization.realize(effective & 0xffff,0,descriptor.decode_u32(0),variant_draw(),descriptor,false,int(joined.instance_flags),false,0,joined,Callable(self,"raw_draw"))
+				var variant: int = variant_draw()
+				if not intact_source_drop:
+					realization = Realization.realize(effective & 0xffff,0,descriptor.decode_u32(0),variant,descriptor,false,int(joined.instance_flags),false,0,joined,Callable(self,"raw_draw"))
 			elif q == 17:
 				var variant: int = variant_draw()
 				var selected: int = maxi(1,inclusive(maxi(0,int(effective / 2)),effective if effective >= 0 else 1))
@@ -942,11 +985,26 @@ class Producer:
 			"source_arguments":{"rescale_level":target_level,"producer_quality":0}}
 
 	func placement() -> Dictionary:
+		if chest: return {}
 		var x: float = draw(151) - 75
 		var y: float = draw(151) - 75
 		var spin_x: float = draw(13) - 6
 		var spin_y: float = draw(13) - 6
 		var spin_z: float = draw(13) - 6
 		return {"origin":victim.position,"support_layer":victim.support_layer,
-			"linear_impulse":Vector3(x * 10.0,y * 10.0,190.0),
+			"linear_impulse":Vector3(x * 10.0,y * 10.0,190.0),"launch_height":60.0,
 			"angular_impulse":Vector3(spin_x,spin_y,spin_z),"lifetime":60.0}
+
+	## 836137A draws its ordinary throw first, then replaces it with the
+	## opener-relative destination in the event34 player-open branch.
+	func chest_placement() -> Dictionary:
+		for i in 2:
+			draw(31)
+			draw(2)
+		for i in 3: draw(13)
+		var point: Vector3i = hero.position
+		var x := 20 + draw(31)
+		if draw(2) != 0: x = -x
+		var y := 20 + draw(31)
+		if draw(2) != 0: y = -y
+		return {"origin": victim.position, "chest_target": Vector2i(point.x + x, point.y + y)}

@@ -9,9 +9,11 @@ extends Node3D
 
 const ActorBlobShadow := preload("res://view/actor_blob_shadow.gd")
 const ModelColor := preload("res://view/native_model_color.gd")
+const MobileModelColor := preload("res://view/native_model_color_mobile.gd")
 const ENCODED_PARAMETER := &"native_encoded_target"
 const SHADOW_LAYER := 1 << 19
 const RASTER_MARGIN := 2.0
+const CROP_QUANTUM := 8
 const IDLE_SIZE := Vector2i(2, 2)
 
 
@@ -45,6 +47,75 @@ class PoseCache:
 			skeleton.bone_list_changed.disconnect(bones_changed)
 
 
+const SOURCE_SKIN_BOUNDS := &"source_skin_bounds"
+
+
+## ModelView's surfaces share vertex and bind arrays. Retain only the bounds,
+## not a second copy of the source arrays or a dependency on GPU readback.
+class SkinBounds:
+	extends RefCounted
+	var rigid := AABB()
+	var has_rigid := false
+	var boxes: Array[AABB] = []
+	var used := PackedByteArray()
+	var sum_min := 1.0
+	var sum_max := 1.0
+
+	func _init(count: int) -> void:
+		boxes.resize(count)
+		used.resize(count)
+
+	func include_surface(arrays: Array, slots: int, encode_weights: bool) -> bool:
+		var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		if arrays[Mesh.ARRAY_BONES] == null or arrays[Mesh.ARRAY_WEIGHTS] == null:
+			for vertex in vertices:
+				if not vertex.is_finite():
+					return false
+				rigid = rigid.expand(vertex) if has_rigid else AABB(vertex, Vector3.ZERO)
+				has_rigid = true
+			return true
+		var bones: PackedInt32Array = arrays[Mesh.ARRAY_BONES]
+		var weights: PackedFloat32Array = arrays[Mesh.ARRAY_WEIGHTS]
+		if bones.size() != vertices.size() * slots or weights.size() != bones.size():
+			return false
+		var f32 := PackedFloat32Array([0.0])
+		var index := 0
+		for vertex in vertices:
+			if not vertex.is_finite():
+				return false
+			var weight_sum := 0.0
+			for slot in slots:
+				var weight := weights[index]
+				var bind := bones[index]
+				index += 1
+				if not is_finite(weight) or weight < 0.0:
+					return false
+				if weight == 0.0:
+					continue
+				if encode_weights:
+					# RenderingServer 4.7 stores float32 weights as UNORM16.
+					f32[0] = weight * 65535.0
+					f32[0] = float(int(minf(f32[0], 65535.0))) / 65535.0
+					weight = f32[0]
+					if weight == 0.0:
+						continue
+				if bind < 0 or bind >= boxes.size():
+					return false
+				weight_sum += weight
+				boxes[bind] = boxes[bind].expand(vertex) if used[bind] else AABB(vertex, Vector3.ZERO)
+				used[bind] = 1
+			sum_min = minf(sum_min, weight_sum)
+			sum_max = maxf(sum_max, weight_sum)
+		return true
+
+
+static func seed_skin_bounds(mesh: ArrayMesh, arrays: Array, bind_count: int, slots: int) -> void:
+	var bounds := SkinBounds.new(bind_count)
+	if bounds.include_surface(arrays, slots, true):
+		mesh.set_meta(SOURCE_SKIN_BOUNDS, bounds)
+		mesh.changed.connect(mesh.remove_meta.bind(SOURCE_SKIN_BOUNDS), CONNECT_ONE_SHOT)
+
+
 class MeshBounds:
 	extends RefCounted
 	var node: MeshInstance3D
@@ -56,12 +127,10 @@ class MeshBounds:
 	var valid := false
 	var rigid := AABB()
 	var has_rigid := false
-	var bind_boxes: Array[AABB] = []
+	var geometry: SkinBounds
 	var bind_bones := PackedInt32Array()
 	var bind_poses: Array[Transform3D] = []
 	var used_binds := PackedInt32Array()
-	var sum_min := 1.0
-	var sum_max := 1.0
 	var current := AABB()
 	var has_current := false
 
@@ -102,12 +171,10 @@ class MeshBounds:
 		dirty = false
 		valid = false
 		has_rigid = false
-		bind_boxes.clear()
+		geometry = null
 		bind_bones.clear()
 		bind_poses.clear()
 		used_binds.clear()
-		sum_min = 1.0
-		sum_max = 1.0
 		if mesh == null:
 			return
 		if pose == null or skin == null or skin.get_bind_count() == 0:
@@ -117,63 +184,34 @@ class MeshBounds:
 			return
 		revision = pose.revision
 		var count := skin.get_bind_count()
-		bind_boxes.resize(count)
+		var seeded: SkinBounds = mesh.get_meta(SOURCE_SKIN_BOUNDS) if mesh.has_meta(SOURCE_SKIN_BOUNDS) else null
+		if seeded != null and seeded.boxes.size() == count:
+			geometry = seeded
+		else:
+			geometry = SkinBounds.new(count)
+			for surface in mesh.get_surface_count():
+				var arrays := mesh.surface_get_arrays(surface)
+				var slots := 8 if mesh.surface_get_format(surface) & Mesh.ARRAY_FLAG_USE_8_BONE_WEIGHTS else 4
+				if arrays.size() != Mesh.ARRAY_MAX or not geometry.include_surface(arrays, slots, false):
+					push_error("ModelCanvas: invalid surface data on %s" % node.name)
+					return
+		rigid = geometry.rigid
+		has_rigid = geometry.has_rigid
 		bind_bones.resize(count)
 		bind_poses.resize(count)
-		var used := PackedByteArray()
-		used.resize(count)
+		var bone_count := pose.skeleton.get_bone_count()
 		for bind in count:
 			var bone_name := skin.get_bind_name(bind)
 			var bone := pose.skeleton.find_bone(bone_name) if not bone_name.is_empty() \
 				else skin.get_bind_bone(bind)
-			if bone < 0 or bone >= pose.skeleton.get_bone_count():
+			if bone < 0 or bone >= bone_count:
 				push_error("ModelCanvas: invalid skin bind on %s" % node.name)
 				return
 			bind_bones[bind] = bone
 			bind_poses[bind] = skin.get_bind_pose(bind)
-		# Extract arrays only when geometry/bind metadata changes. The steady
-		# state keeps one vertex-space box per USED bind, never vertex arrays.
-		for surface in mesh.get_surface_count():
-			var arrays := mesh.surface_get_arrays(surface)
-			if arrays.size() != Mesh.ARRAY_MAX:
-				return
-			var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-			if arrays[Mesh.ARRAY_BONES] == null or arrays[Mesh.ARRAY_WEIGHTS] == null:
-				for vertex in vertices:
-					if not vertex.is_finite():
-						return
-					rigid = rigid.expand(vertex) if has_rigid else AABB(vertex, Vector3.ZERO)
-					has_rigid = true
-				continue
-			var bones: PackedInt32Array = arrays[Mesh.ARRAY_BONES]
-			var weights: PackedFloat32Array = arrays[Mesh.ARRAY_WEIGHTS]
-			var slots := 8 if mesh.surface_get_format(surface) & Mesh.ARRAY_FLAG_USE_8_BONE_WEIGHTS else 4
-			if bones.size() != vertices.size() * slots or weights.size() != bones.size():
-				push_error("ModelCanvas: incomplete skin weights on %s" % node.name)
-				return
-			for vertex_index in vertices.size():
-				var vertex := vertices[vertex_index]
-				if not vertex.is_finite():
-					return
-				var weight_sum := 0.0
-				for slot in slots:
-					var index := vertex_index * slots + slot
-					var weight := weights[index]
-					if not is_finite(weight) or weight < 0.0:
-						return
-					if weight == 0.0:
-						continue
-					var bind := bones[index]
-					if bind < 0 or bind >= count:
-						return
-					weight_sum += weight
-					bind_boxes[bind] = bind_boxes[bind].expand(vertex) if used[bind] \
-						else AABB(vertex, Vector3.ZERO)
-					used[bind] = 1
-				sum_min = minf(sum_min, weight_sum)
-				sum_max = maxf(sum_max, weight_sum)
+		# Bind remaps belong to each live Skin (including worn items and shadow twins).
 		for bind in count:
-			if used[bind]:
+			if geometry.used[bind]:
 				used_binds.append(bind)
 		valid = true
 
@@ -192,7 +230,7 @@ class MeshBounds:
 				return false
 			# This runtime uploads the complete global pose times the bind pose.
 			var transform := transforms[bone] * bind_poses[bind]
-			var box: AABB = transform * bind_boxes[bind]
+			var box: AABB = transform * geometry.boxes[bind]
 			if not box.position.is_finite() or not box.size.is_finite():
 				return false
 			current = current.merge(box) if has_current else box
@@ -201,10 +239,10 @@ class MeshBounds:
 			# Positive normalized weights are a convex combination of these boxes.
 			# Also cover the actual weight sums after GPU-format quantization;
 			# do not silently assume that four/eight stored weights sum to one.
-			var low := Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sum_min), Vector3.ZERO)
-			var high := Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sum_max), Vector3.ZERO)
+			var low := Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * geometry.sum_min), Vector3.ZERO)
+			var high := Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * geometry.sum_max), Vector3.ZERO)
 			current = (low * current).merge(high * current)
-		elif pose != null and skin != null and sum_min == 0.0:
+		elif geometry != null and geometry.sum_min == 0.0:
 			current = AABB(Vector3.ZERO, Vector3.ZERO)
 			has_current = true
 		if has_rigid:
@@ -263,8 +301,15 @@ func capture(model: Node3D) -> void:
 	_camera.name = "CropCamera"
 	_camera.projection = Camera3D.PROJECTION_ORTHOGONAL
 	if RenderingServer.get_rendering_device() != null:
-		_color_encode = ModelColor.new()
-		_color_decode = ModelColor.new(true)
+		if RenderingServer.get_current_rendering_method() == "mobile":
+			# Force full alpha and a linear presentation transfer for this private
+			# target only. The raster passes produce the native encoded values.
+			_viewport.use_hdr_2d = true
+			_color_encode = MobileModelColor.new()
+			_color_decode = MobileModelColor.new(true)
+		else:
+			_color_encode = ModelColor.new()
+			_color_decode = ModelColor.new(true)
 		var compositor := Compositor.new()
 		compositor.compositor_effects = [_color_encode, _color_decode]
 		_camera.compositor = compositor
@@ -293,8 +338,8 @@ func sync(camera: Camera3D) -> Rect2i:
 	var world_to_camera := camera_transform.affine_inverse()
 	var view_bounds := AABB()
 	var has_bounds := false
-	var shadow_bounds := AABB()
-	var has_shadow := false
+	var effect_bounds := AABB()
+	var has_effect := false
 	var mask := camera.cull_mask & ~SHADOW_LAYER
 	for id in _meshes:
 		var bounds := _meshes[id]
@@ -314,10 +359,10 @@ func sync(camera: Camera3D) -> Rect2i:
 			box = (world_to_camera * (shadow as Transform3D) * mesh.global_transform) * bounds.current
 		if not box.position.is_finite() or not box.size.is_finite():
 			return _disable()
-		if shadow is Transform3D:
-			# The flattened body widens the crop, never the pick rectangle.
-			shadow_bounds = shadow_bounds.merge(box) if has_shadow else box
-			has_shadow = true
+		if shadow is Transform3D or mesh.has_meta(&"wing_glint"):
+			# Shadows and billboards widen the crop, never the pick rectangle.
+			effect_bounds = effect_bounds.merge(box) if has_effect else box
+			has_effect = true
 			continue
 		view_bounds = view_bounds.merge(box) if has_bounds else box
 		has_bounds = true
@@ -341,8 +386,8 @@ func sync(camera: Camera3D) -> Rect2i:
 			pick_lo[axis] += pick_size[axis] / 2 - 17
 			pick_size[axis] = 35
 	_pick_bounds = Rect2i(pick_lo, pick_size)
-	if has_shadow:
-		var crop := view_bounds.merge(shadow_bounds)
+	if has_effect:
+		var crop := view_bounds.merge(effect_bounds)
 		lo = Vector2((crop.position.x * projection.x.x + projection.w.x + 1.0) * 0.5 * size_px.x,
 			(1.0 - crop.end.y * projection.y.y - projection.w.y) * 0.5 * size_px.y)
 		hi = Vector2((crop.end.x * projection.x.x + projection.w.x + 1.0) * 0.5 * size_px.x,
@@ -363,6 +408,9 @@ func sync(camera: Camera3D) -> Rect2i:
 	start.y = mini(start.y, viewport_size.y - 2)
 	end.x = maxi(end.x, start.x + 2)
 	end.y = maxi(end.y, start.y + 2)
+	# Keep one texel per source pixel while avoiding reallocations for single-pixel pose changes.
+	var extent := end - start
+	end = (start + ((extent + Vector2i.ONE * (CROP_QUANTUM - 1)) / CROP_QUANTUM) * CROP_QUANTUM).min(viewport_size)
 	var rect := Rect2i(start, end - start)
 	var center := Vector2(start) + Vector2(rect.size) * 0.5
 	var offset := Vector3(((center.x / size_px.x) * 2.0 - 1.0 - projection.w.x) / projection.x.x,

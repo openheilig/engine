@@ -206,21 +206,23 @@ func _check_payload(view: SectorView, sector: Vector2i, cells: PackedByteArray,
 				Vector3(px - SectorView.HW, py, z)])
 			var period := 2 if reflection else 4
 			var step := 1.0 / period
-			var uv_origin := Vector2(x & (period - 1), y & (period - 1)) * step
-			var authored_uv := [uv_origin, uv_origin + Vector2(step, 0),
-				uv_origin + Vector2(step, step), uv_origin + Vector2(0, step)]
+			var origin := Vector2(x & (period - 1), y & (period - 1)) * step
+			var uv := [origin, origin + Vector2(step, 0), origin + Vector2(step, step),
+				origin + Vector2(0, step)]
 			for corner in 4:
 				var index := quad * 4 + corner
 				var source_corner: int = [1, 2, 3, 0][corner]
 				var depth := cells.decode_s8(offset + 16 + source_corner)
 				var multiplier: int = -8 if reflection else LiquidScript.ALPHA_MULT[id]
-				var light := float(cells[offset + 20 + source_corner]) / 255.0
+				var light := 1.0 if reflection else float(cells[offset + 20 + source_corner]) / 255.0
 				var alpha := float(clampi(multiplier * depth, 0, 255)) / 255.0
 				expect(vertices[index] == expected[corner], "liquid quad stays flat at the native water table")
-				expect(uvs[index] == authored_uv[corner],
-					"the liquid pass selects the authored cell tile and corner")
+				if uvs[index] != uv[corner]:
+					expect(false, "liquid sector %s cell %s must use its authored %dx%d UV tile" % [
+						sector, Vector2i(x, y), period, period])
+					return
 				expect(colors[index].is_equal_approx(Color(light, light, light, alpha)),
-					"water/reflection retain native light and signed-depth alpha independently")
+					"water stores its corner light; reflections use only signed depth and the live solar factor")
 		if reflection:
 			reflection_quads += count
 		else:

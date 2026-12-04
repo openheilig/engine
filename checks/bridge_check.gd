@@ -31,9 +31,39 @@ func _init() -> void:
 				"authored rail/water class must remain denied, without blanket water admission")
 		var deck := Vector2i(3230, 2546)
 		expect(walk.is_liquid(deck.x, deck.y), "deck keeps liquid rendering material despite ordinary admission")
+		expect(walk.footstep_surface(deck.x, deck.y) == 0x70,
+			"the mounted deck selects the stone sound without changing liquid rendering")
 		var window := PathWindow.new(walk)
 		window.track(EAST, WEST, Vector2i.ZERO)
 		expect(not window.current_path().is_empty(), "ordinary neighbor path must cross the actual liquid-marked deck")
+	var sea := world.entries(47, 67)
+	var water_cell := -1
+	for index in Sacred.SECT * Sacred.SECT:
+		var offset := index * Sacred.CELL
+		if (sea[offset + 31] & 0xf0) in [0x90, 0xa0] \
+				and sea.decode_s8(offset + 24) <= 0 and sea.decode_s8(offset + 25) <= 0 \
+				and sea.decode_s8(offset + 26) <= 0 and sea.decode_s8(offset + 27) <= 0:
+			water_cell = index
+			break
+	if expect(water_cell >= 0, "mounted sea has a water cell without a raised surface"):
+		@warning_ignore("integer_division")
+		var y := 67 * Sacred.SECT + water_cell / Sacred.SECT
+		var x := 47 * Sacred.SECT + water_cell % Sacred.SECT
+		expect(walk.footstep_surface(x, y) in [0x90, 0xa0],
+			"open water retains the water sound surface")
+	var material13 := Vector2i(3568, 1318)
+	var anchor := interior.parent_for_cell(Vector2i(3563, 1336))
+	if expect(anchor.get("trigger", -1) == 2119 and interior.state(2119) == 1
+			and world.liquid_id(55, 20, 10) == 13, "material-13 fixture resolves its authored trigger"):
+		expect(walk.footstep_surface(material13.x, material13.y) == 0xa0,
+			"the authored initial trigger leaves the material-13 water cue audible")
+		expect(interior.replace_state(2119, 2)
+			and walk.footstep_surface(material13.x, material13.y) == 0x70
+			and walk.is_liquid(material13.x, material13.y),
+			"live trigger state 2 switches audio to stone without changing the cell's liquid flag")
+		expect(interior.replace_state(2119, 3)
+			and walk.footstep_surface(material13.x, material13.y) == 0xa0,
+			"state 3 must not act like state 2 or reuse a cached surface")
 	_check_crossing(world, statics, false)
 	_check_crossing(world, statics, true)
 	finish()

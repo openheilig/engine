@@ -30,6 +30,7 @@ import uuid
 GODOT_VERSION = "4.7.2.stable.arch_linux.ed1daf0bf"
 SCHEMA = 2
 SIZE = (1024, 768)
+NATIVE_MAX_WEAPON_MODE = 13  # ActorMotion admits the Dwarf pistol; raw 14 normalizes to 12.
 
 
 def integer(value, minimum=0):
@@ -196,7 +197,7 @@ def dialogue_error(dialogue, cast_records, actor_ids, hero_id=0):
         return ""
     fields = {"definitions", "completed", "quest_targets", "cast_bindings",
               "script_vars", "book", "autosaves", "quest_info", "source_state", "presentation"}
-    if not isinstance(dialogue, dict) or set(dialogue) != fields \
+    if not isinstance(dialogue, dict) or set(dialogue) - {"compass_selection", "failed"} != fields \
             or not isinstance(dialogue["definitions"], list) \
             or not isinstance(dialogue["completed"], list) \
             or not isinstance(dialogue["book"], list) \
@@ -215,6 +216,13 @@ def dialogue_error(dialogue, cast_records, actor_ids, hero_id=0):
             return "malformed dialogue definition"
     if not all(integer(v, -2**63) for v in dialogue["completed"]):
         return "malformed completed quest state"
+    failed = dialogue.get("failed", [])
+    if not isinstance(failed, list) or not all(integer(v, 0) and not 2600 <= v <= 3599 for v in failed) \
+            or len(set(failed)) != len(failed) or set(failed).intersection(dialogue["completed"]):
+        return "malformed failed quest state"
+    selection = dialogue.get("compass_selection", [1, -1])
+    if not isinstance(selection, list) or len(selection) != 2 or not all(integer(v, -1) for v in selection):
+        return "malformed compass selection"
     for quest, target in dialogue["quest_targets"].items():
         if not isinstance(quest, str) or re.fullmatch(r"-?\d+", quest) is None \
                 or not isinstance(target, dict) or set(target) != {"cell", "radius"} \
@@ -861,8 +869,8 @@ def source_actor_error(actor, retired=False):
                     return "source actor cached profile identity differs"
             if not bounded_int(runtime.get("flags"), 0, 0xffffffff) \
                     or runtime["flags"] != actor["native_flags"] \
-                    or not bounded_int(runtime.get("weapon_mode"), 0, 12) \
-                    or not bounded_int(profile.get("weapon_mode"), 0, 12) \
+                    or not bounded_int(runtime.get("weapon_mode"), 0, NATIVE_MAX_WEAPON_MODE) \
+                    or not bounded_int(profile.get("weapon_mode"), 0, NATIVE_MAX_WEAPON_MODE) \
                     or runtime["weapon_mode"] != profile["weapon_mode"] \
                     or not bounded_int(profile.get("level"), 0, 2**31 - 1) \
                     or profile["level"] != source["profile_level"]:
@@ -1647,6 +1655,9 @@ def source_world_error(session, world=None):
     references = set()
     occupancy_orders = set()
     actor_runtime, expected_groups = {}, {}
+    ambient_group_anchors = {}
+    witness_entered = any(tuple(pair) == (12, 13)
+                          for pair in session["sector_lifecycle"]["visited"])
     for actor in actors.values():
         reference = actor["native_source"]["reference"]
         if reference:
@@ -1663,9 +1674,19 @@ def source_world_error(session, world=None):
                 return "source cell-head entry order is malformed/duplicated"
             occupancy_orders.add(order)
             group = runtime.get("group")
-            if type(group) is not int or not 0 <= group <= 0xffffffff \
-                    or runtime.get("origin") != "authored" and group != 0:
-                return "source actor group585 is malformed/invented outside authored creation"
+            if type(group) is not int or not 0 <= group <= 0xffffffff:
+                return "source actor group585 is malformed"
+            if group and runtime.get("origin") != "authored":
+                cell, anchor = runtime.get("group_cell"), runtime.get("group_anchor")
+                if runtime.get("origin") != "ambient" or not 5000 <= group <= 10000 \
+                        or actor["native_type"] not in (207, 208) or not witness_entered \
+                        or runtime.get("group_fill") != 2093690 \
+                        or any(not isinstance(point, SourceSequence) or point.kind != 6
+                               for point in (cell, anchor)):
+                    return "source ambient group lacks its mounted fill provenance"
+                if any(abs(a - b) > 2 for a, b in zip(cell, anchor, strict=True)) \
+                        or ambient_group_anchors.setdefault(group, anchor) != anchor:
+                    return "source ambient group birth cells disagree with their leader"
             actor_runtime[actor["id"]] = runtime
             if group and actor["id"] not in retired_ids:
                 expected_groups.setdefault(group, []).append(int(reference))
@@ -1887,7 +1908,7 @@ def motion_error(m):
         return "missing/unknown native motion fields"
     if any(not bounded_int(m[key], 0, 2**31 - 1) for key in integer_fields):
         return "invalid native integer control"
-    for key, low, high in (("model_entry", 0, 2**31 - 1), ("weapon_mode", 0, 12),
+    for key, low, high in (("model_entry", 0, 2**31 - 1), ("weapon_mode", 0, NATIVE_MAX_WEAPON_MODE),
                            ("mode", 1, 2), ("active", 0, 2**31 - 1),
                            ("queued", 0, 2**31 - 1), ("generation", 0, 2**31 - 1),
                            ("sample_active", 0, 2**31 - 1), ("sample_queued", 0, 2**31 - 1),
@@ -1969,10 +1990,11 @@ def path_error(path):
 
 
 def sim_error(sim, session, actor_ids):
-    if not isinstance(sim, dict) or set(sim) != {
-            "tick", "tick_hz", "last_elapsed", "capped_elapsed", "counter_rate", "focus_actor_id",
-            "pending_goal_actor_id", "pending_goal", "pending_goal_tick",
-            "pending_origin_offset", "path_step", "path_window"}:
+    required = {
+        "tick", "tick_hz", "last_elapsed", "capped_elapsed", "counter_rate", "focus_actor_id",
+        "pending_goal_actor_id", "pending_goal", "pending_goal_tick",
+        "pending_origin_offset", "path_step", "path_window"}
+    if not isinstance(sim, dict) or set(sim) - {"point_destination_raw"} != required:
         return "missing/unknown simulation continuation fields"
     for key in ("tick", "tick_hz", "focus_actor_id", "pending_goal_actor_id", "path_step"):
         if not bounded_int(sim[key]):
@@ -2011,6 +2033,12 @@ def sim_error(sim, session, actor_ids):
         count = len(sim["path_window"]["path"])
         if sim["path_step"] > 192 * 192 or count > 0 and sim["path_step"] > count:
             return "saved path cursor exceeds path"
+    if "point_destination_raw" in sim:
+        raw = sim["point_destination_raw"]
+        goal = sim["pending_goal"] if not no_goal else (
+            sim["path_window"]["goal"] if sim["path_window"] is not None else None)
+        if not int_pair(raw) or [int(v * 0.018633900210261345) for v in raw] != goal:
+            return "saved point destination is not in its route cell"
     return ""
 
 

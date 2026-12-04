@@ -35,6 +35,9 @@ func blob(i: int) -> PackedByteArray:
 		return PackedByteArray()
 	return _pak.blob(i)
 
+func packed_records(first: int, n: int) -> PackedByteArray:
+	return _pak.packed_records(first, n, 64)
+
 
 ## Offset of nextStaticId inside the 64-byte record. A cell's WldxEntry +0x04
 ## names only the HEAD of a chain of statics placed at that spot; the rest

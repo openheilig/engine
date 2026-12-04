@@ -1,5 +1,8 @@
 extends Control
 ## 8101454: native NPC_DIALOG textures/colours, including hidden states8/13.
+## ponytail: screen-bounds anchoring; native world-quad raster parity remains open.
+## 8101454 spans -10..10 and 20..40 in the camera-aligned quad.
+const SIGN_PIXELS := Vector2(512.0 * 0.00374531839042902, 384.0 * 0.004999999888241291) * 20.0
 const SHEETS := {0: "NPC_DIALOG_01.TGA", 1: "NPC_DIALOG_02.TGA",
 	4: "NPC_DIALOG_05.TGA", 5: "NPC_DIALOG_07.TGA",
 	10: "NPC_DIALOG_01.TGA", 11: "NPC_DIALOG_02.TGA",

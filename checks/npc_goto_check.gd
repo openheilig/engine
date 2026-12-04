@@ -42,6 +42,17 @@ func _init() -> void:
 		"named creation point stays exterior, not hero origin or Goto destination")
 	expect(entry["goto_set"] and entry["cell"] == TARGET and entry["actor_id"] == 0,
 		"installed Goto is retained before production actor binding")
+	var vm := ScriptVM.new()
+	var named_goto := {"op": ScriptVM.OP_NPC_GOTO, "args": [[1, HANDLE], [4, "TestCourtDestination"]]}
+	var admitted := vm.prepare_records([named_goto], cast)
+	expect(not admitted["ok"] and cast.entry(HANDLE)["cell"] == TARGET,
+		"a missing named Goto destination refuses before changing the current target")
+	named_goto["args"][1][1] = "posValorsWache1_2"
+	admitted = vm.prepare_records([named_goto], cast)
+	expect(admitted["ok"] and vm.run_prepared(admitted["records"], cast)
+		and cast.entry(HANDLE)["cell"] == Vector2i(2907, 3302),
+		"a named destination issues the same pending Goto as a literal cell")
+	cast.npc_goto(HANDLE, TARGET)
 	var creatures := Sacred.Creatures.new(install.path_join("pak"))
 	var base := creatures.base_all(679)
 	var hp := ActorStats.max_hp(base[0], base[3], base[0], base[3], 1)

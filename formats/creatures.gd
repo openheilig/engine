@@ -212,6 +212,11 @@ func skills(id: int) -> PackedInt32Array:
 			out.append(r[O_SKILLX + k])
 	return out
 
+## 8218B04 reads SKILLSX, not the two starting skills before it.
+func learning_table(id: int) -> PackedByteArray:
+	if not _rec.has(id): return PackedByteArray()
+	return _rec[id].slice(O_SKILLX, O_SKILLX + N_SKILLX)
+
 ## Native birth enables ranks in the first eight RAW slots, not the compacted
 ## 18-entry `skills()` result. Empty slots still occupy their native ordinal.
 func source_skill_slots(id: int) -> PackedInt32Array:

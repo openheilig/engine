@@ -4,7 +4,7 @@ extends RefCounted
 ## ownership and location. Missing native data is unknown, never zero bonuses.
 ## IDs are monotonic and transfers/imports/restores validate before mutation.
 
-enum Location { GROUND, INVENTORY, EQUIPPED, GONE }
+enum Location { GROUND, INVENTORY, EQUIPPED, GONE, SOURCE_UNPLACED, HERO_CHEST }
 
 ## One mutable item instance. `definition_id` indexes items.pak (the
 ## immutable half); everything else is this copy's own state.
@@ -45,6 +45,11 @@ var error: String = ""
 ## Successful state changes invalidate consumers; refusals leave it unchanged.
 var revision: int = 0
 var equipment_revisions: Dictionary = {}
+var ground_registration := 0
+
+func register_ground(placement: Dictionary) -> void:
+	ground_registration += 1
+	placement["registration"] = ground_registration
 
 func equipment_revision(owner: int) -> int:
 	return int(equipment_revisions.get(owner, 0))
@@ -64,6 +69,8 @@ func import_record(record: Dictionary, location: int, owner: int, slot: int = -1
 	error = _validate_record(record)
 	if error.is_empty():
 		error = _validate_location(location, owner, slot, Vector2i.ZERO)
+	if error.is_empty() and location == Location.SOURCE_UNPLACED:
+		error = _validate_source_unplaced(record, record.get("native_state", {}))
 	if error.is_empty():
 		for existing: Instance in _by_id.values():
 			if existing.source_ref == int(record["source_ref"]):
@@ -90,6 +97,16 @@ func import_record(record: Dictionary, location: int, owner: int, slot: int = -1
 	if location == Location.EQUIPPED: _equipment_changed(owner)
 	revision += 1
 	return i.instance_id
+
+
+static func _validate_source_unplaced(record: Dictionary, native: Variant) -> String:
+	if not native is Dictionary: return "unplaced item lacks a native state record"
+	var birth: Variant = native.get("unplaced_birth")
+	if not birth is int or birth <= 16 or record["source_ref"] != birth + 2 \
+			or record["source_flags"] != 0 or record["source_relation"] != 0 \
+			or native.has("ground") or native.has("inventory_owner_ref"):
+		return "unplaced item lacks its original unattached source binding"
+	return ""
 
 
 static func _validate_record(record: Dictionary) -> String:
@@ -153,12 +170,15 @@ static func _validate_location(location: int, owner: int, slot: int, cell: Vecto
 		Location.GROUND:
 			if owner != 0 or slot != -1:
 				return "GROUND needs zero owner and no slot"
-		Location.INVENTORY:
+		Location.INVENTORY, Location.HERO_CHEST:
 			if owner <= 0 or slot != -1 or cell != Vector2i.ZERO:
 				return "INVENTORY needs a positive owner, no slot and no ground cell"
 		Location.EQUIPPED:
 			if owner <= 0 or slot < 0 or slot >= NATIVE_WORN_SLOTS or cell != Vector2i.ZERO:
 				return "EQUIPPED needs a positive owner and native slot, with no ground cell"
+		Location.SOURCE_UNPLACED:
+			if owner != 0 or slot != -1 or cell != Vector2i.ZERO:
+				return "unplaced source item cannot have an owner, slot or position"
 		_:
 			return "unknown item location %d" % location
 	return ""
@@ -185,6 +205,39 @@ func spawn(definition_id: int, at: Vector2i) -> int:
 	return id
 
 
+## A source-created item enters its authoritative worn slot without
+## manufacturing a native save payload or inventory relation.
+func spawn_equipped_definition(definition_id: int, owner: int, slot: int) -> int:
+	error = _validate_location(Location.EQUIPPED, owner, slot, Vector2i.ZERO)
+	if not error.is_empty(): return 0
+	for id: int in _by_id:
+		var worn: Instance = _by_id[id]
+		if worn.location == Location.EQUIPPED and worn.owner_id == owner and worn.slot == slot:
+			error = "equipped slot already has an item"
+			return 0
+	var id := spawn(definition_id, Vector2i.ZERO)
+	if id == 0: return 0
+	var item := instance(id)
+	item.location = Location.EQUIPPED
+	item.owner_id = owner
+	item.slot = slot
+	_equipment_changed(owner)
+	return id
+
+
+## Source constructors can commit a bagged definition without inventing a
+## native save record or temporarily exposing it as ground loot.
+func spawn_inventory_definition(definition_id: int, owner: int) -> int:
+	error = _validate_location(Location.INVENTORY, owner, -1, Vector2i.ZERO)
+	if not error.is_empty(): return 0
+	var id := spawn(definition_id, Vector2i.ZERO)
+	if id == 0: return 0
+	var item := instance(id)
+	item.location = Location.INVENTORY
+	item.owner_id = owner
+	return id
+
+
 ## The instance for `id`, or null for an unknown/despawned id.
 func instance(id: int) -> Instance:
 	return _by_id.get(id, null)
@@ -193,14 +246,23 @@ func instance(id: int) -> Instance:
 ## Moves `id` to a new location/owner. Transactional: an invalid transfer
 ## (unknown instance, unequippable-to-nonexistent owner) returns a reason
 ## and mutates nothing. GROUND transfers take the world cell in `at`.
-func transfer(id: int, to: int, owner_or_zero: int, slot: int = -1,
-		at: Vector2i = Vector2i.ZERO) -> String:
+## Native binding is the worn actor's source reference or the destination
+## inventory's ID, neither of which need equal the port's registry ID.
+func transfer(id: int, to: int, owner_or_zero: int, native_binding: int,
+		slot: int = -1, at: Vector2i = Vector2i.ZERO) -> String:
 	var i: Instance = _by_id.get(id, null)
 	if i == null:
 		return "unknown instance %d" % id
 	var reason := _validate_location(to, owner_or_zero, slot, at)
 	if not reason.is_empty():
 		return reason
+	if i.location == Location.SOURCE_UNPLACED or to == Location.SOURCE_UNPLACED:
+		return "unplaced source objects are not transferable"
+	if (to == Location.GROUND and native_binding != 0) \
+			or (to != Location.GROUND and (native_binding <= 0 or native_binding > 0xffffffff)):
+		return "item transfer needs the destination's actual native binding"
+	if to != Location.INVENTORY or i.location != to or i.owner_id != owner_or_zero:
+		i.native_state.erase("backpack_cell")
 	if i.location == Location.EQUIPPED: _equipment_changed(i.owner_id)
 	if to == Location.EQUIPPED: _equipment_changed(owner_or_zero)
 	i.location = to
@@ -208,10 +270,10 @@ func transfer(id: int, to: int, owner_or_zero: int, slot: int = -1,
 	i.slot = slot if to == Location.EQUIPPED else -1
 	i.cell = at if to == Location.GROUND else Vector2i.ZERO
 	if to != Location.GROUND:
-		i.source_relation = owner_or_zero if to == Location.EQUIPPED else 0
+		i.source_relation = native_binding if to == Location.EQUIPPED else 0
 		i.source_flags = (i.source_flags | 0x400 | 2) if to == Location.EQUIPPED else ((i.source_flags & ~0x400) | 2)
 		i.native_state.erase("ground")
-		i.native_state["inventory_owner_ref"] = 0 if to == Location.EQUIPPED else owner_or_zero
+		i.native_state["inventory_owner_ref"] = 0 if to == Location.EQUIPPED else native_binding
 	revision += 1
 	return ""
 
@@ -226,6 +288,7 @@ func set_ground_source(id: int, position: Vector3i, layer: int,
 	item.native_state["inventory_owner_ref"] = 0
 	item.native_state["ground"] = {"position": position, "layer": layer,
 		"support": support, "placement": placement.duplicate(true)}
+	register_ground(item.native_state["ground"]["placement"])
 	revision += 1
 	return ""
 
@@ -262,6 +325,15 @@ func count() -> int:
 ## Every live instance (any location), id order. Read-only use.
 func all_instances() -> Array:
 	return _by_id.values()
+
+
+func equipped_by(owner: int) -> Array[Instance]:
+	var result: Array[Instance] = []
+	for id: int in _by_id:
+		var item: Instance = _by_id[id]
+		if item.owner_id == owner and item.location == Location.EQUIPPED:
+			result.append(item)
+	return result
 
 
 func next_id() -> int:
@@ -320,6 +392,8 @@ static func validate_snapshot(arr: Variant) -> String:
 					or not _integer(ground.get("support")) or ground["support"] < 0 \
 					or not ground.get("placement") is Dictionary:
 				return "malformed item source ground/placement"
+			if not preload("res://world/ground_loot_motion.gd").valid(ground["placement"], ground["position"]):
+				return "malformed item ground flight"
 		for key in ["instance_id", "definition_id", "location", "owner_id", "cell_x",
 				"cell_y", "slot", "source_ref", "source_type", "source_flags", "source_relation"]:
 			if not d.has(key) or not _integer(d[key]):
@@ -336,6 +410,20 @@ static func validate_snapshot(arr: Variant) -> String:
 			int(d["slot"]), Vector2i(int(d["cell_x"]), int(d["cell_y"])))
 		if not location_error.is_empty():
 			return location_error
+		if native.has("ground") and native["ground"]["placement"].has("flight"):
+			var ground: Dictionary = native["ground"]
+			var point: Vector3i = ground["position"]
+			if int(d["location"]) != Location.GROUND or int(d["source_relation"]) != ground["support"] \
+					or Vector2i(int(d["cell_x"]), int(d["cell_y"])) != Movement.native_cell(Vector2i(point.x, point.y)):
+				return "item ground flight disagrees with placement"
+		if int(d["location"]) == Location.SOURCE_UNPLACED:
+			var reason := _validate_source_unplaced(d, native)
+			if not reason.is_empty(): return reason
+		elif native.has("unplaced_birth"):
+			return "placed item carries an unplaced birth binding"
+		if native.has("backpack_cell") and (not native["backpack_cell"] is Vector2i \
+				or int(d["location"]) not in [Location.INVENTORY, Location.HERO_CHEST]):
+			return "malformed item backpack anchor"
 		if int(d["location"]) == Location.EQUIPPED:
 			var owner := int(d["owner_id"])
 			var slot := int(d["slot"])
@@ -389,6 +477,8 @@ static func from_snapshot(arr: Array) -> ItemInstances:
 		i.source_relation = int(d["source_relation"])
 		i.native_inline = str(d["native_inline"]).hex_decode()
 		i.native_state = decode_native_state(d["native_state"])
+		items.ground_registration = maxi(items.ground_registration,
+			int(i.native_state.get("ground", {}).get("placement", {}).get("registration", 0)))
 		for payload: String in d["native_modifiers"]:
 			i.native_modifiers.append(payload.hex_decode())
 		items._by_id[i.instance_id] = i

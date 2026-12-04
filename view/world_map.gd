@@ -4,14 +4,15 @@ extends CanvasLayer
 ## 256px tiles (2048x2816, +786744/+786746) scrolled so the hero sits at
 ## 512,384 (857C28C), seen through the black strip's 70..954 x 70..698 hole
 ## inside frame style 1 at 48,48 928x672 (85F9ED8).
-## ponytail: not drawn yet -- quest markers (857A1CA), region labels, trader and
-## portal icons (8578E8A/85799AA), party members, the hold-LMB overview lens
-## (788084/857D496), the edge-scroll cursor shapes. Upgrade: transcribe each.
+## ponytail: region labels, portal icons (85799AA), party members and the
+## hold-LMB overview lens (788084/857D496) still need their native consumers.
 signal closed
 
 const NativeActorShadow := preload("res://view/native_actor_shadow.gd")
 const HudTooltip := preload("res://view/hud_tooltip.gd")
 const Resources := preload("res://formats/resources.gd")
+const Merchants := preload("res://formats/merchants.gd")
+const MERCHANT_ART := ["MOUSE_TRADER.TGA", "MOUSE_BLACKSMITH.TGA", "MOUSE_COMBO.TGA", "MOUSE_HORSETRADER.TGA"]
 const CANVAS := Vector2(1024, 768)
 const MAP_SIZE := Vector2(2048, 2816)
 const WINDOW := Rect2(48, 48, 928, 672)
@@ -20,6 +21,9 @@ const CENTER := Vector2(512, 384)
 ## 857C312: the two bar statics (elements 229/230) meet at x=512, y=750-64;
 ## +787712 is their 32px-widened hit rect, which the map input ignores.
 const BAR := Rect2(401, 686, 222, 64)
+const EDGE_CURSORS := ["MOUSE_DIRNW.TGA", "MOUSE_DIRN.TGA", "MOUSE_DIRNE.TGA",
+	"MOUSE_DIRW.TGA", "MOUSE_MAIN.TGA", "MOUSE_DIRE.TGA",
+	"MOUSE_DIRSW.TGA", "MOUSE_DIRS.TGA", "MOUSE_DIRSE.TGA"]
 ## 857B84A: unrevealed sector quads are 0xBF000000; corners touching a
 ## revealed neighbour fade to 0x00FFFFFF.
 const FOG := Color(0, 0, 0, 191.0 / 255.0)
@@ -36,10 +40,14 @@ var tiles: Array[Texture2D] = []
 var placing := false
 var _session: GameSession
 var _pak: Sacred.Pak
-var _canvas: Control
 var _root := Control.new()
 var _map := Control.new()
 var _pin: Texture2D
+var _quest_icons: Dictionary[String, AtlasTexture] = {}
+var _merchant_icons: Array[Texture2D] = []
+var _merchant_source := ""
+var _merchants: Array[Vector3i] = []
+var _visible_merchants: Array[Dictionary] = []
 var _tooltip: HudTooltip
 var _step := Vector2.ZERO
 
@@ -63,18 +71,33 @@ func _init() -> void:
 	_step = sector_top(Vector2i(2, 1)) - sector_top(Vector2i(1, 1))
 
 
-## `canvas` is the HUD's scaled 1024x768 root; this window mirrors it.
-func configure(session: GameSession, pak: Sacred.Pak, ui: UiElements, install: String, canvas: Control) -> void:
+func configure(session: GameSession, pak: Sacred.Pak, ui: UiElements, install: String) -> void:
 	_session = session
-	_canvas = canvas
+	var source := install.path_join("bin/addon/merc.bin" if session.campaign == "underworld" else "bin/merc.bin")
+	if _merchant_source != source:
+		_merchant_source = source
+		_merchants = Merchants.decode(FileAccess.get_file_as_bytes(Sacred.Pak.resolve(source)))
 	if _pak != null:
 		return
 	_pak = pak
+	for name: String in MERCHANT_ART:
+		var id := Sacred.TextureFormat.find_model_texture(pak, name)
+		var image := Sacred.TextureFormat.decode_texture(pak, id, false) if id >= 0 else null
+		_merchant_icons.append(ImageTexture.create_from_image(image) if image != null else null)
 	var cache := {}
+	# 82A5F48 returns native book indices 138/139 (one-based catalog 139/140).
+	for slot: String in ["main","side"]:
+		var id := 139 if slot == "main" else 140
+		var icon := AtlasTexture.new()
+		icon.atlas = ui.sheet(id,pak,cache)
+		icon.region = Rect2(ui.rect(id))
+		_quest_icons[slot] = icon
 	# 857C312: statics 229/230, then pin (231/232) and quit (233/234).
 	_piece(ui, cache, 229, Vector2(CENTER.x - ui.rect(229).size.x, 750 - ui.rect(229).size.y))
 	_piece(ui, cache, 230, Vector2(CENTER.x, 750 - ui.rect(230).size.y))
 	var text := Resources.new(install.path_join("scripts/us/global.res"))
+	_tooltip = HudTooltip.new()
+	_tooltip.mount(install, pak, ui)
 	for spec: Array in [[231, 232, Vector2(432, 685), "UI_TOOLTIP_MAP1", begin_waypoint],
 			[233, 234, Vector2(558, 685), "UI_TOOLTIP_MAP2", close]]:
 		var button := TextureButton.new()
@@ -87,12 +110,9 @@ func configure(session: GameSession, pak: Sacred.Pak, ui: UiElements, install: S
 		button.focus_mode = Control.FOCUS_NONE
 		button.pressed.connect(spec[4])
 		var hint := Resources.presentation_text(text.by_name(spec[3]))
-		button.mouse_entered.connect(func() -> void: _tooltip.show_text(hint, button.position + Vector2(button.size.x * 0.5, -20)))
-		button.mouse_exited.connect(func() -> void: _tooltip.visible = false)
+		_tooltip.bind_hint(button, hint, Vector2(button.texture_normal.get_width() / 2, -20), true)
 		_root.add_child(button)
 	_frame(ui, cache)
-	_tooltip = HudTooltip.new()
-	_tooltip.mount(install)
 	_root.add_child(_tooltip)
 	var pin := Sacred.TextureFormat.find_model_texture(pak, "MOUSE_PUSHPIN.TGA")
 	if pin >= 0:
@@ -155,17 +175,29 @@ func sector_fogged(sector: Vector2i, map: RefCounted = null) -> bool:
 
 func open() -> void:
 	load_tiles()
-	scroll = (hero_map() - CENTER).floor()  # 857C28C
-	_clamp()
+	_visible_merchants.clear()
+	if _session != null:
+		var regions := _session.discovered_map_regions()
+		for row: Vector3i in _merchants:
+			var cell := Vector2i(row.x, row.y)
+			if regions.has(_session.map_region(Vector2i(cell.x >> 6, cell.y >> 6))):
+				_visible_merchants.append({"kind": row.z, "point": world_to_map(Vector2(Movement.cell_center(cell)))})
+	_center_on_hero()
 	placing = false
 	_follow_canvas()
 	visible = true
 	_map.queue_redraw()
 
 
+func _merchant_points() -> Array[Dictionary]:
+	return _visible_merchants
+
+
 func close() -> void:
 	if not visible: return
 	visible = false
+	_session = null
+	_visible_merchants.clear()
 	placing = false
 	_tooltip.visible = false
 	closed.emit()
@@ -176,14 +208,43 @@ func begin_waypoint() -> void:
 	placing = true
 
 
+## 8577568 / 8577608 / 85776E4: pin owns the image until placement ends.
+func cursor_image(pointer: Vector2) -> String:
+	if placing:
+		return "MOUSE_PUSHPIN.TGA"
+	var mouse := (pointer - _root.position) / _root.scale
+	var edge := _mouse_edge(mouse)
+	return EDGE_CURSORS[(edge.y + 1) * 3 + edge.x + 1]
+
+
+func _mouse_edge(at: Vector2) -> Vector2i:
+	if not Rect2(Vector2.ZERO, CANVAS).has_point(at) or BAR.has_point(at):
+		return Vector2i.ZERO
+	return Vector2i(-1 if at.x < 1.0 else (1 if at.x >= 1023.0 else 0),
+		-1 if at.y < 1.0 else (1 if at.y >= 767.0 else 0))
+
+
 func _follow_canvas() -> void:
-	if _canvas != null:
-		_root.scale = _canvas.scale
-		_root.position = _canvas.position
+	if not is_inside_tree(): return
+	var canvas := RetailChrome.reference_canvas(get_viewport().get_visible_rect().size)
+	_root.scale = canvas.get_scale()
+	_root.position = canvas.origin
 
 
 func _clamp() -> void:
 	scroll = scroll.clamp(Vector2.ZERO, MAP_SIZE - CANVAS)
+
+
+func _center_on_hero() -> void:
+	scroll = (hero_map() - CENTER).floor()  # 857C28C
+	_clamp()
+
+
+func _place_waypoint_at(at: Vector2) -> void:
+	var world := map_to_world(at + scroll)
+	_session.set_map_waypoint(Vector2i(int(world.x), int(world.y)))
+	placing = false
+	_map.queue_redraw()
 
 
 func _process(_delta: float) -> void:
@@ -191,11 +252,11 @@ func _process(_delta: float) -> void:
 	_follow_canvas()
 	var mouse := _root.get_local_mouse_position()
 	# 857A7BA: off the bar and not placing, the screen edge scrolls 4px a frame.
-	if not placing and not BAR.has_point(mouse):
-		var edge := Vector2(-1 if mouse.x <= 0 else (1 if mouse.x >= 1023 else 0),
-			-1 if mouse.y <= 0 else (1 if mouse.y >= 767 else 0))
-		scroll += edge * 4.0
-		_clamp()
+	if not placing:
+		var edge := _mouse_edge(mouse)
+		if edge != Vector2i.ZERO:
+			scroll += Vector2(edge) * 4.0
+			_clamp()
 	_map.queue_redraw()
 
 
@@ -217,17 +278,50 @@ func _on_input(event: InputEvent) -> void:
 				_session.set_map_waypoint(Vector2i.ZERO)
 			placing = false
 		elif event.button_index == MOUSE_BUTTON_LEFT and not event.pressed and placing:
-			var world := map_to_world(event.position + scroll)
-			_session.set_map_waypoint(Vector2i(int(world.x), int(world.y)))
-			placing = false
+			_place_waypoint_at(event.position)
 	_root.accept_event()
 
 
 func _input(event: InputEvent) -> void:
-	if visible and event is InputEventKey and event.pressed and not event.echo \
-			and event.keycode in [KEY_ESCAPE, KEY_M]:
-		get_viewport().set_input_as_handled()
-		close()
+	if not visible or not event.is_pressed() or _session == null:
+		return
+	var key: Key
+	if event is InputEventKey and not event.echo:
+		key = event.keycode
+	elif event is InputEventJoypadButton:
+		if event.is_action_pressed(&"pad_map"):
+			key = KEY_M
+		else:
+			match event.button_index:
+				JOY_BUTTON_DPAD_LEFT: key = KEY_LEFT
+				JOY_BUTTON_DPAD_RIGHT: key = KEY_RIGHT
+				JOY_BUTTON_DPAD_UP: key = KEY_UP
+				JOY_BUTTON_DPAD_DOWN: key = KEY_DOWN
+				JOY_BUTTON_A: key = KEY_ENTER
+				JOY_BUTTON_X: key = KEY_DELETE
+				JOY_BUTTON_Y: key = KEY_HOME
+				JOY_BUTTON_B: key = KEY_ESCAPE
+	var direction := Vector2.ZERO
+	match key:
+		KEY_LEFT: direction = Vector2.LEFT
+		KEY_RIGHT: direction = Vector2.RIGHT
+		KEY_UP: direction = Vector2.UP
+		KEY_DOWN: direction = Vector2.DOWN
+		KEY_ENTER, KEY_KP_ENTER: _place_waypoint_at(CENTER)
+		KEY_DELETE:
+			_session.set_map_waypoint(Vector2i.ZERO)
+			placing = false
+		KEY_HOME: _center_on_hero()
+		KEY_ESCAPE:
+			if placing: placing = false
+			else: close()
+		KEY_M: close()
+		_: return
+	if direction != Vector2.ZERO:
+		scroll += direction * 64.0
+		_clamp()
+	get_viewport().set_input_as_handled()
+	_map.queue_redraw()
 
 
 func _unhandled_input(_event: InputEvent) -> void:
@@ -243,8 +337,22 @@ func _draw_map() -> void:
 			if tiles.size() > j + 8 * i and tiles[j + 8 * i] != null \
 					and Rect2(at, Vector2(256, 256)).intersects(Rect2(Vector2.ZERO, VIEW.size)):
 				_map.draw_texture(tiles[j + 8 * i], at)
+	for merchant: Dictionary in _merchant_points():
+		var icon := _merchant_icons[int(merchant["kind"])]
+		var point: Vector2 = merchant["point"]
+		if icon != null:
+			var bounds := Rect2((point + origin - Vector2(16, 16)).floor(), Vector2(32, 32))
+			if bounds.intersects(Rect2(Vector2.ZERO, VIEW.size)):
+				_map.draw_texture_rect(icon, bounds, false)
 	_draw_fog(origin)
 	if _session == null: return
+	var hero_actor := _session.registry.get_actor(_session.player_id)
+	var targets := _session.compass_slots()
+	for slot: String in _quest_icons:
+		if targets[slot] == null: continue
+		var world := Vector2(hero_actor.native_movement.world_position) + Vector2(targets[slot])
+		var icon := _quest_icons[slot]
+		_map.draw_texture(icon, (world_to_map(world) + origin - icon.get_size()*0.5).round())
 	# 8579BA8: the hero is an untextured white 22x22 cross.
 	var hero := hero_map() + origin
 	_map.draw_line(hero + Vector2(-11, -11), hero + Vector2(11, 11), Color.WHITE)
@@ -253,8 +361,11 @@ func _draw_map() -> void:
 	if _session.map_waypoint_world != Vector2i.ZERO:
 		var rect := _pin_rect()
 		_map.draw_texture_rect(_pin, Rect2(rect.position - VIEW.position, rect.size), false)
-	if placing:
-		_map.draw_texture_rect(_pin, Rect2(_map.get_local_mouse_position() - Vector2(16, 16), Vector2(64, 64)), false)
+	elif targets["temporary"] is Vector2:
+		# 8577764/857A7BA: selector 3 truncates the projected point and centres the pin quad.
+		var world := Vector2(hero_actor.native_movement.world_position) + Vector2(targets["temporary"])
+		var at := Vector2(Vector2i(world_to_map(world))) + origin - Vector2(32, 32)
+		_map.draw_texture_rect(_pin, Rect2(at, Vector2(64, 64)), false)
 
 
 ## 857B84A: one diamond per unrevealed sector over the visible window.

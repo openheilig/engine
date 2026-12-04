@@ -149,6 +149,10 @@ func _init() -> void:
 	elif SaveState.restore(loaded, session) != "":
 		fails += 1
 		printerr("stored snapshot failed to restore")
+	var before_refusal := FileAccess.get_sha256(path)
+	var too_large := {"schema": GameSession.SCHEMA, "native_world": "00".repeat(8 * 1024 * 1024 + 1)}
+	expect(not SaveStore.save(path, too_large).is_empty() and FileAccess.get_sha256(path) == before_refusal,
+		"oversized native world cannot replace the last usable save")
 
 	# --- negatives: corrupt file and wrong schema must refuse explicitly ---
 	FileAccess.open(path, FileAccess.WRITE).store_string("{not json")

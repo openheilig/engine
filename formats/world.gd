@@ -15,10 +15,10 @@ var _csize := PackedInt64Array()
 var _dsize := PackedInt64Array()
 ## The two per-sector liquid material ids out of the record's embedded
 ## environment block (Common.KEY_LIQ9/KEY_LIQ10, row 1010) -- kept as two
-## bytes per record rather than the whole block, because nothing else in the
-## block is decoded yet.
+## bytes per record; also retain the independently queried room bit.
 var _liq9 := PackedByteArray()
 var _liq10 := PackedByteArray()
+var _has_room := PackedByteArray()
 
 func _init(world_dir: String) -> void:
 	var kf := FileAccess.open(Pak.resolve(world_dir.path_join("sectors.keyx")), FileAccess.READ)
@@ -37,6 +37,7 @@ func _init(world_dir: String) -> void:
 	_native_ids.resize(n)
 	_liq9.resize(n)
 	_liq10.resize(n)
+	_has_room.resize(n)
 	for i in n:
 		var base := i * Common.KEY_REC
 		_by_key[keys.decode_u32(base + Common.KEY_COORD)] = i
@@ -47,6 +48,7 @@ func _init(world_dir: String) -> void:
 		_dsize[i] = keys.decode_u32(base + Common.KEY_DSIZE)
 		_liq9[i] = keys[base + Common.KEY_LIQ9]
 		_liq10[i] = keys[base + Common.KEY_LIQ10]
+		_has_room[i] = int(Sectors.environment_has_room(keys, base + Sectors.O_ENV))
 
 func is_open() -> bool:
 	return _f != null
@@ -56,6 +58,12 @@ func count() -> int:
 
 func has_sector(gx: int, gy: int) -> bool:
 	return _by_key.has(gy * 100 + gx)
+
+
+## 80F4FEE checks the mover's current sector, not the probed destination cell.
+func sector_has_room(coordinates: Vector2i) -> bool:
+	var row: int = _by_key.get(coordinates.y * 100 + coordinates.x, -1)
+	return row >= 0 and _has_room[row] != 0
 
 ## 80ED884 returns the actual registered sector ID, not its keyx ordinal.
 func native_id_at(gx: int, gy: int) -> int:

@@ -25,6 +25,24 @@ func _init() -> void:
 	var code := FileAccess.get_file_as_bytes(dir.path_join("funkcode.bin"))
 	var proc := vec.procedure("Sector50040Enter")
 	var vm := ScriptVM.new()
+	var penalty := vec.proc_at(vec.dynamic_region(1)["penalty"][1])
+	var penalties := vm.decode(code, penalty["offset"], penalty["length"]).filter(
+		func(record: Dictionary) -> bool: return record["op"] == ScriptVM.OP_GOLD)
+	if not expect(not penalties.is_empty(), "the mounted dynamic penalty includes a gold debit"):
+		finish(1)
+		return
+	var original_gold := session.hero_gold
+	session.hero_gold = 70
+	var debit := vm.prepare_records([penalties[0]], session.quest_log)
+	expect(debit["ok"] and session.hero_gold == 70 and vm.run_prepared(debit["records"], session.quest_log)
+		and session.hero_gold == 0, "the mounted default-Hero penalty cannot overdraw the wallet")
+	var credit: Dictionary = penalties[0].duplicate()
+	credit["args"] = [[1, "HERO"], [11, 100]]
+	session.hero_gold = 0x7ffffff0
+	var award := vm.prepare_records([credit], session.quest_log)
+	expect(award["ok"] and vm.run_prepared(award["records"], session.quest_log)
+		and session.hero_gold == 0x7ffffffe, "explicit hero credits saturate at the retail wallet limit")
+	session.hero_gold = original_gold
 	var records := vm.decode(code, int(proc["offset"]), int(proc["length"]))
 	var fills: Array[Dictionary] = []
 	for record: Dictionary in records:
@@ -110,7 +128,62 @@ func _init() -> void:
 	_declaration_capacity_boundary(install, vec, code, world, statics)
 	_entry_capacity_boundary(session, vec, code, int(requested / 2))
 	_deer_sector(install, vec, code, world, statics)
+	_life_skill_restore(install, world, statics)
 	finish()
+
+func _life_skill_restore(install: String, world: Sacred.World, statics: Sacred.Statics) -> void:
+	# Actual FillSector constructor from authored operands, not forced actor HP.
+	var session := GameSession.new_game(install, Vector2(3236.5, 2511.5))
+	_bind_source_owner(session, install)
+	var interior := Interior.new(world, statics, Triggers.new(install.path_join("world/triggers.pak")),
+		session._native_items, session._native_creatures)
+	session.sim.interior = interior
+	var sector := Vector2i(50, 40)
+	var position := Vector2i(-1, 0)
+	for y in range(2560, 2624):
+		for x in range(3200, 3264):
+			var cell := Vector2i(x, y)
+			if interior.ambient_admit(cell, true, 224) and interior.ambient_admit(cell, false, 224):
+				position = cell
+				break
+		if position.x >= 0: break
+	if not expect(position.x >= 0 and session.set_spawn_values(sector, Vector3i(100, 0, 50)),
+			"the owned sector has an admitted ambient cell and level capacity"):
+		return
+	session.ambient.rng_state = 1
+	var filled := session.fill_ambient([[2, 224], [4, Vector3i(position.x, position.y, 0)]],
+		sector, Vector3i(0, 6, 6))
+	if not expect(filled.get("ok", false) and filled["placed"].size() == 1,
+			"real FillSector creates the authored type224 control: " + str(filled.get("error", ""))):
+		return
+	var id := int(filled["placed"][0]["actor_id"])
+	var actor := session.registry.get_actor(id)
+	if not expect(actor != null and actor.hp == 239 and actor.hp_max == 239 \
+			and actor.native_runtime["level"] == 7, "level7 type224 starts with the retained original 239 HP"):
+		return
+	var old := session.snapshot()
+	var packet: Dictionary = old["actors"].filter(func(row: Dictionary) -> bool: return row["id"] == id)[0]
+	packet["hp"] = 205
+	packet["hp_max"] = 219
+	var cached: Dictionary = ActorState.decode_source_data(packet["native_source"]["profile"])
+	cached["hp_max"] = 219
+	packet["native_source"]["profile"] = var_to_bytes(cached).hex_encode()
+	var runtime: Dictionary = ActorState.decode_source_data(packet["native_source"]["runtime"])
+	runtime["hp_cache"] = 206
+	packet["native_source"]["runtime"] = var_to_bytes(runtime).hex_encode()
+	old["ambient_source"]["actors"][0]["life1232"] = 205
+	var restored := session.restore(JSON.parse_string(JSON.stringify(old)))
+	if not expect(restored.is_empty(), "the historical ambient cache roundtrips: " + restored): return
+	actor = session.registry.get_actor(id)
+	expect(actor.hp == 205 and actor.hp_max == 239 and actor.native_runtime["hp_cache"] == 206,
+		"restore corrects only maximum life and keeps source-observed wounds")
+	var canonical := session.snapshot()
+	packet["hp_max"] = 220
+	expect(not session.restore(old).is_empty() and session.snapshot() == canonical,
+		"nonhistorical maximum still refuses before mutation")
+	expect(session.restore(canonical).is_empty() and session.snapshot() == canonical,
+		"corrected ambient life survives the next unchanged resave")
+
 
 func _deer_sector(install: String, vec: RefCounted, code: PackedByteArray,
 		world: RefCounted, statics: RefCounted) -> void:

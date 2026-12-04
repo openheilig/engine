@@ -17,10 +17,15 @@ func _init() -> void:
 	assert(install != "", "no retail install found; pass --install=/path/to/install")
 	var pak := Sacred.Pak.new(install.path_join("pak/items.pak"))
 	var items: RefCounted = Sacred.Items.new(pak)
+	var names := Sacred.Resources.new(install.path_join("scripts/us/global.res"))
+	expect(names.by_id(items.base_name_reference(1200)) == "Metal Kite Shield",
+		"generated shields must not overwrite the parent shield's retail name")
+	expect(names.by_id(items.base_name_reference(7994)) == "Kite Shield of Protection",
+		"the generated shield retains its own retail name")
 
 
 	# Resolver consistency over the corpus: worn exactly for slots
-	# HELMET..SHOULDER, bone exactly for the hand/mount trio, never both.
+	# HELMET..SHOULDER and WINGS, bone for the hand/mount trio, never both.
 	for r in pak.count():
 		var s: int = items.slot_of(r)
 		if s < 0:
@@ -50,8 +55,8 @@ func _init() -> void:
 		"SERA_S_SHOULDER slot = %s, want SHOULDER" % sera_slots.get("SERA_S_SHOULDER.GRN"))
 	for r in pak.count():
 		if items.category_of(r) == 25:
-			expect(items.slot_of(r) == -1 and not items.is_worn(r),
-				"wings record %d resolved to a worn slot" % r)
+			expect(items.slot_of(r) == Sacred.Items.Slot.WINGS and items.is_worn(r),
+				"wings record %d resolves to the skinned wings slot" % r)
 	var hero := Sacred.Hero.new(install.path_join("templates/hero01.ptx"))
 	expect(items.name_of(7901) == "SWORD_BASTARD.GRN" and
 		items.slot_of(7901) == Sacred.Items.Slot.MAIN_HAND,

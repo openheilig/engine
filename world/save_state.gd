@@ -57,7 +57,7 @@ static func actor_snapshot(a: ActorState) -> Dictionary:
 
 
 static func _sim_snapshot(sim: Sim) -> Dictionary:
-	return {"tick": sim.tick, "tick_hz": sim.tick_hz,
+	var state := {"tick": sim.tick, "tick_hz": sim.tick_hz,
 		"last_elapsed": Common.float64_hex(sim.last_elapsed), "capped_elapsed": Common.float64_hex(sim.capped_elapsed),
 		"counter_rate": Common.float64_hex(sim.counter_rate),
 		"focus_actor_id": sim.focus_actor_id, "pending_goal_actor_id": sim.pending_goal_actor_id,
@@ -66,6 +66,9 @@ static func _sim_snapshot(sim: Sim) -> Dictionary:
 		"pending_origin_offset": [sim.pending_origin_offset.x, sim.pending_origin_offset.y],
 		"path_step": sim._path_step,
 		"path_window": sim.path_window.snapshot() if sim.path_window != null else null}
+	if sim.point_destination_raw != PathWindow.NO_GOAL:
+		state["point_destination_raw"] = [sim.point_destination_raw.x, sim.point_destination_raw.y]
+	return state
 
 
 static func _number(value: Variant) -> bool:
@@ -94,7 +97,8 @@ static func _validate_motion_fields(state: Variant) -> String:
 	if not _keys(state, keys):
 		return "saved native motion fields differ"
 	for key: String in ActorMotion.INTEGER_FIELDS:
-		var maximum := 12 if key == "weapon_mode" else (2 if key == "mode" else 2147483647)
+		# weapon_mode13 is Gold's pistol column (87938E0); 14 stays refused.
+		var maximum := 13 if key == "weapon_mode" else (2 if key == "mode" else 2147483647)
 		if not _integer(state[key], 1 if key == "mode" else 0, maximum):
 			return "invalid saved native motion " + key
 	for key: String in ActorMotion.FLOAT_FIELDS:
@@ -112,7 +116,11 @@ static func _validate_sim(state: Variant, snap: Dictionary, session: Dictionary,
 		return "saved simulation state is missing" if sim != null else ""
 	if sim == null:
 		return "saved simulation requires a live Sim"
-	if not _keys(state, ["tick", "tick_hz", "last_elapsed", "capped_elapsed", "counter_rate", "focus_actor_id", "pending_goal_actor_id", "pending_goal", "pending_goal_tick", "pending_origin_offset", "path_step", "path_window"]):
+	var keys := ["tick", "tick_hz", "last_elapsed", "capped_elapsed", "counter_rate", "focus_actor_id",
+		"pending_goal_actor_id", "pending_goal", "pending_goal_tick", "pending_origin_offset", "path_step", "path_window"]
+	if state is Dictionary and state.has("point_destination_raw"):
+		keys.append("point_destination_raw")
+	if not _keys(state, keys):
 		return "malformed saved simulation"
 	if state["tick"] != snap["tick"] or state["tick_hz"] != snap["tick_hz"] or sim.tick_hz != int(snap["tick_hz"]):
 		return "saved simulation clock differs"
@@ -138,6 +146,13 @@ static func _validate_sim(state: Variant, snap: Dictionary, session: Dictionary,
 		return "saved pending goal lifecycle differs"
 	if not no_goal and state["pending_goal_actor_id"] != state["focus_actor_id"]:
 		return "saved goal does not belong to focus actor"
+	if state.has("point_destination_raw"):
+		var raw: Variant = state["point_destination_raw"]
+		var goal: Variant = state["pending_goal"] if not no_goal else \
+			state["path_window"].get("goal") if state["path_window"] is Dictionary else null
+		if not _pair(raw) or not _pair(goal) or \
+				Movement.native_cell(Vector2i(int(raw[0]), int(raw[1]))) != Vector2i(int(goal[0]), int(goal[1])):
+			return "saved point destination is not in its route cell"
 	if (state["path_window"] == null) != (sim.path_window == null):
 		return "saved path window configuration differs"
 	if state["path_window"] != null:
@@ -357,6 +372,8 @@ static func restore(snap: Dictionary, session: Dictionary) -> String:
 		sim.capped_elapsed = Common.float64_value(state["capped_elapsed"])
 		sim.counter_rate = Common.float64_value(state["counter_rate"])
 		sim.pending_goal = Vector2i(int(state["pending_goal"][0]), int(state["pending_goal"][1]))
+		var raw: Array = state.get("point_destination_raw", [PathWindow.NO_GOAL.x, PathWindow.NO_GOAL.y])
+		sim.point_destination_raw = Vector2i(int(raw[0]), int(raw[1]))
 		sim.pending_origin_offset = Vector2i(int(state["pending_origin_offset"][0]), int(state["pending_origin_offset"][1]))
 		sim._path_step = int(state["path_step"])
 		sim.last_registry = reg

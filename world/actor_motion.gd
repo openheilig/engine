@@ -56,12 +56,16 @@ var request_identity := 0
 ## Nonzero only while primary9/secondary6 owns the actual body's control.
 var native_death_type := 0
 var _models: RefCounted
+var _armalion_profile := false
+var _armalion_september := false
+var _armalion_slots := Vector3i.ZERO
 var _clips: Dictionary[int, Dictionary] = {}
 var _float32 := PackedFloat32Array([0.0])
 
 func configure(models: RefCounted, body: int, hand_mode: int, preference: int,
 		global_speed: float, actor_multiplier: float) -> String:
-	if models == null or body < 0 or hand_mode < 0 or hand_mode > 12 \
+	# weapon_mode13 is Gold's pistol column (87938E0); 14 stays refused.
+	if models == null or body < 0 or hand_mode < 0 or hand_mode > 13 \
 			or preference not in [1, 2] or not is_finite(global_speed) or global_speed <= 0.0 \
 			or not is_finite(actor_multiplier) or actor_multiplier <= 0.0:
 		return "invalid native motion configuration"
@@ -72,6 +76,7 @@ func configure(models: RefCounted, body: int, hand_mode: int, preference: int,
 	game_speed = _f32(global_speed)
 	multiplier = _f32(actor_multiplier)
 	native_death_type = 0
+	_armalion_profile = false
 	_clips.clear()
 	var idle := select(0)
 	if idle == 0:
@@ -82,6 +87,15 @@ func configure(models: RefCounted, body: int, hand_mode: int, preference: int,
 
 ## The first self-dialogue uses secondary7/5, which opens the UI without
 ## constructing a control. Only an untouched initial idle can be deferred.
+## 81846D0 requests riding pose169 before trying the authored fallback166.
+func enter_riding_pose() -> String:
+	for pose: int in [169, 166]:
+		if not _clip(pose).is_empty():
+			_replace(pose, 1.0)
+			_sample_initial()
+			return ""
+	return "rider has neither authored riding pose169 nor pose166"
+
 func defer_initial_idle() -> bool:
 	if control_serial != 1 or elapsed != 0.0 or active_identity != 1 or pending_control():
 		return false
@@ -95,6 +109,18 @@ func defer_initial_idle() -> bool:
 	return true
 
 func _clip(motion: int) -> Dictionary:
+	if _armalion_profile:
+		if _armalion_september and not _clips.has(motion) \
+				and motion in [128, 129, 130, 131, 135, 136, 137, 138, 140, 141, 142, 193, 194, 195, 196, 198]:
+			var clock: Vector3i = _models.armalion_attack_clock(model_entry, motion)
+			var clip := {}
+			if clock.x >= 0:
+				var duration: float = _models.clip_length(clock.x)
+				if is_finite(duration) and duration > 0.0:
+					clip = {"entry": clock.x, "duration": duration, "descriptor_rate": 1.0,
+						"duration_ms": clock.y, "contact_ms": clock.z}
+			_clips[motion] = clip
+		return _clips.get(motion, {})
 	if not _clips.has(motion):
 		_clips[motion] = _models.native_motion_metadata(model_entry, motion)
 	return _clips[motion]
@@ -102,6 +128,13 @@ func _clip(motion: int) -> Dictionary:
 func select(row: int) -> int:
 	if row < 0 or row > 2 or _models == null:
 		error = "unsupported native locomotion row"
+		return 0
+	# Gold 87938E0 column13: idle235/walk237/run238; no authored fallback rows.
+	if weapon_mode == 13:
+		var slot: int = [235, 237, 238][row]
+		if not _clip(slot).is_empty():
+			return slot
+		error = "mode13 has no authored pistol locomotion reference"
 		return 0
 	var desired: int = [1, 27, 40][row] + weapon_mode
 	if not _clip(desired).is_empty():
@@ -120,18 +153,23 @@ func select(row: int) -> int:
 	error = "mounted model has no playable native locomotion reference"
 	return 0
 
-## Source 8197C8A row4 for the admitted unmounted hero1/foe313/308 lane.
+## Source 8197C8A row4 for unmounted actors with an authored melee descriptor.
 ## draw returns the parent's ambient integer in [0, RAND_MAX]; it is not a
 ## libc-sequence qualification. No draw occurs for a nonhero base attack.
 func select_attack(creature_type: int, flags20: int, flags500: int, flags512: int,
-		draw: Callable) -> int:
+		draw: Callable, retain_missing: bool = false) -> int:
 	if native_death_type != 0:
 		return 0
-	if _models == null or creature_type not in [1, 313, 308]:
-		error = "ordinary melee selector requires hero1 or approved foe313/308"
+	if _models == null or creature_type <= 0:
+		error = "ordinary melee requires a mounted creature definition"
 		return 0
 	if (flags20 & 2) != 0:
 		error = "mounted attack selection is outside ordinary melee"
+		return 0
+	# Mode13 is the pistol hand, never ordinary melee: refuse before the
+	# fallback ladder or any ambient draw.
+	if weapon_mode == 13:
+		error = "mode13 has no ordinary melee attack selection"
 		return 0
 	var hand := 0 if (flags20 & 0x2000) != 0 else weapon_mode
 	var motion := 79 + 5 * hand
@@ -157,10 +195,15 @@ func select_attack(creature_type: int, flags20: int, flags500: int, flags512: in
 					error = "native attack variant draw is outside RAND_MAX"
 					return 0
 				motion += int(float(variation) * float(count - 1) * _f32(4.6566129e-10) + 1.0)
-	if _clip(motion).is_empty():
+	if _clip(motion).is_empty() and not (retain_missing and can_retain_attack_control(motion)):
 		error = "selected native attack reference is unavailable"
 		return 0
 	return motion
+
+func can_retain_attack_control(motion: int) -> bool:
+	return _models != null and native_death_type == 0 and active_identity > 0 \
+		and active != 0 and motion == 79 + 5 * weapon_mode \
+		and _models.native_motion_absent(model_entry, motion)
 
 func descriptor(motion: int) -> Dictionary:
 	return _clip(motion) if motion != 0 else {}
@@ -236,6 +279,7 @@ func enter_native_talk(creature_type: int, actor_multiplier: float) -> String:
 	return ""
 
 
+
 ## Native secondary0 (816300C/8197C8A) after actual recovery releases death.
 ## Commands retain the pose composed before this transition; no second advance.
 func enter_native_idle() -> String:
@@ -277,6 +321,14 @@ func control_window(continuation: bool = false) -> Dictionary:
 	return {"motion": active, "identity": active_identity, "duration": duration,
 		"remaining": remaining, "start": active_start, "end": end,
 		"repetitions": active_repetitions}
+
+## 8195B34 secondary 101 replaces the queued idle request with a one-shot reach.
+func blend_pickup(percentage: int) -> void:
+	clear_request()
+	var argument := _f32(float(percentage) * 0.009999999776482582 * multiplier * 1.8)
+	var delay := _f32(minf(0.25 / (argument * multiplier), 0.2))
+	_blend(172, 0.25, argument, 1, delay)
+	_sample_initial()
 
 func pending_control() -> bool:
 	return queued != 0 or request_motion != 0
@@ -477,6 +529,30 @@ func _blend(motion: int, nominal: float, argument: float, repetitions: int = 100
 	if active == 0 or blend_duration <= 0.0:
 		_promote()
 
+## Count authored contacts crossed by the active control, not the queued blend.
+func footfalls(delta: float) -> int:
+	# Mode13 walk237/run238 count through the same authored contacts; the
+	# Dwarf's real slots author none.
+	if (active < 27 or active > 52) and not (weapon_mode == 13 and active in [237, 238]) \
+			or delta <= 0.0 or active_rate <= 0.0:
+		return 0
+	var clip := _clip(active)
+	if clip.is_empty():
+		return 0
+	var duration := float(clip["duration"])
+	var start := active_time / duration
+	var end := minf((active_time + delta * active_rate) / duration, float(active_repetitions))
+	if end <= start:
+		return 0
+	var phases: Vector4 = clip["footfall_phases"]
+	var count := 0
+	for i in 4:
+		var phase := phases[i]
+		if phase > 0.0 and phase < 1.0:
+			count += ceili(end - phase) - ceili(start - phase)
+	return count
+
+
 func advance(delta: float) -> void:
 	if not is_finite(delta) or delta < 0.0:
 		error = "native motion elapsed time is invalid"
@@ -592,6 +668,15 @@ func queued_weight() -> float:
 		if queued != 0 and blend_duration > 0.0 else 0.0
 
 func action_name() -> String:
+	if _armalion_profile:
+		if sample_active == _armalion_slots.y: return "WALK"
+		if sample_active == _armalion_slots.z: return "RUN"
+		return "IDLE" if sample_active == _armalion_slots.x else ""
+	if weapon_mode == 13:
+		if sample_active == 237:
+			return "WALK"
+		if sample_active == 238:
+			return "RUN"
 	if sample_active >= 27 and sample_active <= 39:
 		return "WALK"
 	if sample_active >= 40 and sample_active <= 52:
@@ -688,3 +773,47 @@ func restore(state: Dictionary) -> String:
 	for key: String in FLOAT_FIELDS:
 		set(key, Common.float64_value(state[key]))
 	return ""
+
+
+## September 43E1E0 uses 65/68; December 432C30 selects by equipped hand.
+static func from_armalion_character(models: RefCounted, body: int, hand_group: int, september := false) -> ActorMotion:
+	if models == null or body < 0 or hand_group < 0 or hand_group > 7: return null
+	var control := ActorMotion.new()
+	control._models = models
+	control.model_entry = body
+	control.weapon_mode = hand_group
+	control.game_speed = 1.0
+	control._armalion_profile = true
+	control._armalion_september = september
+	control._armalion_slots = Vector3i(1, 65, 68) if september else Vector3i(1, 72 + hand_group, 80 + hand_group)
+	for slot: int in [control._armalion_slots.x, control._armalion_slots.y, control._armalion_slots.z]:
+		var entry: int = models.native_motion_entry(body, slot)
+		if entry < 0: return null
+		var duration: float = models.clip_length(entry)
+		if not is_finite(duration) or duration <= 0.0: return null
+		control._clips[slot] = {"entry": entry, "duration": duration, "descriptor_rate": 1.0}
+	control._replace(1, 1.0)
+	control._sample_initial()
+	return control if control.error.is_empty() else null
+
+
+## 429490/44BEE0 begin the original quarter-second replacement envelope.
+func begin_armalion_pose(row: int, rate: float) -> bool:
+	if not _armalion_profile or row < 0 or row > 2 or not is_finite(rate):
+		return false
+	var factor := _f32(rate)
+	if factor <= 0.0 or not is_finite(factor): return false
+	var slot := _armalion_slots[row]
+	if queued == slot or (queued == 0 and active == slot): return true
+	_blend(slot, 0.25, factor, 10000, 0.25, 0, false)
+	_sample_initial()
+	return true
+
+
+func begin_armalion_combat_pose(motion: int, rate: float) -> bool:
+	if not _armalion_september or not _clip(motion).has("contact_ms") \
+			or not is_finite(rate) or rate <= 0.0:
+		return false
+	_replace(motion, rate, 1)
+	_sample_initial()
+	return true

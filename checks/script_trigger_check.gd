@@ -55,11 +55,15 @@ func _init() -> void:
 	expect(bound >= table.count() and not walk.is_open_at_support(3256, 2578, 0, 0), "closed source trigger overrides actual cell admission")
 	expect(table.set_bits(bound, 1) and walk.is_open_at_support(3256, 2578, 0, 0), "opening raw state admits the same patched actual world cell")
 	before = table.snapshot_script_triggers()
+	var empty_patch := _record(50, [1, 120, 0])
+	expect(vm.run(empty_patch, 0, empty_patch.size(), cast) and table.snapshot_script_triggers() == before,
+		"native zero-coordinate TriggerPatch does not resolve or mutate a trigger")
 	var bad := code + _record(50, [1, 120, 0, 42, 0])
 	expect(not vm.run(bad, 0, bad.size(), cast) and table.snapshot_script_triggers() == before, "malformed executed patch refuses before any declaration mutation")
 	expect(not vm.run(code + _record(141, []), 0, code.size() + 4, cast) and table.snapshot_script_triggers() == before, "later unsupported opcode refuses before trigger mutations")
 	expect(table.restore_script_triggers(initial), "empty dynamic state resets without touching authored states")
 	_actual_init(session, install)
+	_underworld_quest11_gate(install)
 	finish()
 
 func _record(op: int, body: Array) -> PackedByteArray:
@@ -90,3 +94,48 @@ func _actual_init(session: GameSession, install: String) -> void:
 	malformed["script_triggers"]["names"]["740"] = first + 10000
 	var hero: ActorState = session.registry.get_actor(session.player_id)
 	expect(session.restore(malformed) != "" and session.snapshot() == saved and session.registry.get_actor(session.player_id) == hero, "invalid source trigger restore refuses before actor or raw-world state mutation")
+
+
+func _underworld_quest11_gate(install: String) -> void:
+	var tree := install.path_join("bin/addon/type_npc_zwerg")
+	var start := Sacred.Startcode.new(tree)
+	var hero := install.path_join("save/hero06.pax")
+	if Sacred.Hero.new(hero).class_dir() != "type_npc_zwerg":
+		hero = install.path_join("save/hero07.pax")
+	var session := GameSession.new_game(install, Vector2(start.start_cell), hero, "", 0, "underworld")
+	if not expect(session.error.is_empty(), "mount actual Underworld trigger owner: " + session.error): return
+	var bound: String = preload("res://checks/native_item_fixture.gd").bind(session)
+	if not expect(bound.is_empty(), "bind the owned Underworld world: " + bound): return
+	var cast := session.quest_log
+	cast.bind_runtime(session)
+	var vm := ScriptVM.new()
+	var code := FileAccess.get_file_as_bytes(tree.path_join("funkcode.bin"))
+	var exit_record := vm.decode(code, 58714, 18)
+	if not expect(exit_record.size() == 1, "read the actual OnExit11 trigger record"): return
+	var store := session.sim.interior.triggers
+	var empty := store.snapshot_script_triggers()
+	expect(not vm.prepare_records(exit_record, cast).ok and store.snapshot_script_triggers() == empty,
+			"the authored release cannot synthesize a missing trigger")
+	if not expect(vm.run(code, 58882, 135, cast), "declare and bind the actual Setup11 trigger"): return
+	var id: int = store.script_trigger_at(Vector2i(2309, 1242), 0)
+	if not expect(id >= store.count() and store.state(id) == 0x8000
+			and not session.sim.walk.is_open_at_support(2309, 1242, 0, 0),
+			"Setup11 leaves the real gate locked"): return
+	var wrong := exit_record.duplicate(true)
+	wrong[0]["offset"] += 1
+	var before := store.snapshot_script_triggers()
+	expect(not vm.prepare_records(wrong, cast).ok and store.snapshot_script_triggers() == before,
+			"a lookalike frame outside the authored call site cannot open the gate")
+	var admitted := vm.prepare_records(exit_record, cast)
+	if not expect(admitted.ok and store.snapshot_script_triggers() == before,
+			"the actual Quest 11 release preflights without opening any cell"): return
+	if not expect(vm.run_prepared(admitted.records, cast) and store.state(id) == 0x7fff,
+			"OnExit11 unlocks and writes the exact set mask before retiring its barriers"): return
+	for y in range(1242, 1246):
+		expect(store.script_trigger_at(Vector2i(2309, y), 0) == id
+				and session.sim.walk.is_open_at_support(2309, y, 0, 0),
+				"the unlocked authored cell %d admits walking without rebinding" % y)
+	var saved := session.snapshot()
+	expect(session.restore(JSON.parse_string(JSON.stringify(saved))) == ""
+			and session.sim.interior.triggers.state(id) == 0x7fff,
+			"the opened gate survives cold restoration")

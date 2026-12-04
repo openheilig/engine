@@ -12,7 +12,12 @@ const CLASS_MASK := 0xC0003F
 const CLASS_BITS := {1:1,2:2,3:4,4:8,5:16,6:32,7:32,8:0x400000,9:0x800000}
 const ARMOUR_CATEGORIES := [6,17,18,19,21,22,23,24,25]
 const ITEM_CATEGORIES := [5,6,7,8,9,13,15,16,17,18,19,20,21,22,23,24,25,26,28,29,30,31,33]
-const FACTORY_ALIASES := [3999,5056,5057,5058,5059,5060,5061,5062,5063,5064]
+## 815E344: aliases change the type allocated by the item constructor.
+const FACTORY_ALIASES := {3999: 5171, 5056: 5171, 5057: 5145, 5058: 5140, 5059: 5169,
+	5060: 5143, 5061: 5138, 5062: 5172, 5063: 5146, 5064: 5141}
+
+static func factory_type(definition_id: int) -> int:
+	return FACTORY_ALIASES.get(definition_id, definition_id)
 
 var _install: String
 var _items: RefCounted

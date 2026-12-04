@@ -18,8 +18,13 @@ import threading
 import time
 from datetime import datetime, timezone
 
+DWARF_GROUND_FIRE = "dwarf_ground_fire_check"
 GRAPHICAL = frozenset({"script_presentation_check", "hero_death_check",
-                       "native_recovery_glow_check", "ui_windows_graphical_check"})
+                       "native_hard_hit_check", "native_recovery_glow_check", "ui_windows_graphical_check",
+                       "gamepad_input_check", "campaign_lighting_check", "enemy_ring_overlap_check",
+                       "script_npc_combat_check", "cursor_target_check", "game_scale_layout_check",
+                       "loading_screen_check", "gunfire_flash_check", "pistol_point_light_check",
+                       DWARF_GROUND_FIRE})
 # Authored JSON protocol and arithmetic controls, not an ordinary player route.
 PROTOCOL = frozenset({"scenario_checkpoint_check", "quaternion_control_check"})
 DIAGNOSTIC = re.compile(r"(?:^|\s)(?:SCRIPT ERROR|ERROR):")
@@ -175,7 +180,7 @@ def run_process(name, command, directory, timeout, expected=(), *, scope=None):
     return result
 
 
-def select_checks(available, requested, profile):
+def select_checks(available, requested, profile, *, dwarf_fixture=False):
     available = sorted(available)
     requested = [name for item in requested for name in item.split(",")]
     if len(set(requested)) != len(requested):
@@ -188,6 +193,10 @@ def select_checks(available, requested, profile):
                "protocol": set(available) & PROTOCOL}[profile or "all"]
     if set(requested) - allowed:
         raise ValueError("selected checks are outside the explicit profile")
+    # This capture-dependent check is opt-in; its fixture must not gate a
+    # default or profile-wide run of otherwise independent component checks.
+    if not dwarf_fixture and not requested:
+        allowed.discard(DWARF_GROUND_FIRE)
     selected = requested or sorted(allowed)
     if not selected:
         raise ValueError("selection contains no checks")
@@ -257,6 +266,8 @@ def main(argv=None):
     parser.add_argument("--godot", default=os.environ.get("GODOT") or "godot")
     parser.add_argument("--only", action="append", default=[], metavar="NAME[,NAME]")
     parser.add_argument("--profile", choices=("all", "headless", "graphical", "protocol"))
+    parser.add_argument("--dwarf-ground-fire-input", type=Path,
+                        help="read-only Dwarf arrival save, for the graphical ground-fire check only")
     parser.add_argument("--jobs", type=int, choices=range(1, 9), default=1)
     parser.add_argument("--timeout", type=positive_float, default=300)
     parser.add_argument("--expect-diagnostic", action="append", default=[],
@@ -276,7 +287,17 @@ def main(argv=None):
         global SHARED_CACHE
         SHARED_CACHE = output / "profile-cache.json"
         available = sorted(path.stem for path in (engine / "checks").glob("*_check.gd"))
-        selected = select_checks(available, args.only, args.profile)
+        selected = select_checks(available, args.only, args.profile,
+                                 dwarf_fixture=args.dwarf_ground_fire_input is not None)
+        dwarf_fixture = None
+        if DWARF_GROUND_FIRE in selected:
+            if args.dwarf_ground_fire_input is None:
+                raise ValueError(f"{DWARF_GROUND_FIRE} requires --dwarf-ground-fire-input")
+            dwarf_fixture = args.dwarf_ground_fire_input.resolve()
+            if not dwarf_fixture.is_file() or not os.access(dwarf_fixture, os.R_OK):
+                raise ValueError("--dwarf-ground-fire-input must be a readable fixture file")
+            if any(flag == "--load" or flag.startswith("--load=") for flag in forwarded):
+                raise ValueError(f"{DWARF_GROUND_FIRE} only accepts its dedicated arrival fixture option")
         policies = parse_policies(args.expect_diagnostic, selected)
         if any(flag == "--install" or flag.startswith("--install=") for flag in forwarded):
             raise ValueError("forwarded arguments cannot override the explicit install scope")
@@ -321,7 +342,10 @@ def main(argv=None):
         version = run_process("godot_version", [godot, "--version"], run / "version", 15, scope=scope)
         binary["version"] = Path(version["log"]).read_text(encoding="utf-8", errors="replace").strip()
         results = []
-        if version["verdict"] == "PASS" and binary["version"]:
+        supported = re.fullmatch(r"4\.7\.2\.stable(?:\.[A-Za-z0-9_-]+)*", binary["version"]) is not None
+        if not supported:
+            announce(f"REFUSED: OpenHeilig requires Godot 4.7.2 stable; found {binary['version'] or 'no version'}")
+        if version["verdict"] == "PASS" and supported:
             def check(name):
                 command = [godot, "--path", str(engine), "--script", f"res://checks/{name}.gd"]
                 mode = "headless"
@@ -334,6 +358,8 @@ def main(argv=None):
                 else:
                     command.insert(1, "--headless")
                 command += ["--", f"--install={install}", *forwarded]
+                if name == DWARF_GROUND_FIRE:
+                    command.append(f"--load={dwarf_fixture}")
                 if (any(flag.startswith(("--drive=", "--shots=")) for flag in forwarded)
                         and not any(flag.startswith("--drive-out=") for flag in forwarded)):
                     command.append(f"--drive-out={run / name / 'output' / 'drive'}")
@@ -351,7 +377,7 @@ def main(argv=None):
             # leases each display, including across independent runner processes.
             results.extend(check(name) for name in selected if name in GRAPHICAL)
         counts = Counter(item["verdict"] for item in results)
-        failed = (version["verdict"] != "PASS" or not binary["version"]
+        failed = (version["verdict"] != "PASS" or not supported
                   or counts["FAIL"] > 0 or len(results) != len(selected))
         summary = {"schema": 1, "scope": scope, "version_probe": version, "checks": results,
                    "counts": {key: counts[key] for key in ("PASS", "FAIL", "EXPECTED_REFUSAL")},

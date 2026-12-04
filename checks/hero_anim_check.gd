@@ -20,8 +20,8 @@ func _exercise() -> void:
 	var root := Node3D.new()
 	get_root().add_child(root)
 	var animated := 0
-	for tree in Main.CLASS_MODEL:
-		var name: String = Main.CLASS_MODEL[tree]
+	for tree in Main.CampaignStart.MODELS:
+		var name: String = Main.CampaignStart.MODELS[tree]
 		var pv := PlayerView.new(models, name)
 		expect(pv.node != null, "%s authored body must build" % name)
 		if pv.node == null:

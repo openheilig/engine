@@ -112,6 +112,20 @@ static func native_cell(world: Vector2i) -> Vector2i:
 static func cell_center(cell: Vector2i) -> Vector2i:
 	return Vector2i(int((float(cell.x) + 0.5) * CELL_TO_WORLD), int((float(cell.y) + 0.5) * CELL_TO_WORLD))
 
+
+## Item facing is a screen angle. Invert the original 96x48 world lattice
+## to recover the two native direction components before placing the body.
+static func heading_from_degrees(degrees: float) -> Vector2:
+	if not is_finite(degrees):
+		return Vector2(NAN, NAN)
+	var angle := degrees * 0.017453292
+	var screen := Vector2(cos(angle), sin(angle))
+	var diagonal := Vector2(48.0 / CELL_TO_WORLD, 24.0 / CELL_TO_WORLD)
+	var inverse_det := Vector2(1.0 / (2.0 * diagonal.x * diagonal.y), 0).x
+	return Vector2((screen.x * diagonal.y + screen.y * diagonal.x) * inverse_det,
+		(screen.y * diagonal.x - screen.x * diagonal.y) * inverse_det)
+
+
 func cell_budget(dt: float) -> float:
 	return float(rate) * minf(maxf(dt, 0.0), MAX_ELAPSED) * WORLD_TO_CELL if configured else 0.0
 

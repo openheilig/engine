@@ -21,15 +21,19 @@
 !*.gdshader
 # Authored GPU color conversion only; no blanket binary/compute-data allowlist.
 !shaders/native_model_color.glsl
+!/shaders/native_model_color_mobile.glsl
+!/shaders/gear_fx.gdshaderinc
 !*.uid
 !*.tscn
 !*.tres
 !*.md
 !project.godot
-# Named individually rather than as *.sh: this is the only shell script the
-# engine has any business carrying, and it holds no path into the install --
-# it resolves its own directory and lets Sacred.find_install() do the rest.
+# Named individually rather than as *.sh; private inputs remain outside the repo.
 !run.sh
+!/export_presets.cfg
+!/tools/android_build_preview.sh
+!/tools/android_install_preview.sh
+!/view/android_preview_icon.svg
 # E1's authored scenario harness. The manifest defines scenarios by input
 # grammar and expected authoritative state -- it names no retail bytes. The
 # runner is plain Python against the public engine CLI. Both are hand-written;

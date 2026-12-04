@@ -3,6 +3,8 @@ extends RefCounted
 ## Source-only operands for the admitted unmounted hero1/313/308 family.
 ## Linux1002 addresses refer to analysis/decomp/linux1002, not sacred_orig.
 ## No lifetime/RNG/control owner lives here; all are supplied by GameSession.
+## These source bodies require the mounted rendered corpse consumer every tick.
+const BODY_TYPES: Array[int] = [1, 313, 308]
 const Settings := preload("res://formats/settings_cfg.gd")
 const Population := preload("res://world/source_object_population.gd")
 const EXEMPT_TYPES := [55, 53, 74, 52, 100, 88, 102, 101, 2, 1, 4, 3, 6, 5,
@@ -110,7 +112,7 @@ static func context(session: GameSession, actor: ActorState) -> Dictionary:
 		return _error("native corpse metadata requires the live session/actor registry")
 	if session._native_items == null or session._native_creatures == null:
 		return _error("native corpse metadata requires the mounted normalized Items/CIF readers")
-	if actor.native_type not in [1, 313, 308] or actor.native_motion == null:
+	if actor.native_type not in BODY_TYPES or actor.native_motion == null:
 		return _error("native corpse metadata is outside the mounted hero1/313/308 family")
 	var runtime := actor.native_runtime
 	for key: String in ["flags176", "flags500", "flags512", "flags695", "field288",

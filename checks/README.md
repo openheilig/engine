@@ -34,9 +34,11 @@ ordinary launch retains the same environment-selected executable.
 substring matches; unknown/duplicate names and names outside `--profile` refuse.
 Profiles are `all`, `headless`, `graphical`, and `protocol` (authored
 `scenario_checkpoint_check` and `quaternion_control_check`). With no selection,
-`--checks` still selects **every** check, including known failures. The three
-graphical consumers (`script_presentation_check`, `hero_death_check`, and
-`native_recovery_glow_check`) use Forward+/Vulkan and qualified atomic
+`--checks` still selects **every** check, including known failures. Graphical
+consumers include `campaign_lighting_check`, `gamepad_input_check`,
+`script_presentation_check`, `hero_death_check`, `native_recovery_glow_check`
+and `ui_windows_graphical_check`.
+They use Forward+/Vulkan and qualified atomic
 `xvfb-run -d`, with explicit Dummy audio; there is no unsafe `-a` or
 dummy-headless graphics fallback. Dummy audio is recorded in the scope and
 does not qualify playback; isolated graphical component checks do not need a
@@ -245,6 +247,38 @@ for f in checks/*_check.gd; do
   godot --headless --path . --script "res://$f" || echo "FAILED $f"
 done
 ```
+
+## Inventory ownership and menu music
+
+`inventory_grid_check` exercises retained backpack anchors, fresh Save/Load,
+legacy schema17 migration, malformed/overlapping input refusal, self-overlap
+moves, and full-pack pickup/unequip with no lost instances.
+`inventory_window_check` drives the real backpack/doll controls, including
+non-first-fit placement, close/reopen retention, clicked ring slots and
+requirement/class-slot refusal. `main_menu_check` checks MENU_ADDON playback
+and submenu continuity through the existing music bus. Graphical inventory
+art is covered separately by `ui_windows_graphical_check`; Dummy audio is not
+audible-output qualification.
+
+`campaign_lighting_check` captures both campaign screens and checks that
+selecting a hero lights that figure without changing an unrelated figure, and
+that the authored reflection contributes to water pixels but not cave walls.
+
+## Retail cursor contract
+
+`cursor_check` checks runtime texture-name resolution, complete logical quads,
+weapon/service priority, signed map offsets, held-image replacement and glow
+suppression. `hud_gameplay_check` verifies cursor admission does not cast, draw
+RNG or change saved state. Inventory and map checks exercise their actual cursor
+owners. `ui_windows_graphical_check` additionally renders action/attack/dialogue,
+map and held-item cursor frames under Forward+/Vulkan and checks visible texels
+at source-derived hotspots plus the positive-glow pass. This is source/renderer
+proof, not a native gameplay/raster comparison.
+`cursor_target_check` uses authored overlapping render rectangles with real
+session actors and an actual art cast: left-click, hover and right-click must
+choose the same closest enemy, with tracked-target fallback preserved.
+Graphical checks also keep the software pointer above an embedded modal and
+verify that freeing its owner restores the previous mouse mode.
 
 ## `check.gd` — why the base class exists
 

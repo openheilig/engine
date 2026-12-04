@@ -22,6 +22,8 @@ var _region_bindings: Dictionary = {}
 ## Immutable cell/child/grid descriptors only; raw trigger state stays live.
 var _dynamic_support_sources: Dictionary = {}
 var _dynamic_support_grids: Dictionary = {}
+var _support_objects: Dictionary[int, Dictionary] = {}
+var _support_regions: Dictionary[int, Dictionary] = {}
 var _last_changes: Array = []
 var _remembered_parent := 0
 var _support := 0
@@ -53,6 +55,16 @@ func set_bits(trigger_id: int, mask: int) -> bool:
 func reset_bits(trigger_id: int, mask: int) -> bool:
 	return triggers != null and triggers.reset_bits(trigger_id, mask)
 
+## These authored records cannot change with a door or script trigger.
+func _support_object(id: int) -> Dictionary:
+	if _support_objects.has(id):
+		return _support_objects[id]
+	var object := _statics.get_object(id)
+	if not object.is_empty():
+		_support_objects[id] = object
+	return object
+
+
 ## Resolve once by SIGNED base-cell+28/+29, then walk target static+31 until
 ## flags&0x10. No sprite position, name, rectangle, or nearest-region heuristic.
 func parent_for_cell(cell: Vector2i) -> Dictionary:
@@ -60,6 +72,9 @@ func parent_for_cell(cell: Vector2i) -> Dictionary:
 	if source.is_empty() or (source[30] & 1) == 0:
 		return {}
 	var target := cell + Vector2i(source.decode_s8(28), source.decode_s8(29))
+	return _parent_at_offset_target(target)
+
+func _parent_at_offset_target(target: Vector2i) -> Dictionary:
 	var base := cell_data(target)
 	if base.is_empty() or (base[30] & 1) == 0:
 		return {}
@@ -67,7 +82,7 @@ func parent_for_cell(cell: Vector2i) -> Dictionary:
 	var seen: Dictionary = {}
 	while id != 0 and not seen.has(id):
 		seen[id] = true
-		var object := _statics.get_object(id)
+		var object := _support_object(id)
 		if object.is_empty():
 			push_error("Interior: invalid parent chain static %d" % id)
 			return {}
@@ -76,16 +91,23 @@ func parent_for_cell(cell: Vector2i) -> Dictionary:
 		id = object["next"]
 	return {}
 
+## Retail resolves the same fixed parent for material-13 water art and audio.
+func material_13_trigger() -> int:
+	var parent := parent_for_cell(Vector2i(3563, 1336))
+	var trigger_id := int(parent.get("trigger", -1))
+	return trigger_id if triggers != null and triggers.has_trigger(trigger_id) else -1
+
+
 ## Layer zero is the PAR itself; layers 1+ follow PAR+23 then child+31.
 func substate(parent_id: int, layer: int) -> int:
-	var parent := _statics.get_object(parent_id)
+	var parent := _support_object(parent_id)
 	if parent.is_empty() or (parent["flags"] & 0x10) == 0 or layer < 0:
 		return 0
 	if layer == 0:
 		return parent_id
 	var id: int = parent["child_head"]
 	for ordinal in range(1, layer + 1):
-		var child := _statics.get_object(id)
+		var child := _support_object(id)
 		if child.is_empty():
 			return 0
 		if ordinal == layer:
@@ -135,7 +157,7 @@ func navigation_cell(cell: Vector2i, actual_support: int, layer: int) -> PackedB
 	var base := cell_data(cell)
 	if base.is_empty() or actual_support == 0 or (base[30] & 1) == 0:
 		return _script_patch_flags(base, cell, layer)
-	var child := _statics.get_object(actual_support)
+	var child := _support_object(actual_support)
 	if child.is_empty():
 		return PackedByteArray()
 	var target := cell + Vector2i(base.decode_s8(28), base.decode_s8(29))
@@ -155,6 +177,78 @@ func _script_patch_flags(data: PackedByteArray, cell: Vector2i, layer: int) -> P
 	if data.size() == Sacred.CELL and triggers != null and triggers.script_trigger_at(cell, layer) >= 0:
 		data[30] |= 4
 	return data
+
+## Gold Hard Hit (00016.c:24141–24221). Source XYZ in; event104 geometry
+## and the type3068 range out. The rail always probes map/layer zero.
+func hard_hit_rail(origin: Vector3, aim: Vector3) -> Dictionary:
+	const LATTICE_X := 0.8944271802902222
+	const LATTICE_Y := 0.4472135901451111
+	const VIEW_Y := 0.44721361994743347
+	# Float32 orthographic scales, 2/534 and 2/400 (83CCFB0).
+	const ORTHO_X := 0.00374531839042902
+	const ORTHO_Y := 0.004999999888241291
+	var samples: Array[Dictionary] = []
+	if not origin.is_finite() or not aim.is_finite():
+		return {"samples": samples, "extent": 0.0}
+	var direction := Vector3.ZERO
+	var len_x := Vector2(aim.x * aim.x, 0).x
+	var length := Vector2(sqrt(len_x + float(aim.y) * aim.y + float(aim.z) * aim.z), 0).x
+	if length >= 0.00000010000000116860974:
+		direction = Vector3(aim.x / length, aim.y / length, 0)
+	# A finite aim can overflow the native length to +INF and normalize to zero.
+	if not direction.is_finite():
+		return {"samples": samples, "extent": 0.0}
+	# 81D650D spills X's step to float32 before adding; Y stays in x87.
+	var dx := Vector2(direction.x * 40.0, 0).x
+	var dy := direction.y * 40.0
+	var center := origin
+	for _sample in 25:
+		# 80D79D6(center, flatten=1): camera row projection to 1024x768,
+		# then 80D624E undoes the terrain lattice, before integer truncation.
+		var projected := Vector2(center.x * 512.0 * ORTHO_X,
+			center.y * VIEW_Y * 384.0 * ORTHO_Y)
+		var raw_float := Vector2(
+			(projected.x * LATTICE_Y + projected.y * LATTICE_X) * 1.25,
+			(projected.y * LATTICE_X - projected.x * LATTICE_Y) * 1.25)
+		if not raw_float.is_finite() or raw_float.x < -2147483648.0 or raw_float.x >= 2147483648.0 \
+				or raw_float.y < -2147483648.0 or raw_float.y >= 2147483648.0:
+			break
+		var raw := Vector2i(raw_float)
+		var cell := Movement.native_cell(raw)
+		var data := cell_data(cell)
+		if data.size() != Sacred.CELL:
+			break
+		# 80ED570 first resolves the signed offset target and its parent,
+		# not an actor's support or the first overlapping region.
+		var offset := Vector2i(data.decode_s8(28), data.decode_s8(29))
+		var on_base := true
+		if (data[30] & 1) != 0 or offset != Vector2i.ZERO:
+			var parent := _parent_at_offset_target(cell + offset)
+			if not parent.is_empty():
+				var region := support_region(parent["id"])
+				if region.is_empty():
+					break
+				if region["size"] != Vector2i.ZERO:
+					on_base = false
+					data = cell_data(cell, parent["id"])
+					if data.size() != Sacred.CELL:
+						break
+		# 0825244E marks the base record for layer zero; a distinct
+		# parent record only honors records already carrying its own bit4.
+		if on_base:
+			data = _script_patch_flags(data, cell, 0)
+		var kind := data[31] & 15
+		var admitted := kind != 1 and kind != 2 and (data[30] & 8) == 0
+		if (data[30] & 4) != 0 and triggers != null:
+			var trigger := triggers.script_trigger_at(cell, 0)
+			if triggers.has_trigger(trigger):
+				admitted = (triggers.state(trigger) & 1) != 0
+		# 80EE244 gives class2 the final say, even after a closed trigger.
+		if not admitted and kind != 2:
+			break
+		samples.append({"center": center, "direction": direction, "raw": raw})
+		center = Vector3(center.x + dx, center.y + dy, center.z + 0.0)
+	return {"samples": samples, "extent": samples.size() * 40.0}
 
 ## FillSector's source predicate is not ordinary movement admission: it has
 ## no liquid-material/actor occupancy restriction. The first pass additionally
@@ -252,7 +346,9 @@ func _child_ordinal(child_id: int, parent_id: int) -> int:
 
 
 func support_region(substate_id: int) -> Dictionary:
-	var child := _statics.get_object(substate_id)
+	if _support_regions.has(substate_id):
+		return _support_regions[substate_id]
+	var child := _support_object(substate_id)
 	if child.is_empty():
 		return {}
 	var coordinates := _world.coordinates_for_id(child["sector"])
@@ -266,7 +362,9 @@ func support_region(substate_id: int) -> Dictionary:
 	if not regions.by_ordinal.has(ordinal):
 		push_error("Interior: static %d references missing region ordinal %d" % [substate_id, ordinal])
 		return {}
-	return regions.by_ordinal[ordinal]
+	var region: Dictionary = regions.by_ordinal[ordinal]
+	_support_regions[substate_id] = region
+	return region
 
 ## Nonmutating per-actor support lookup. Layer is native actor+36, and zero
 ## means no child grid; callers must not copy the focus actor's support to NPCs.
@@ -420,6 +518,13 @@ func cell_data(cell: Vector2i, substate_id: int = 0) -> PackedByteArray:
 	var offset := (local.y * Sacred.SECT + local.x) * Sacred.CELL
 	return grid.slice(offset, offset + Sacred.CELL)
 
+## Read-only base records for a sector scan. Missing/truncated sectors have no cells.
+func base_sector_cells(coordinates: Vector2i) -> PackedByteArray:
+	var sector := _sector(coordinates)
+	if sector.is_empty():
+		return PackedByteArray()
+	return sector["cells"]
+
 func _sector(coordinates: Vector2i) -> Dictionary:
 	if _sectors.has(coordinates):
 		return _sectors[coordinates]
@@ -493,6 +598,48 @@ func enter_at(cell: Vector2i) -> bool:
 	if _support != 0 and _support == parent["child_head"]:
 		return true
 	return select_storey(parent["id"], 1)
+
+## 0811577A: reached-cell classes 5..8 change storey and latch until
+## ordinary ground is reached. Offsets belong to the originating child grid.
+const STAIR_DELTAS := [1, -1, 2, -2]
+
+func advance_focus_stair(actor: ActorState, before: Vector2i) -> bool:
+	var move := actor.native_movement
+	if actor.native_reference <= 0 or actor.native_reference > 16 or move.is_horse or move.linked_ref != 0:
+		return false
+	var cell := Movement.native_cell(move.world_position)
+	if cell == Movement.native_cell(before): return false
+	var active := cell_data(cell, actor.support_ref)
+	var kind := (active[31] & 15) if active.size() == Sacred.CELL else -1
+	if kind < 5 or kind > 8:
+		if (actor.native_flags & 0x100) != 0:
+			actor.native_flags &= ~0x100
+			actor.native_runtime["flags"] = actor.native_flags
+			actor.native_profile["flags"] = actor.native_flags
+		return false
+	if (actor.native_flags & 0x100) != 0: return false
+	var parent := parent_for_cell(cell)
+	if parent.is_empty() or triggers == null or not triggers.has_trigger(parent["trigger"]):
+		return false
+	var layer := maxi(0, actor.support_layer + STAIR_DELTAS[kind - 5])
+	var landing := cell
+	var support := substate(parent["id"], layer) if layer > 0 else 0
+	if layer > 0:
+		if support == 0: return false
+		if actor.support_ref != 0:
+			landing += Vector2i(active.decode_s8(28),active.decode_s8(29))
+	if cell_data(landing, support).size() != Sacred.CELL or not select_storey(parent["id"],layer):
+		return false
+	if layer > 0 and actor.support_ref != 0:
+		move.bind_native_position(Movement.cell_center(landing),actor.facing)
+		actor.cell = Movement.world_to_cell(move.world_position)
+	actor.support_ref = support
+	actor.support_layer = layer
+	actor.native_flags |= 0x40000300
+	actor.native_runtime["flags"] = actor.native_flags
+	actor.native_profile["flags"] = actor.native_flags
+	return true
+
 
 ## Storey/teleport callers supply native layer order, never compact region order.
 func select_storey(parent_id: int, layer: int) -> bool:

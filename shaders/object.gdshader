@@ -19,11 +19,12 @@ uniform sampler2DArray tex : filter_nearest;
 // The packed upload retains Sacred A,R,G,B in Godot R,G,B,A.
 // Do not sRGB-decode before blending: the display shader decodes once, last.
 uniform int layer;
+uniform int armalion_capture_clock_ms = -1;
 
 void vertex() {
 	// Miniature metadata: COLOR stores
 	// columns, rows, timing divisor, frame count as normalized retail bytes.
-	// Zero columns marks regular MIX/static-UV geometry, not an animation.
+	// Zero columns and a nonzero second byte mark a prototype MIX frame.
 	ivec4 animation = ivec4(round(COLOR * 255.0));
 	if (animation.x > 0) {
 		// Native uses integer milliseconds from its performance-counter epoch:
@@ -31,11 +32,21 @@ void vertex() {
 		// frame = frame_count*tick / 1000, then row-major atlas addressing.
 		// TIME follows the existing liquid convention; its epoch, pause policy
 		// and rollover are not synchronized with retail's counter.
-		uint ms = uint(floor(TIME * 1000.0));
+		uint ms = armalion_capture_clock_ms >= 0
+			? uint(armalion_capture_clock_ms) : uint(floor(TIME * 1000.0));
 		uint tick = (4u * ms / uint(animation.x * animation.z)) % 1000u;
 		int frame = int(uint(animation.w) * tick / 1000u);
 		UV += vec2(float(frame % animation.x) / float(animation.x),
 			float(frame / animation.x) / float(animation.y));
+	} else if (animation.y > 0) {
+		// An admitted native capture carries its absolute counter, not a
+		// session or level clock. Live port play keeps its existing TIME.
+		uint tick = armalion_capture_clock_ms >= 0
+			? uint(armalion_capture_clock_ms) : uint(floor(TIME * 1000.0));
+		uint frame = (tick / (10u * uint(animation.z))) % uint(animation.w);
+		if (frame + 1u != uint(animation.y)) {
+			VERTEX = vec2(0.0); // Non-selected quads have no raster coverage.
+		}
 	}
 }
 

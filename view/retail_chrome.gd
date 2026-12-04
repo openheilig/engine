@@ -19,6 +19,27 @@ const TooltipFont := preload("res://view/tooltip_font.gd")
 ## is 0x9F000000 -- black at alpha 159/255 -- over the window rect.
 const BACKDROP := Color(0.0, 0.0, 0.0, 159.0 / 255.0)
 
+## Reference-space artwork and hit regions use the same uniform transform.
+static func reference_canvas(viewport: Vector2) -> Transform2D:
+	var factor := minf(viewport.x / 1024.0, viewport.y / 768.0)
+	return Transform2D(0.0, Vector2.ONE * factor, 0.0,
+		(viewport - Vector2(1024,768) * factor) * 0.5)
+
+## Custom controls grow with the game canvas or the display's physical scale.
+## Convert the DPI floor back to viewport units to avoid applying it twice.
+static func custom_ui_factor(window: Window, minimum_canvas: Vector2) -> float:
+	var viewport := window.get_visible_rect().size
+	if not viewport.is_finite() or viewport.x <= 0.0 or viewport.y <= 0.0: return 0.0
+	var canvas_scale := reference_canvas(viewport).get_scale().x * window.content_scale_factor
+	var screen := DisplayServer.SCREEN_OF_MAIN_WINDOW
+	var baseline := 160.0 if OS.get_name() == "Android" else 96.0
+	var dpi_scale := float(DisplayServer.screen_get_dpi(screen)) / baseline
+	var platform_scale := DisplayServer.screen_get_scale(screen)
+	var pixels_per_unit := window.get_screen_transform().x.length()
+	var floor_scale := maxf(platform_scale, dpi_scale) / maxf(1.0, pixels_per_unit)
+	var fit := minf(viewport.x / minimum_canvas.x, viewport.y / minimum_canvas.y)
+	return minf(fit, maxf(canvas_scale, floor_scale))
+
 ## Window rects verbatim from cUI_Manager::createWindows (sub_84FA548).
 const RECT_ESCMENU := Rect2i(256, 240, 512, 272)
 const RECT_INVENTORY := Rect2i(0, 256, 576, 272)
@@ -130,6 +151,8 @@ func decorate_corners(panel: Control, family: String) -> void:
 	# adopted (and repositioned) by the container.
 	var overlay := Control.new()
 	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	overlay.visible = panel.visible
+	panel.visibility_changed.connect(func() -> void: overlay.visible = panel.visible)
 	panel.get_parent().add_child(overlay)
 	panel.get_parent().move_child(overlay, panel.get_index() + 1)
 	overlay.anchor_left = panel.anchor_left
@@ -202,6 +225,56 @@ func window(parent: Control, rect: Rect2i, family: String) -> Control:
 	content.position = Vector2(rect.position) + Vector2(lt.x, lt.y)
 	content.size = Vector2(rect.size) - Vector2(lt.x + rt.x, lt.y + rb.y)
 	return content
+
+
+## cUI_Frame style 1. These mirrored corners and crests are not inventory trim.
+func ornate_frame(parent: Control, rect: Rect2i) -> void:
+	if ui == null: return
+	var corner := frame_piece_size(319)
+	var crest := frame_piece_size(315)
+	var left := Vector2(rect.position)
+	var right := float(rect.end.x)
+	var middle := rect.get_center().x
+	var top := left.y - corner.y
+	var bottom := float(rect.end.y)
+	for bit: Array in [
+		[315,Vector2(middle-crest.x,top)], [318,Vector2(middle,top)],
+		[316,Vector2(middle-crest.x,bottom)], [317,Vector2(middle,bottom)],
+		[319,Vector2(left.x-corner.x,top)], [320,Vector2(right,top)],
+		[321,Vector2(left.x-corner.x,bottom)], [322,Vector2(right,bottom)],
+	]:
+		frame_piece(parent,bit[0],bit[1],Vector2.ZERO)
+	frame_piece(parent,312,Vector2(left.x,top),Vector2(rect.size.x,0))
+	frame_piece(parent,314,Vector2(left.x,bottom+12),Vector2(rect.size.x,0))
+	# The bottom corner's artwork starts partway through its atlas rect.
+	var span := float(rect.size.y) + 14.0
+	frame_piece(parent,311,Vector2(left.x-corner.x,left.y),Vector2(0,span))
+	frame_piece(parent,313,Vector2(right+15,left.y),Vector2(0,span))
+
+
+func frame_piece_size(id: int) -> Vector2:
+	return Vector2((ui.mirrored(id).get("rect",ui.rect(id)) as Rect2i).size)
+
+
+func frame_piece(parent: Control, id: int, at: Vector2, extent: Vector2) -> void:
+	var mirror := ui.mirrored(id)
+	var region := Rect2(mirror.get("rect",ui.rect(id)))
+	var sheet := ui.sheet(id,tex_pak,_cache)
+	if sheet == null or not region.has_area(): return
+	var atlas := AtlasTexture.new()
+	atlas.atlas = sheet
+	atlas.region = region
+	var tile := TextureRect.new()
+	tile.texture = atlas
+	tile.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tile.flip_h = mirror.get("flip_h",false)
+	tile.flip_v = mirror.get("flip_v",false)
+	tile.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tile.stretch_mode = TextureRect.STRETCH_TILE
+	tile.position = at
+	tile.size = Vector2(extent.x if extent.x > 0 else region.size.x,
+		extent.y if extent.y > 0 else region.size.y)
+	parent.add_child(tile)
 
 
 ## Tile edge pieces along one axis until the span is covered, alternating the

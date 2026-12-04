@@ -12,6 +12,11 @@ const SCHEMA_KEY := "schema"
 
 ## Atomic write. Returns "" on success, else the reason.
 static func save(path: String, snap: Dictionary) -> String:
+	if snap.is_empty(): return "Snapshot refused."
+	if snap.has("native_world"):
+		var world: Variant = snap["native_world"]
+		if not world is String: return "Invalid native world encoding."
+		if world.length() > 2 * ActorState.MAX_SOURCE_BYTES: return ActorState.WORLD_SIZE_ERROR
 	var dir := path.get_base_dir()
 	if DirAccess.make_dir_recursive_absolute(dir) != OK:
 		return "cannot create %s" % dir

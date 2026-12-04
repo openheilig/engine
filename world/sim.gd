@@ -51,6 +51,23 @@ var tick_hz: int = TICK_HZ
 var last_elapsed: float = 0.0
 var capped_elapsed: float = 0.0
 
+## Offline cCreature queue: 80B83CD services 83CF78C only after the
+## float32 frame batch exceeds 100 ms; 816B34C registers a 50 ms period.
+const RING_SERVICE_THRESHOLD := 0.10000000149011612
+const RING_RECORD_PERIOD := 0.05
+
+## Native 8246046/8246400 crosses class9/10 for any ordinary mover, and
+## 81D83E8 keeps the target's layer as the endpoint while handing off melee
+## only on equal support_ref+layer. These are the source-qualified owners of
+## that single-threshold crossing through the bounded same-support route
+## adapter: the follower 38/67 families and the Porto class8/76 and
+## class14/669 hostiles, all ordinary non-ranged primary4 movers.
+const PURSUIT_TRANSITION_TYPES := [38, 67, 76, 669]
+var native_ring_dispatch_clock := 0.0
+var native_ring_alt_pressed := false
+var native_ring_alt_latched := false
+var _ring_service_batch := 0.0
+
 
 ## Navmesh lookup for _step_actor's collision sweep. Unset (null) by
 ## default: main.gd's --actor-probe route never assigns one, so an actor
@@ -80,12 +97,15 @@ var actor_admission: Callable = Callable()
 ## Runtime command seams. The session remains the sole action owner; none of
 ## these bindings or returned descriptors is serialized in Sim.
 var primary_actor_tick: Callable = Callable()
+var hero_footfalls: Callable = Callable()
 var destination_command: Callable = Callable()
 var destination_result: Callable = Callable()
 var actor_committed: Callable = Callable()
+var restrict_focus_support: Callable
 ## Native retry consumes the caller's one ambient sequence, never a local RNG.
 var pursuit_draw: Callable = Callable()
 var pursuit_admission: Callable = Callable()
+var pursuit_door_query: Callable = Callable()
 var counter_rate: float = 60.0
 
 ## Replay and elapsed live updates derive focus from the actor's own position,
@@ -106,6 +126,8 @@ var path_window: PathWindow = null
 ## focus_actor_id -- "one request, one goal, one path", no queue.
 var pending_goal_actor_id: int = ActorRegistry.INVALID_ID
 var pending_goal: Vector2i = PathWindow.NO_GOAL
+# The raw point belongs to the pending goal until it becomes the active path.
+var point_destination_raw := PathWindow.NO_GOAL
 
 ## Tick this request is FOR. -1 (the default) keeps the original "consumed on
 ## the very next tick_once()" contract, which is what Replay.replay() relies on
@@ -221,17 +243,23 @@ func _native_recovery_cutaway_guard(cell: Vector2i, layer: int) -> Dictionary:
 
 ## 8160B68 consumes the real event265 action clock. It is a visual action,
 ## not an alive/death flag, UI acknowledgement, invulnerability or user pause.
-var _recovery_f32 := PackedFloat32Array([0.0])
+var _actor_f32 := PackedFloat32Array([0.0])
 
-func _advance_native_recovery_action(actor: ActorState, dt: float) -> void:
+func _advance_native_visual_action(actor: ActorState, dt: float) -> void:
 	var runtime := actor.native_runtime
 	var action := int(runtime.get("action96", 0))
+	if action == 11 and runtime.has("morph_state_offset"):
+		_actor_f32[0] = dt
+		var elapsed := float(_actor_f32[0])
+		_actor_f32[0] = float(runtime["action104"]) + elapsed
+		runtime["action104"] = float(_actor_f32[0])
+		return
 	if action not in [4, 5]:
 		return
-	_recovery_f32[0] = dt
-	var delta := float(_recovery_f32[0]) #Native 8160B68's float argument.
-	_recovery_f32[0] = float(runtime["action104"]) - delta
-	var remaining := float(_recovery_f32[0])
+	_actor_f32[0] = dt
+	var delta := float(_actor_f32[0]) # Native 8160B68's float argument.
+	_actor_f32[0] = float(runtime["action104"]) - delta
+	var remaining := float(_actor_f32[0])
 	if remaining < 0.0:
 		if action == 4 and remaining >= -2.0:
 			action = 5
@@ -264,6 +292,16 @@ func tick_once(reg: ActorRegistry, focus: Vector2, elapsed_time: float = -1.0) -
 			return
 	if tracked != null:
 		_bind_walk(tracked)
+	var previous_dispatch_clock := native_ring_dispatch_clock
+	native_ring_dispatch_clock += dt
+	_actor_f32[0] = dt
+	# 80B83D9 stores float32, but 80B83DF compares the unspilled sum.
+	var batch := _ring_service_batch + float(_actor_f32[0])
+	var service_rings := batch > RING_SERVICE_THRESHOLD
+	_actor_f32[0] = 0.0 if service_rings else batch
+	_ring_service_batch = _actor_f32[0]
+	if service_rings:
+		native_ring_alt_latched = native_ring_alt_pressed
 
 	var astar_event: Dictionary = {}
 	for id: int in reg.ids():
@@ -271,8 +309,22 @@ func tick_once(reg: ActorRegistry, focus: Vector2, elapsed_time: float = -1.0) -
 			continue
 		var actor := reg.get_actor(id)
 		_bind_walk(actor)
-		_advance_native_recovery_action(actor, dt)
+		if actor.native_ring_last_dispatch < 0.0:
+			actor.native_ring_last_dispatch = previous_dispatch_clock
+		if service_rings and native_ring_dispatch_clock >= actor.native_ring_last_dispatch + RING_RECORD_PERIOD:
+			var elapsed := native_ring_dispatch_clock - actor.native_ring_last_dispatch
+			actor.native_ring_last_dispatch = native_ring_dispatch_clock
+			if actor.native_ring_time > 0.0 and (actor.native_flags & 0x10) == 0:
+				# 81816CE caps the float32 elapsed input before 8181846.
+				_actor_f32[0] = minf(elapsed, Movement.MAX_ELAPSED)
+				_actor_f32[0] = maxf(0.0, actor.native_ring_time - float(_actor_f32[0]))
+				actor.native_ring_time = _actor_f32[0]
+		_advance_native_visual_action(actor, dt)
 		if actor.native_motion != null:
+			if id == focus_actor_id and actor.hp > 0 and hero_footfalls.is_valid():
+				var contacts := actor.native_motion.footfalls(dt)
+				if contacts > 0:
+					hero_footfalls.call(actor, contacts)
 			actor.native_motion.advance(dt)
 		# Native actor dispatch: this actor's primary KiTalk precedes its
 		# secondary EiMove. Do not sweep all primaries ahead of other actors.
@@ -348,7 +400,8 @@ func _track_destination(tracked: ActorState) -> Dictionary:
 ## arithmetic, but only held/local travel uses the near-target admission scan.
 func _step_actor(a: ActorState, dt: float) -> void:
 	a.ticks_simulated += 1
-	if int(a.native_runtime.get("secondary", 0)) == 7:
+	if a.native_runtime.has("ritual_carrier"): return
+	if a.is_attached_rider() or int(a.native_runtime.get("secondary", 0)) == 7:
 		a.movement_phase = 0
 		return
 	if a.native_pursuit.moving():
@@ -392,6 +445,7 @@ func _step_actor(a: ActorState, dt: float) -> void:
 			# Script headings supply intent, not a pointer-distance speed.
 			target = a.cell + a.heading.normalized() * float(movement.rate) * Movement.WORLD_TO_CELL
 		movement.step(a, target, direct, dt, walk, tick)
+		_reached_focus_stair(a, before_world)
 		if (direct and not movement.command_accepted) or (not direct and movement.world_position == Movement.cell_to_world(target)):
 			a.heading = Vector2.ZERO
 			movement.local_target = Vector2(INF, INF)
@@ -402,18 +456,25 @@ func _step_actor(a: ActorState, dt: float) -> void:
 	a.movement_phase = (2 if was_active and same_command else 1) if active else (3 if was_active else 0)
 	if active:
 		a.direct_movement = direct
+	var changed_storey := a.id == focus_actor_id and walk.support_layer != a.support_layer
 	_step_motion(a, dt)
 	var resolved := Vector2(movement.world_position - before_world) * Movement.WORLD_TO_CELL if movement.positioned else Vector2.ZERO
 	if resolved.length_squared() > 0.0 and interior != null and a.id != focus_actor_id:
 		interior.refresh_actor_support(a)
 		_bind_walk(a)
-	_push_displaced(a, resolved)
+	if not changed_storey:
+		_push_displaced(a, resolved)
 
 func _step_pursuit(a: ActorState, dt: float) -> void:
 	var pursuit := a.native_pursuit
 	var movement := a.native_movement
 	var was_active := a.movement_phase in [1, 2]
 	var before := movement.world_position
+	# Movement._commit publishes the reached-cell support inside the travel
+	# step; sample the pre-step identity so the post-cross reset below fires on
+	# the authoritative arrival frame, not one primary dispatch later.
+	var prior_support := a.support_ref
+	var prior_layer := a.support_layer
 	_bind_walk(a)
 	if pursuit.substate == 2:
 		# Primary ran first and could replace terminal movement with attack.
@@ -471,10 +532,17 @@ func _step_pursuit(a: ActorState, dt: float) -> void:
 			return
 		if int(result["result"]) == 0:
 			if fresh and int(a.native_runtime.get("class", 0)) == 14:
-				if destination_result.is_valid():
-					destination_result.call(a.id, "81C7BCE initial hostile pursuit refusal requires its native sector door-object/cItemBin population")
-				movement.stop()
-				return
+				var door: Dictionary = pursuit_door_query.call(a) if pursuit_door_query.is_valid() else {
+					"error": "81C7BCE initial hostile pursuit requires the native door query owner"}
+				if door.has("error"):
+					if destination_result.is_valid(): destination_result.call(a.id, str(door["error"]))
+					movement.stop()
+					return
+				if door["reference"] != 0:
+					# A delivered event7 owns the next primary dispatch.
+					movement.stop()
+					return
+				# 824BDxx: zero enters the fresh-secondary reset, not the primary reset.
 			if not fresh and int(a.native_runtime.get("class", 0)) == 1 and a.heading != Vector2.ZERO and a.local_command_direct:
 				# Only the source controllable continuation refusal enters the
 				# existing local helper. Ordinary admission is never bypassed.
@@ -549,6 +617,16 @@ func _step_pursuit(a: ActorState, dt: float) -> void:
 	var resolved := Vector2(movement.world_position - before) * Movement.WORLD_TO_CELL
 	if resolved.length_squared() > 0.0 and interior != null and a.id != focus_actor_id:
 		interior.refresh_actor_support(a)
+		if (a.native_type in PURSUIT_TRANSITION_TYPES \
+				or NativePursuit.is_porto_market_support(a.native_type, prior_support) \
+				or NativePursuit.is_porto_market_support(a.native_type, a.support_ref)) \
+				and pursuit.stop_mode == 0 and pursuit.radius == 0 and not pursuit.inverted \
+				and (a.support_ref != prior_support or a.support_layer != prior_layer):
+			pursuit.clear()
+			movement.substate254 = 1
+			a.native_runtime["secondary"] = 0
+			a.native_runtime["state336"] = 0
+			a.native_runtime["state338"] = 0
 		_bind_walk(a)
 	_push_displaced(a, resolved)
 
@@ -560,28 +638,28 @@ func _step_motion(a: ActorState, dt: float) -> void:
 		return
 	var movement := a.native_movement
 	if not a.native_melee.active() and int(a.native_runtime.get("defence_control", 0)) == 0 \
-			and not a.native_death_consumed and not a.native_runtime.has("stationary_attack"):
+			and not a.native_death_consumed and not a.native_runtime.has("stationary_attack") \
+			and not a.native_runtime.has("art_action"):
 		a.native_motion.apply_locomotion(a.movement_phase, a.direct_movement,
 			movement.percentage, movement.actor_multiplier, movement.mode)
 	if not a.native_motion.error.is_empty():
 		push_error("Sim: native actor motion: %s" % a.native_motion.error)
 
 
-## F1 (row 1370): retail NPCs physically gate creatures — a walking actor
-## whose next cell carries a standing creature DISPLACES that creature
-## along the walker's direction (the quest-1 nun's walk pushes the hero
-## ~1 cell south at new game). Displace at most one cell per contact and
-## only along the mover's dominant axis; dead actors never move.
+## Ordinary contact can displace an NPC, but must not move the controlled hero.
 func _push_displaced(mover: ActorState, delta: Vector2) -> void:
 	var reg := last_registry
-	if reg == null or delta.length_squared() == 0.0:
+	if reg == null or mover.id == focus_actor_id or delta.length_squared() == 0.0:
 		return
 	var next_cell := Vector2i(int(mover.cell.x), int(mover.cell.y))
 	for aid in reg.ids():
+		if aid == focus_actor_id: continue
 		var other: ActorState = reg.get_actor(int(aid))
-		if other == null or other.id == mover.id:
+		if other == null or other.id == mover.id or other.is_attached_rider() or other.native_runtime.has("ritual_carrier"):
 			continue
 		if (other.flags & ActorState.FLAG_ALIVE) == 0:
+			continue
+		if other.support_layer != mover.support_layer or other.support_ref != mover.support_ref:
 			continue
 		if Vector2i(int(other.cell.x), int(other.cell.y)) != next_cell:
 			continue
@@ -597,7 +675,7 @@ func _push_displaced(mover: ActorState, delta: Vector2) -> void:
 			if other.cell != before:
 				other.native_movement.rebind_position(other.cell)
 				other.cell = Movement.world_to_cell(other.native_movement.world_position)
-			if other.cell != before and interior != null and other.id != focus_actor_id:
+			if other.cell != before and interior != null:
 				interior.refresh_actor_support(other)
 			_bind_walk(mover)
 		break
@@ -609,6 +687,17 @@ func _bind_walk(a: ActorState) -> void:
 	walk.interior = interior
 	walk.support_ref = a.support_ref
 	walk.support_layer = a.support_layer
+	walk.restrict_to_support = a.id == focus_actor_id and restrict_focus_support.is_valid() \
+		and restrict_focus_support.call(a)
+
+
+func _reached_focus_stair(actor: ActorState, before: Vector2i) -> bool:
+	if interior == null or actor.id != focus_actor_id or not interior.advance_focus_stair(actor,before):
+		return false
+	actor.native_movement.stop()
+	actor.heading = Vector2.ZERO
+	actor.native_movement.local_target = Vector2(INF, INF)
+	return true
 
 
 ## Consume every successive point with the same elapsed budget. The integer
@@ -631,7 +720,14 @@ func _follow_path(a: ActorState, command: Dictionary = {}) -> void:
 		var target := Movement.cell_center(path[_path_step])
 		if not command.is_empty() and _path_step == path.size() - 1:
 			target = command["endpoint"]
+		elif _path_step == path.size() - 1 and point_destination_raw != PathWindow.NO_GOAL \
+				and Movement.native_cell(point_destination_raw) == path_window.goal_cell():
+			target = point_destination_raw
+		var before := a.native_movement.world_position
 		var reached := a.native_movement.travel_segment(a, target, walk)
+		if _reached_focus_stair(a,before):
+			_destination_finished(a,"move_completed",command)
+			return
 		# Ordinary non-inverted action10 updater stops at an accepted integer
 		# position using LIVE target distance; unlike EiMove, no layer test.
 		if not command.is_empty() and int(command["radius"]) > 0 \
@@ -646,6 +742,7 @@ func _follow_path(a: ActorState, command: Dictionary = {}) -> void:
 func _destination_finished(a: ActorState, state: String, command: Dictionary = {}) -> void:
 	if path_window != null:
 		path_window.clear_goal()
+	point_destination_raw = PathWindow.NO_GOAL
 	if destination_result.is_valid() and (not command.is_empty() or state in ["completed", "failed"]):
 		destination_result.call(a.id, state)
 

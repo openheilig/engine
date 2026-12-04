@@ -2,6 +2,7 @@ extends VBoxContainer
 
 signal closed
 signal applied(values: Dictionary)
+signal data_import_requested
 const Preferences := preload("res://view/player_settings.gd")
 var _fullscreen: CheckButton
 var _resolution: OptionButton
@@ -12,6 +13,7 @@ var _status: Label
 var _sizes: Array = []
 var _controls: Dictionary = {}
 var _tabs: TabContainer
+var _data_import: Button
 
 func _init() -> void:
 	add_theme_constant_override("separation", 12)
@@ -31,9 +33,14 @@ func _init() -> void:
 	_fullscreen.toggled.connect(func(on: bool) -> void: _resolution.disabled = on)
 	_controls["game_scale"] = _choice(display, "Whole-game magnification", ["1× (1:1)", "1.5×", "2×"])
 	_controls["game_scale"].tooltip_text = "Makes the world and interface larger; shows less of the world. Menus fit the available window."
+	_controls["menu_art"] = _choice(display, "Menu graphics", ["Basic", "Gold"])
+	_controls["menu_art"].tooltip_text = "Changes the title and both hero-selector backdrops, not the campaign or hero."
+	_controls["compact_hud"] = _toggle(display, "Compact HUD")
 	_vsync = _toggle(display, "Vertical sync")
 	_controls["antialiasing"] = _toggle(display, "Antialiasing")
 	_controls["detail"] = _choice(display, "World detail", ["Low", "Medium", "High"])
+	_controls["taskbar_icons"] = _toggle(display, "Weapon damage badges")
+	_controls["diagnostics"] = _toggle(display, "Show diagnostics (F3)")
 	var audio := _tab("Audio")
 	_mute = _toggle(audio, "Mute all audio")
 	_volume = _slider(audio, "Master volume")
@@ -41,7 +48,7 @@ func _init() -> void:
 		_controls[entry[0]] = _slider(audio, entry[1])
 	_controls["quality"] = _choice(audio, "Sound quality", ["2D (0)", "2D · all effects (1)", "3D · all effects (2)"])
 	var gameplay := _tab("Gameplay")
-	_controls["pickup"] = _choice(gameplay, "Collect automatically", ["Off", "Nearby items and gold", "Nearby gold only"])
+	_controls["pickup"] = _choice(gameplay, "Collect All filter", ["Everything", "Gold / unique items", "Gold and combat runes"])
 	_controls["pickup_animation"] = _toggle(gameplay, "Play pickup animation")
 	_controls["blood"] = _toggle(gameplay, "Blood and gore")
 	_controls["track_enemy"] = _toggle(gameplay, "Track attacked enemy with cursor")
@@ -62,6 +69,12 @@ func _init() -> void:
 	add_child(actions)
 	_button(actions, "Apply and save", _save)
 	_button(actions, "Cancel", func() -> void: closed.emit())
+	if OS.get_name() == "Android":
+		_data_import = Button.new()
+		_data_import.text = "Choose game data folder"
+		_data_import.custom_minimum_size.y = 52
+		_data_import.pressed.connect(func() -> void: data_import_requested.emit())
+		add_child(_data_import)
 	visible = false
 
 func _tab(title: String) -> VBoxContainer:
@@ -116,6 +129,10 @@ func _button(parent: Control, text: String, action: Callable) -> void:
 	button.pressed.connect(action)
 	parent.add_child(button)
 
+
+func set_data_import_available(available: bool) -> void:
+	if _data_import != null: _data_import.visible = available
+
 func open() -> void:
 	var values := Preferences.current()
 	var saved := Preferences.read_saved()
@@ -144,6 +161,16 @@ func open() -> void:
 	_tabs.current_tab = 0
 	visible = true
 	_fullscreen.grab_focus.call_deferred()
+
+func _input(event: InputEvent) -> void:
+	if not is_visible_in_tree() or not event is InputEventJoypadButton or not event.pressed:
+		return
+	if event.button_index not in [JOY_BUTTON_LEFT_SHOULDER, JOY_BUTTON_RIGHT_SHOULDER]:
+		return
+	get_viewport().set_input_as_handled()
+	var direction := -1 if event.button_index == JOY_BUTTON_LEFT_SHOULDER else 1
+	_tabs.current_tab = wrapi(_tabs.current_tab + direction, 0, _tabs.get_tab_count())
+	_tabs.get_tab_bar().grab_focus()
 
 func _save() -> void:
 	var values := {"fullscreen": _fullscreen.button_pressed,

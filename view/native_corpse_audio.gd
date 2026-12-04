@@ -1,5 +1,5 @@
 extends Node
-## Mounted, ephemeral positional one-shots for corpse fountains and Meteor drops. No save state,
+## Mounted, ephemeral positional one-shot owner for fountain, Meteor and gunfire FX. No save state,
 ## ambient RNG, settings writes, external sounds, or actor-reference substitution.
 ## Linux84E6A42 (00036:17433..17716), updater24415..24468, guard84E69CC.
 ## Loader follows Main._play_script_sound: Sacred.Pak.blob + WAV/Ogg buffers.
@@ -8,14 +8,9 @@ extends Node
 const Spatial := preload("res://world/native_sfx_position.gd")
 const SOUND_IDS := [710, 711]
 const METEOR_SOUND_IDS := [2024, 2025]
-const IMA_INDEX := [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8]
-const IMA_STEP := [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31,
-	34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173,
-	190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
-	876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749,
-	3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
-	10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086,
-	29794, 32767]
+const HELLGATE_SOUND := 2123 # Linux Gold 84AABCA; Win228 slot 75 is empty in this archive.
+const GUNFIRE_SOUND := 2127 # 00035.c:1775: weapon1856 only; record+188 stores 1084227584=5.0.
+const SoundStream := preload("res://formats/sound_stream.gd")
 var _pak: Sacred.Pak
 var _preferences: Dictionary = {}
 var _listener: Callable
@@ -26,6 +21,7 @@ var _configured := false
 var _fountain := true
 var _time := 0.0
 var _accumulator := 0.0
+var _hellgate_reference := 0
 
 ## listener()->{ok:true,camera_raw:Vector2i,source_zoom:float,camera:Camera3D}
 ## must use Main's CURRENT source-camera center and zoom80DE4E2, not actor XY.
@@ -78,7 +74,13 @@ func preflight(effect: Dictionary = {}) -> Dictionary:
 	if _pak == null or not _pak.is_open(): return _fail("native corpse sound requires mounted sound.pak")
 	var snapshot := _snapshot()
 	if snapshot.has("error"): return snapshot
-	if not _fountain or (not effect.is_empty() and effect.get("type") != 908):
+	if not effect.is_empty() and effect.get("type") != 908:
+		if effect.get("type") == 1172:
+			#The original consumes its random volume and calls playSFX
+			#regardless of this slot; mounting2127 before admission is this
+			#port's own transaction policy, not a native ordering.
+			var gunfire := _load_stream(GUNFIRE_SOUND)
+			if gunfire.has("error"): return gunfire
 		return {"ok": true}
 	for sound_id: int in SOUND_IDS:
 		var loaded := _load_stream(sound_id)
@@ -89,20 +91,28 @@ func preflight(effect: Dictionary = {}) -> Dictionary:
 ## only after an actual player starts, or the documented native SOUND=0 guard.
 func play(effect: Dictionary, request: Dictionary) -> Dictionary:
 	if not _configured: return _fail("native corpse audio is not configured")
-	var kind: Variant = effect.get("type")
-	if kind not in [823, 908] or not effect.get("effect_reference") is int \
+	var kind: int = effect.get("type", 0)
+	if kind not in [823, 854, 908, 1161, 1172] or not effect.get("effect_reference") is int \
 			or effect["effect_reference"] <= 0 or effect["effect_reference"] == effect.get("source_reference") \
 			or not effect.get("raw_position") is Vector2i:
 		return _fail("native FX sound requires a registered effect reference and raw position")
-	var allowed := METEOR_SOUND_IDS if kind == 823 else SOUND_IDS
-	if not request.get("sound") is int or request["sound"] not in allowed \
-			or not _number(request.get("volume")) or request["volume"] < 0.4 \
-			or request["volume"] > 0.61 or request.get("parameter") != 0.5:
-		return _fail("native FX sound constructor parameters differ")
+	if kind == 1172 and (not effect.get("weapon") is int or effect["weapon"] != 1856):
+		#00035.c:1767..1788: the Dwarf pistol1856 shot selects2127; 1855/1857
+		#select2126 and the native default branch also falls back to2127, but
+		#this consumer qualifies only actual1856 packets.
+		return _fail("native gunfire1172 admits only the mounted Dwarf pistol1856 packet")
+	var sound_id: int = request.get("sound", 0)
+	var allowed := METEOR_SOUND_IDS if kind == 823 else ([2029] if kind == 854 else SOUND_IDS)
+	if kind == 1161: allowed = [HELLGATE_SOUND]
+	if kind == 1172: allowed = [GUNFIRE_SOUND]
+	if sound_id not in allowed or not _number(request.get("volume")) \
+			or request["volume"] < 0.4 or request["volume"] > 0.61 or request.get("parameter") != 0.5 \
+			or (kind == 1172 and request["volume"] > Spatial._f32(0.6)) \
+			or (kind in [854, 1161] and request["volume"] != 0.5):
+		return _fail("native FX sound %d constructor parameters differ" % sound_id)
 	if not _preferences["enabled"]: return _disabled()
 	var ready := preflight(effect)
 	if ready.has("error"): return ready
-	var sound_id: int = request["sound"]
 	var loaded := _load_stream(sound_id)
 	if loaded.has("error"): return loaded
 	var reference: int = effect["effect_reference"]
@@ -116,7 +126,7 @@ func play(effect: Dictionary, request: Dictionary) -> Dictionary:
 	var lanes := _lanes(reference, position, snapshot)
 	if lanes.has("error"): return lanes
 	var player := AudioStreamPlayer3D.new()
-	player.name = ("NativeMeteorSfx_" if kind == 823 else "NativeFountainSfx_") + str(reference)
+	player.name = "NativeFountainSfx_%d" % reference if kind == 908 else "NativeFxSfx_%d" % reference
 	player.process_mode = Node.PROCESS_MODE_ALWAYS
 	player.stream = _streams[sound_id]
 	player.attenuation_model = AudioStreamPlayer3D.ATTENUATION_DISABLED
@@ -131,14 +141,32 @@ func play(effect: Dictionary, request: Dictionary) -> Dictionary:
 	player.top_level = true
 	_apply(player, lanes, snapshot["camera"])
 	player.finished.connect(Callable(self, "_finished").bind(reference))
-	player.play()
+	var playhead := fposmod(float(effect.get("age", 0.0)), player.stream.get_length()) if kind == 1161 else 0.0
+	player.play(playhead)
 	if not player.playing:
 		player.queue_free()
-		return _fail("native sound %d did not start in the real Godot audio player" % sound_id)
-	_active[reference] = {"player": player, "lanes": lanes, "sound": sound_id}
+		return _fail("native FX sound %d did not start in the real Godot audio player" % sound_id)
+	#84E6A42 plays the fresh channel through spatial a3=1 (17587/17531) but
+	#stores the request scale at record+188 for the periodic updater; only
+	#gunfire1172 passes5.0, every other admitted kind is1.0.
+	_active[reference] = {"player": player, "lanes": lanes, "sound": sound_id,
+		"scale": 5.0 if kind == 1172 else 1.0}
 	return {"ok": true, "guard": "started", "sound": sound_id, "reference": reference,
 		"codec": player.stream.get_class(), "duration": player.stream.get_length(),
 		"playing": player.playing, "parameters": lanes}
+
+func sync_hellgate(gate: Dictionary) -> Dictionary:
+	var reference: int = gate.get("ref", 0)
+	if _hellgate_reference != reference:
+		var prior: Dictionary = _active.get(_hellgate_reference, {})
+		if not prior.is_empty():
+			prior["player"].stop()
+			_finished(_hellgate_reference)
+		_hellgate_reference = reference
+	if reference == 0 or _active.has(reference): return {"ok": true}
+	return play({"type": 1161, "effect_reference": reference, "raw_position": gate["raw"], "age": gate["age"]},
+		{"sound": HELLGATE_SOUND, "volume": 0.5, "parameter": 0.5})
+
 
 ## The native updater refreshes spatial lanes only when accumulated dt>.05.
 ## Follow camera transform every call so AL_SOURCE_RELATIVE directions stay
@@ -165,7 +193,9 @@ func update(source_time: float) -> Dictionary:
 			#24457..24465: a lookup miss leaves the playing channel's LAST
 			#gain/pan untouched. FX retirement does not stop/restart one-shots.
 			if position["present"]:
-				var lanes := _lanes(reference, position, snapshot)
+				#24445/24457 re-read the record's stored scale (188): gunfire1172
+				#refreshes at5.0 while its fresh-play lanes stayed scale1.
+				var lanes := _lanes(reference, position, snapshot, float(entry.get("scale", 1.0)))
 				if lanes.has("error"): return lanes
 				entry["lanes"] = lanes
 		_apply(player, entry["lanes"], snapshot["camera"])
@@ -179,6 +209,7 @@ func dispose() -> void:
 			player.stop()
 			player.queue_free()
 	_active.clear()
+	_hellgate_reference = 0
 	_streams.clear()
 	_preferences.clear()
 	_pak = null
@@ -196,10 +227,7 @@ func _load_stream(sound_id: int) -> Dictionary:
 	var stream: AudioStream
 	match int(_pak.kinds[sound_id]):
 		0x20:
-			if bytes.size() < 12 or bytes.slice(0, 4).get_string_from_ascii() != "RIFF" \
-					or bytes.slice(8, 12).get_string_from_ascii() != "WAVE":
-				return _fail("native sound%d has no declared RIFF/WAVE payload" % sound_id)
-			var decoded := _decode_wave(bytes)
+			var decoded := SoundStream.decode_wave(bytes)
 			if decoded.has("error"): return _fail("native sound%d: %s" % [sound_id, decoded["error"]])
 			stream = decoded["stream"]
 		0x21:
@@ -212,85 +240,16 @@ func _load_stream(sound_id: int) -> Dictionary:
 			return _fail("native sound%d has unsupported source codec flag" % sound_id)
 	if stream == null or stream.get_length() <= 0.0:
 		return _fail("native sound%d cannot decode from mounted archive slot" % sound_id)
+	if sound_id == HELLGATE_SOUND:
+		if stream is AudioStreamWAV:
+			stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
+			stream.loop_begin = 0
+			stream.loop_end = roundi(stream.get_length() * stream.mix_rate)
+		elif stream is AudioStreamOggVorbis:
+			stream.loop = true
 	_streams[sound_id] = stream
 	return {"ok": true}
 
-## Godot load_from_buffer accepts WAV format1/3 ONLY, not blocked format17.
-## Native80582C2 calls SDL_LoadWAV_RW. SDL1.2 IMA_ADPCM_decode emits complete
-## blocks, ignoring the fact sample count; preserve that native duration.
-## Source: libsdl-org/SDL-1.2/src/audio/SDL_wave.c (IMA_ADPCM_nibble/decode).
-## No re-encoding, normalization, trim, resampling or copied archive/payload.
-func _decode_wave(bytes: PackedByteArray) -> Dictionary:
-	var format_at := -1
-	var format_size := 0
-	var data_at := -1
-	var data_size := 0
-	var cursor := 12
-	while cursor + 8 <= bytes.size():
-		var length := bytes.decode_u32(cursor + 4)
-		var start := cursor + 8
-		if length > bytes.size() - start: return _fail("WAV chunk exceeds its owned sound payload")
-		var tag := bytes.decode_u32(cursor)
-		if tag == 0x20746d66 and format_at < 0: #fmt
-			format_at = start
-			format_size = length
-		elif tag == 0x61746164 and data_at < 0: #data
-			data_at = start
-			data_size = length
-		cursor = start + length + (length & 1)
-	if format_at < 0 or format_size < 16 or data_at < 0 or data_size <= 0:
-		return _fail("WAV lacks complete fmt/data chunks")
-	var codec := bytes.decode_u16(format_at)
-	if codec in [1, 3]:
-		var wave := AudioStreamWAV.load_from_buffer(bytes)
-		if wave == null: return _fail("Godot cannot decode declared PCM/IEEE WAV")
-		wave.loop_mode = AudioStreamWAV.LOOP_DISABLED
-		return {"ok": true, "stream": wave}
-	if codec != 17: return _fail("native fountain WAV codec%d is not the mounted PCM/IMA format" % codec)
-	if format_size < 20 or bytes.decode_u16(format_at + 2) != 1 \
-			or bytes.decode_u16(format_at + 14) != 4:
-		return _fail("native fountain IMA WAV requires actual mono4bit extended fmt")
-	var rate := bytes.decode_u32(format_at + 4)
-	var block_size := bytes.decode_u16(format_at + 12)
-	var samples_per_block := bytes.decode_u16(format_at + 18)
-	if rate <= 0 or block_size <= 4 or samples_per_block != 1 + 2 * (block_size - 4) \
-			or data_size % block_size != 0:
-		return _fail("native fountain IMA WAV block/sample geometry differs")
-	var blocks: int = data_size / block_size
-	var pcm := PackedByteArray()
-	pcm.resize(blocks * samples_per_block * 2)
-	var output := 0
-	for block in blocks:
-		var start := data_at + block * block_size
-		var predictor := bytes.decode_s16(start)
-		var index := int(bytes[start + 2])
-		#SDL state.index is Sint8; initial out-of-range state clamps BEFORE
-		#each nibble. The reserved byte does not change decoded samples.
-		if index >= 128: index -= 256
-		pcm.encode_s16(output, predictor)
-		output += 2
-		for offset in range(start + 4, start + block_size):
-			var packed := int(bytes[offset])
-			for half in 2:
-				var nibble := (packed >> (half * 4)) & 15
-				index = clampi(index, 0, 88)
-				var step: int = IMA_STEP[index]
-				var difference := step >> 3
-				if nibble & 4: difference += step
-				if nibble & 2: difference += step >> 1
-				if nibble & 1: difference += step >> 2
-				if nibble & 8: difference = -difference
-				predictor = clampi(predictor + difference, -32768, 32767)
-				index += int(IMA_INDEX[nibble])
-				pcm.encode_s16(output, predictor)
-				output += 2
-	var decoded_wave := AudioStreamWAV.new()
-	decoded_wave.format = AudioStreamWAV.FORMAT_16_BITS
-	decoded_wave.mix_rate = rate
-	decoded_wave.stereo = false
-	decoded_wave.loop_mode = AudioStreamWAV.LOOP_DISABLED
-	decoded_wave.data = pcm
-	return {"ok": true, "stream": decoded_wave}
 
 func _snapshot() -> Dictionary:
 	var value: Variant = _listener.call()
@@ -311,15 +270,22 @@ func _position(reference: int) -> Dictionary:
 		return _fail("native SFX position query lacks actual FX reference/table-presence/raw-coordinate ownership")
 	return value
 
-func _lanes(reference: int, position: Dictionary, snapshot: Dictionary) -> Dictionary:
+func _lanes(reference: int, position: Dictionary, snapshot: Dictionary, scale: float = 1.0) -> Dictionary:
 	if not position["present"]:
 		if _preferences["quality"] == 2:
 			return _fail("native3D fountain source-table miss lacks initial AL channel defaults")
 		#17597..17600 starts the REAL stream at gain0/pan.5 on native table miss.
 		return {"ok": true, "gain": 0.0, "source_gain": 0.0, "pan": 0.5,
 			"al_position": Vector3(0.0, 0.0, -1.0), "guard": "native_sound_position_table_miss"}
+	if reference == _hellgate_reference and int(_preferences["quality"]) <= 1:
+		var relative := Spatial.relative_volume(float(snapshot["source_zoom"]))
+		var listener := Spatial.listener_position(snapshot["camera_raw"], relative, int(_preferences["quality"]))
+		if Spatial.approximate_distance(position["raw_position"] - listener) == 0:
+			# Keep the loop's clock, but do not feed native's undefined pan to Godot.
+			return {"ok": true, "gain": 0.0, "al_position": Vector3(0.0, 0.0, -1.0)}
 	return Spatial.evaluate(position["raw_position"], snapshot["camera_raw"],
-		float(snapshot["source_zoom"]), int(_preferences["quality"]), float(_preferences["sfx_volume"]), reference)
+		float(snapshot["source_zoom"]), int(_preferences["quality"]), float(_preferences["sfx_volume"]),
+		reference, scale)
 
 func _apply(player: AudioStreamPlayer3D, lanes: Dictionary, camera: Camera3D) -> void:
 	player.volume_linear = float(lanes["gain"])

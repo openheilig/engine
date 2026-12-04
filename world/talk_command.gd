@@ -11,6 +11,8 @@ const SECONDARY_STATES := MOVEMENT_STATES + ["talk_queued", "talking", "talk_com
 const SNAPSHOT_FIELDS := INTEGER_FIELDS + ["equipment", "primary", "secondary", "endpoint", "layer", "radius"]
 
 var weapons: RefCounted
+## 816A194: only these families construct cWeapon3D (family13 is cShield3D).
+const WEAPON_FAMILIES := [5, 33]
 ## Immutable mounted item metadata: type -> (stamped descriptor row, category).
 ## The actor's equipped types live in the command, never inferred from names.
 var _definitions: Dictionary[int, Vector2i] = {}
@@ -41,9 +43,11 @@ func bind_equipment(type: int, descriptor_row: int, category: int) -> String:
 	_definitions[type] = Vector2i(descriptor_row, category)
 	return ""
 
-## sub_81988EC(actor,0): cWeapon3D objects +468/+472, raw descriptor byte30.
-## Category13 is the explicit native exception (sub_813813A), not a guess
-## that every nonzero hand item is an armed weapon.
+## sub_81988EC(actor,0) casts BOTH +468/+472 slots to cWeapon3D. Factory
+## 816A194 constructs cWeapon3D only for families 5/33; family13 builds
+## cShield3D and never survives that cast. Two surviving cast objects form
+## dual mode8 -- but 28946-28955 returns mode0 when BOTH raw columns are 0;
+## one zero column still forms mode8. Non-cast fields never leak a mode.
 func equipped_mode(first_type: int, second_type: int) -> Dictionary:
 	if first_type == 0 and second_type == 0:
 		return {"ok": true, "mode": 0}
@@ -55,10 +59,31 @@ func equipped_mode(first_type: int, second_type: int) -> Dictionary:
 		return {"ok": false, "error": "equipped normalized item definition is not bound"}
 	var first_mode := int(weapons.mode(_definitions[first_type].x)) if first_type != 0 else 0
 	var second_mode := int(weapons.mode(_definitions[second_type].x)) if second_type != 0 else 0
-	if first_type != 0 and second_type != 0 and _definitions[first_type].y != 13:
+	var first_weapon := first_type != 0 and WEAPON_FAMILIES.has(_definitions[first_type].y)
+	var second_weapon := second_type != 0 and WEAPON_FAMILIES.has(_definitions[second_type].y)
+	if first_weapon and second_weapon:
 		return {"ok": true, "mode": 8 if first_mode != 0 or second_mode != 0 else 0}
-	var mode := second_mode if second_type != 0 else first_mode
+	var mode := first_mode if first_weapon else (second_mode if second_weapon else 0)
 	return {"ok": true, "mode": 12 if mode == 14 else mode}
+
+
+## The pre-correction classifier this port once shipped: it treated any
+## nonzero first hand that was not category13 as a dual mode8 source. Kept
+## ONLY to infer legacy saves whose cached control still matches that exact
+## derivation; -1 when the pair is unbound.
+func legacy_equipped_mode(first_type: int, second_type: int) -> int:
+	if first_type == 0 and second_type == 0:
+		return 0
+	if weapons == null or not weapons.found \
+			or first_type != 0 and not _definitions.has(first_type) \
+			or second_type != 0 and not _definitions.has(second_type):
+		return -1
+	var first_mode := int(weapons.mode(_definitions[first_type].x)) if first_type != 0 else 0
+	var second_mode := int(weapons.mode(_definitions[second_type].x)) if second_type != 0 else 0
+	if first_type != 0 and second_type != 0 and _definitions[first_type].y != 13:
+		return 8 if first_mode != 0 or second_mode != 0 else 0
+	var mode := second_mode if second_type != 0 else first_mode
+	return 12 if mode == 14 else mode
 
 ## Exact body table sub_81D2472, independently matching ENG sub_4DBC60 and
 ## RUS sub_4DC070. The pair radius is the integer average, NOT the sum.

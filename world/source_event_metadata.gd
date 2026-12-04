@@ -10,6 +10,7 @@ const SOURCE := "LGP:8307F80/824560A/824565C/8230C90"
 ## 0x08049000: private linux1002 binary file+0x750460, not +0x751460.
 const RING := [Vector2i(0, -1), Vector2i(1, -1), Vector2i(1, 0), Vector2i(1, 1),
 	Vector2i(0, 1), Vector2i(-1, 1), Vector2i(-1, 0), Vector2i(-1, -1)]
+const Ambient := preload("res://world/ambient_state.gd")
 
 var _registry: ActorRegistry
 var _interior: Interior
@@ -19,10 +20,11 @@ var _creatures: Sacred.Creatures
 var _factions: Sacred.Factions
 var _statics: Sacred.Statics
 var _context: Dictionary
+var _ambient: Ambient
 
 func _init(registry: ActorRegistry, interior: Interior, walk: Walkable,
 		items: Sacred.Items, creatures: Sacred.Creatures, factions: Sacred.Factions,
-		statics: Sacred.Statics, context: Dictionary) -> void:
+		statics: Sacred.Statics, context: Dictionary, ambient: Ambient = null) -> void:
 	_registry = registry
 	_interior = interior
 	_walk = walk
@@ -31,8 +33,9 @@ func _init(registry: ActorRegistry, interior: Interior, walk: Walkable,
 	_factions = factions
 	_statics = statics
 	_context = context
+	_ambient = ambient
 
-func event(source: ActorState, target: ActorState) -> Dictionary:
+func event(source: ActorState, target: ActorState, allow_attack_privilege: bool = true) -> Dictionary:
 	if source == null or target == null or _registry == null or _interior == null \
 			or _walk == null or _items == null or _creatures == null or _statics == null:
 		return _error("unbound session registry/native readers/interior/walkability")
@@ -53,9 +56,9 @@ func event(source: ActorState, target: ActorState) -> Dictionary:
 	if bypass.has("error"): return bypass
 	var start := Movement.native_cell(source.native_movement.world_position)
 	var goal := Movement.native_cell(target.native_movement.world_position)
-	# 81D83E8 attack start (00015:27443) selects a11=1; ordinary
-	# cItemBase pickup (00015:22772) selects zero. Never mutate the actor.
-	var attack := _items.category_of(target.native_type) in [2, 3, 32]
+	# Acquisition (819459A) selects a11=1 for creatures. Ordinary
+	# pursuit handoff, swing entry, and item pickup select a11=0.
+	var attack := allow_attack_privilege and _items.category_of(target.native_type) in [2, 3, 32]
 	var event_flags := int(source.native_runtime["flags500"]) | (0x200000 if attack else 0)
 	var result := _traverse(source, target.native_reference, start, goal, bool(bypass["bypass"]), event_flags)
 	if result.has("error"): return result
@@ -174,7 +177,41 @@ func _traverse(source: ActorState, target_ref: int, start: Vector2i,
 		recovering = false
 	return _error("8307F80 traversal did not reach its native return")
 
-func _admit(source: ActorState, target_ref: int, cell: Vector2i, bypass: bool, flags500: int) -> Dictionary:
+## 82454EA: a release on the same parent uses the current support. A
+## different parent is selected by the lowest bit of the old trigger word.
+func dismount_release(source: ActorState, raw: Vector2i) -> Dictionary:
+	if source == null or not source.native_movement.positioned or _interior == null or _walk == null \
+			or _statics == null or _items == null or _creatures == null or _registry == null:
+		return _error("dismount release lacks its live placement owners")
+	var missing := _runtime_fields(source, ["flags500", "flags512", "state336", "action96"])
+	if not missing.is_empty():
+		return _error(missing)
+	var cell := Movement.native_cell(raw)
+	var support := source.support_ref
+	if support != 0:
+		var current := _interior.parent_for_cell(Movement.native_cell(source.native_movement.world_position))
+		var target := _interior.parent_for_cell(cell)
+		if current.get("id", 0) != target.get("id", 0):
+			if current.is_empty():
+				var child := _statics.get_object(support)
+				current = _statics.get_object(int(child.get("parent", 0)))
+			var trigger_id := int(current.get("trigger", -1))
+			if _interior.triggers == null or not _interior.triggers.has_trigger(trigger_id):
+				return _error("dismount release lacks the current parent trigger")
+			var mask := _interior.state(trigger_id)
+			var ordinal := 0
+			while mask != 0 and (mask & 1) == 0:
+				ordinal += 1
+				mask >>= 1
+			support = _interior.substate(int(target["id"]), ordinal) if not target.is_empty() else 0
+	var bypass := _crowd_bypass(source)
+	if bypass.has("error"):
+		return bypass
+	return _admit(source, 0, cell, bool(bypass["bypass"]), int(source.native_runtime["flags500"]), support)
+
+
+func _admit(source: ActorState, target_ref: int, cell: Vector2i, bypass: bool, flags500: int,
+		support_override: int = -1) -> Dictionary:
 	var base := _interior.cell_data(cell)
 	if base.size() != Sacred.CELL: return {"open": false}
 	var special := (int(source.native_runtime["flags512"]) & 8) != 0 or (flags500 & 0xf0) != 0
@@ -184,7 +221,9 @@ func _admit(source: ActorState, target_ref: int, cell: Vector2i, bypass: bool, f
 	# 824565C uses the BASE low nibble here, before any child-grid query.
 	var cls := int(base[31]) & 15
 	if special and (cls == 3 or cls >= 5 and cls <= 8): return {"open": false}
-	var support := _interior.support_ref_at(cell, source.support_layer) if source.support_layer != 0 else 0
+	var support := support_override
+	if support < 0:
+		support = _interior.support_ref_at(cell, source.support_layer) if source.support_layer != 0 else 0
 	var data := _interior.cell_data(cell, support) if (base[30] & 1) != 0 else base
 	if data.size() != Sacred.CELL: return {"open": false}
 	var category := _items.category_of(source.native_type)
@@ -194,9 +233,12 @@ func _admit(source: ActorState, target_ref: int, cell: Vector2i, bypass: bool, f
 	# A script override is evaluated AFTER that branch, as in native code.
 	var open := _walk.is_open_at_support(cell.x, cell.y, support if (base[30] & 1) != 0 else 0, source.support_layer)
 	var trigger := _interior.triggers.script_trigger_at(cell, source.support_layer) if _interior.triggers != null else -1
+	if support_override >= 0:
+		open = (_interior.state(trigger) & 1) != 0 if trigger >= 0 else Walkable._open_flags(data[30], data[31])
 	if trigger >= 0:
 		if not open and (flags500 & 0x200000) != 0 and source.support_layer == 0:
-			return _error("8230C90 closed script override selects unsupported world-room privilege80F4FEE")
+			var sector := Movement.native_cell(source.native_movement.world_position) / Sacred.SECT
+			open = not _interior._world.sector_has_room(sector)
 	elif (data[31] & 15) == 2:
 		var privilege := (flags500 & 0x200000) != 0
 		if not privilege:
@@ -226,7 +268,8 @@ func _crowd(source: ActorState, target_ref: int, cell: Vector2i, support: int, f
 		var actor := _registry.get_actor(id)
 		if actor.native_movement.positioned and actor.support_ref == support \
 				and Movement.native_cell(actor.native_movement.world_position) == cell \
-				and (actor.native_flags & 2) == 0:
+				and (actor.native_flags & 2) == 0 and not actor.is_attached_rider() \
+				and not actor.native_runtime.has("ritual_carrier"):
 			occupants.append(actor)
 	# 811577A prepends on every actual cell/support entry. The world owner
 	# retains that ordinal across saves; registry allocator order is NOT it.
@@ -287,8 +330,10 @@ func _crowd_bypass(source: ActorState) -> Dictionary:
 	if state not in [4, 8, 6] and secondary not in [3, 4, 5] \
 			and int(source.native_runtime["action96"]) in [1, 2, 3]:
 		return {"bypass": true} # 819BFC0:168-176 exact action-state gate.
-	if source.native_type == 4:
-		return _error("819BFC0 type4 context-byte26 crowd bypass is unsupported")
+	if source.native_type == 4 and state not in [4,8,6,11] and secondary <= 2:
+		if source.native_reference > 16 or _ambient == null or _ambient.hero_set_counts.size() <= 26:
+			return _error("819BFC0 type4 requires the mounted hero's set context")
+		return {"bypass": int(_ambient.hero_set_counts[26]) > 6}
 	return {"bypass": false}
 
 func _creature_definition(type: int) -> Dictionary:

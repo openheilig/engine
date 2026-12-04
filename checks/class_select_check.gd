@@ -50,6 +50,20 @@ func _init() -> void:
 			"%s admitted session must own its actual native hero" % dir)
 		expect(s.hero_level == source.level and s.start_class == dir,
 			"%s admitted session retains its source class and level" % dir)
+		var class_dir := install.path_join("bin").path_join(dir)
+		s.dialogue_runtime = preload("res://world/dialogue.gd").new(class_dir, s.quest_log,
+			Sacred.Resources.new(install.path_join("scripts/us/global.res")))
+		s._source_bootstrap = sc
+		var equipped_hand := false
+		for item: ItemInstances.Instance in s.items.all_instances():
+			if item.location != ItemInstances.Location.EQUIPPED or item.slot not in [12, 13]: continue
+			var slot := item.slot
+			var reason := s.unequip_item(item.instance_id)
+			if reason.is_empty(): reason = s.equip_item(item.instance_id, slot)
+			equipped_hand = reason.is_empty() and s.items.instance(item.instance_id).slot == slot
+			expect(equipped_hand, "%s starting hand must be re-equippable in slot %d: %s" % [dir, slot, reason])
+			break
+		expect(equipped_hand, "%s can equip its native starting loadout" % dir)
 		if dir == "type_npc_seraphim":
 			seraphim_hp = s.player_hp_max
 

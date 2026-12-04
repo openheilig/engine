@@ -222,7 +222,7 @@ class SelectionBoundaryTests(unittest.TestCase):
             engine = root / "engine"
             (engine / "checks").mkdir(parents=True)
             (engine / "project.godot").write_text("; authored preflight fixture\n")
-            for name in ("clean_check", "hero_death_check"):
+            for name in ("clean_check", "hero_death_check", "dwarf_ground_fire_check"):
                 (engine / "checks" / (name + ".gd")).write_text("; authored preflight fixture\n")
             install = root / "owned"
             install.mkdir()
@@ -242,6 +242,9 @@ class SelectionBoundaryTests(unittest.TestCase):
                 (["--only=clean_check", "--expect-diagnostic=clean_check=SCRIPT ERROR: Assertion failed."],
                  "expected diagnostic"),
                 (["--only=hero_death_check"], "requires one actual absolute"),
+                (["--only=dwarf_ground_fire_check", "--profile=graphical"], "requires --dwarf-ground-fire-input"),
+                (["--only=dwarf_ground_fire_check", "--dwarf-ground-fire-input", str(out / "none.json")],
+                 "readable fixture file"),
             ]
             for arguments, reason in cases:
                 with self.subTest(arguments=arguments):
@@ -277,13 +280,18 @@ class SelectionBoundaryTests(unittest.TestCase):
                     self.assertFalse(output.exists())
 
     def test_duplicate_selection_and_profile_mismatch_refuse(self):
-        names = ["compose_check", "hero_death_check", "scenario_checkpoint_check"]
+        names = ["compose_check", "hero_death_check", "scenario_checkpoint_check",
+                 "dwarf_ground_fire_check"]
         with self.assertRaises(ValueError):
             runner.select_checks(names, ["compose_check", "compose_check"], None)
         with self.assertRaises(ValueError):
             runner.select_checks(names, ["hero_death_check"], "headless")
-        self.assertEqual(runner.select_checks(names, [], None), sorted(names))
+        self.assertEqual(runner.select_checks(names, [], None), sorted(set(names) - {"dwarf_ground_fire_check"}))
         self.assertEqual(runner.select_checks(names, [], "graphical"), ["hero_death_check"])
+        self.assertEqual(runner.select_checks(names, ["dwarf_ground_fire_check"], "graphical"),
+                         ["dwarf_ground_fire_check"])
+        self.assertEqual(runner.select_checks(names, [], "graphical", dwarf_fixture=True),
+                         ["dwarf_ground_fire_check", "hero_death_check"])
         self.assertEqual(runner.select_checks(names, [], "protocol"), ["scenario_checkpoint_check"])
 
     def test_default_policies_apply_only_to_selected_checks_and_yield_to_explicit(self):

@@ -41,7 +41,7 @@ extends SceneTree
 ## from these numbers would be right for one family and 90 degrees wrong for
 ## the other. The next step is to resolve the alignment bone per mesh and
 ## re-run this, not to average the two answers.
-const Main := preload("res://main.gd")
+const CampaignStart := preload("res://view/campaign_start.gd")
 const FEET := [["Bip01 L Foot", "Bip01 L Toe0"], ["Bip01 R Foot", "Bip01 R Toe0"]]
 
 
@@ -52,8 +52,7 @@ func _init() -> void:
 	print("mesh\tforward(global rest)\tyaw_deg\thip_axis_dot")
 	var dirs: Array[Vector3] = []
 	var meshes := PackedStringArray()
-	for tree in Main.CLASS_MODEL:
-		var mesh: String = Main.CLASS_MODEL[tree]
+	for mesh: String in CampaignStart.MODELS.values():
 		var me := models.index_of(mesh)
 		if me < 0:
 			continue

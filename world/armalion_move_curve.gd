@@ -5,6 +5,10 @@ extends RefCounted
 const PI32 := 3.1415927410125732
 const HALF_PI32 := 1.5707963705062866
 const TAU32 := 6.2831854820251465
+const LATTICE_X := 0.8944271802902222
+const LATTICE_Y := 0.4472135901451111
+const VIEW_Y := -0.4472135901451111
+const INV_VIEW_Y := -2.2360680103302
 
 var _radius := 0.0
 var _sign := 1.0
@@ -48,6 +52,48 @@ func sample(distance: float) -> Vector4:
 	var y := _f32(sin(angle))
 	var x := _f32(cos(_f32(angle)))
 	return Vector4(_center.x + x * _radius, _center.y + y * _radius, -_sign * y, _sign * x)
+
+
+## Minimum distance to the bounded 49A0C0 sweep centerline (arc, then tangent).
+func sweep_distance_squared(point: Vector2, start: float, end: float) -> float:
+	var first := sample(start)
+	var last := sample(end)
+	var nearest := minf(point.distance_squared_to(Vector2(first.x, first.y)),
+		point.distance_squared_to(Vector2(last.x, last.y)))
+	if start < _arc_length:
+		var offset := point - _center
+		var phase := fposmod(_sign * (offset.angle() - _start_angle), TAU)
+		if phase >= start / _radius and phase <= minf(end, _arc_length) / _radius:
+			var radial_error := offset.length() - _radius
+			nearest = minf(nearest, radial_error * radial_error)
+	if end > _arc_length:
+		var along := clampf((point - _exit).dot(_heading), maxf(start - _arc_length, 0.0), end - _arc_length)
+		nearest = minf(nearest, point.distance_squared_to(_exit + _heading * along))
+	return nearest
+
+
+## 42A407–42A47B stores each frame increment before accumulating and clamping.
+func advance_distance(progress: float, elapsed: float, speed: float, stop_at: float) -> float:
+	var increment := _f32(_f32(elapsed) * _f32(speed))
+	var next := _f32(_f32(progress) + increment)
+	return minf(next, _f32(stop_at)) if is_finite(next) else progress
+
+
+## 48F420/490020 use the fixed ±267/±200 motion projection, not screen zoom.
+func project_base(world: Vector2) -> Vector2:
+	var sx := _f32(LATTICE_X * world.x - _f32(LATTICE_X * world.y))
+	var sy := _f32(LATTICE_Y * world.x + _f32(LATTICE_Y * world.y))
+	var u := _f32(sx * 534.0 / 1024.0)
+	var v := _f32(sy * 400.0 / 768.0)
+	return Vector2(_f32(VIEW_Y * u) * INV_VIEW_Y, v * INV_VIEW_Y)
+
+
+## 490480/48F510 keep the intermediate float stores; 423A40 truncates later.
+func unproject_base(point: Vector2) -> Vector2:
+	var sx := _f32(point.x * 1024.0 / 534.0)
+	var sy := _f32(_f32(point.y * VIEW_Y) * 768.0 / 400.0)
+	return Vector2((_f32(sx * LATTICE_Y) + sy * LATTICE_X) * 1.25,
+		(_f32(sy * LATTICE_X) - sx * LATTICE_Y) * 1.25)
 
 
 func _f32(value: float) -> float:

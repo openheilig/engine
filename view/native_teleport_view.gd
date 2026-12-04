@@ -1,106 +1,123 @@
 extends RefCounted
-
+## 84366F0/8436F4C steady orbit: radius30, height bias50 and size7.
 const Phase := preload("res://world/native_teleport_phase.gd")
-const ShadowProjection := preload("res://view/native_actor_shadow.gd")
 const Additive := preload("res://shaders/native_corpse_add.gdshader")
-const ENDPOINTS := {"source": 774, "target": 775}
-const COLORS := [Color(0x5566ffff), Color(0x6655ffff), Color(0x6666ffff), Color(0x5555ffff)]
-const UV := [Vector2(0, 1), Vector2(0, 0), Vector2(1, 1), Vector2(1, 0)]
-const QUAD := [0, 1, 2, 2, 1, 3]
+const PALETTE := [Color(0x5566ffff), Color(0x6655ffff), Color(0x6666ffff), Color(0x5555ffff)]
 
-var _spark: Texture2D
+const NativeProjection := preload("res://view/native_actor_shadow.gd")
+const Teleport := preload("res://world/native_positioned_teleport.gd")
+const ENDPOINTS := {"source": 774, "target": 775}
 var _material := ShaderMaterial.new()
-var _billboard := ShadowProjection.CAMERA.inverse()
+var _spark: ImageTexture
 var _points := PackedVector2Array()
 var _uv := PackedVector2Array()
-var _colors := PackedColorArray()
 var _indices := PackedInt32Array()
-var _orbit := PackedVector2Array()
-var _live: Dictionary[String, bool] = {}
-var _seen: Dictionary[String, bool] = {}
+var _colors := PackedColorArray()
+var _seeds := PackedVector2Array()
+var _x: Vector3
+var _y: Vector3
 
 
-func sync(view: SectorView, registry: ActorRegistry, textures: Sacred.Pak,
-		height_at: Callable, to_port: Callable) -> String:
+var _live := {}
+var _next := {}
+
+
+func sync(view: SectorView, registry: ActorRegistry, textures: Sacred.Pak, height_at: Callable, to_port: Callable) -> String:
 	if view == null or view.native_corpse_fx_target().has("error"): return ""
-	_seen.clear()
+	_next.clear()
 	for id: int in registry.ids():
 		var actor := registry.get_actor(id)
-		var spell: Variant = actor.native_runtime.get(GameSession.PositionedTeleport.ACTION)
-		if spell == null or spell["phase"].is_empty(): continue
-		if _spark == null and not _load_spark(textures):
-			return "Teleport FX requires its mounted spark texture"
+		var spell: Dictionary = actor.native_runtime.get(Teleport.ACTION, {})
+		if spell.is_empty() or spell["phase"].is_empty(): continue
+		if _spark == null:
+			var reason := mount(textures, NativeProjection.CAMERA.inverse())
+			if not reason.is_empty(): return reason
 		for endpoint: String in ENDPOINTS:
 			var raw: Vector2i = spell[endpoint]
 			var height: float = height_at.call(raw, 0)
 			if not is_finite(height): continue
-			var point := ShadowProjection.lattice_to_native(Vector2(raw))
+			var origin := NativeProjection.lattice_to_native(Vector2(raw))
 			var kind: int = ENDPOINTS[endpoint]
 			var key := "teleport:%d:%d" % [actor.native_reference, kind]
 			var age: float = spell.get("spark_age", 0.0)
-			_live[key] = true
-			var result := view.register_native_corpse_fx({"id": key, "type": kind,
-				"raw_position": raw, "support_ref": 0, "layer": 0, "phase_flags20": 0,
-				"position": Vector3(point.x, point.y, height), "age": age, "phase": spell["phase"]},
-				_draw, to_port)
+			var result := view.register_native_corpse_fx({"id": key, "type": kind, "raw_position": raw,
+				"support_ref": 0, "layer": 0, "phase_flags20": 0, "age": age,
+				"position": Vector3(origin.x, origin.y, height), "state": {"phase": spell["phase"], "age": age}},
+				draw, to_port)
 			if result.has("error"): return str(result["error"])
-			_seen[key] = true
+			_next[key] = true
 	for key: String in _live:
-		if not _seen.has(key): view.remove_native_corpse_fx(key)
+		if not _next.has(key): view.remove_native_corpse_fx(key)
 	var previous := _live
-	_live = _seen
-	_seen = previous
+	_live = _next
+	_next = previous
 	return ""
 
 
+
 func clear(view: SectorView) -> void:
+	if view == null:
+		return
 	for key: String in _live:
 		view.remove_native_corpse_fx(key)
 	_live.clear()
-	_seen.clear()
+	if typeof(_next) != TYPE_NIL:
+		_next.clear()
 
-
-func _load_spark(pak: Sacred.Pak) -> bool:
-	if pak == null: return false
+func mount(pak: Sacred.Pak, billboard: Basis) -> String:
 	var entry := Sacred.TextureFormat.find_model_texture(pak, Phase.SPARK)
 	var image := Sacred.TextureFormat.decode_texture(pak, entry, false) if entry >= 0 else null
-	if image == null: return false
+	if image == null or not billboard.is_finite(): return "Teleport FX needs its mounted RGB spark and camera basis"
 	_spark = ImageTexture.create_from_image(image)
 	_material.shader = Additive
+	_x = billboard.x * 7.0
+	_y = billboard.y * 7.0
 	_points.resize(Phase.PARTICLES * 4)
-	# shortcut: stable visual-only orbits until native particle RNG and detached sparks are known.
+	_uv.resize(_points.size())
+	_colors.resize(_points.size())
+	_indices.resize(Phase.PARTICLES * 6)
+	_seeds.resize(Phase.PARTICLES)
+	# shortcut: fixed presentation-only seed for the steady orbit, until the
+	# captured native particle RNG and rare detached sparks can be replayed.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 84366
 	for i in Phase.PARTICLES:
-		var angle := rng.randf_range(0.0, TAU)
-		var speed := rng.randf_range(0.5, 3.0)
-		_orbit.append(Vector2(angle, -speed if (rng.randi() & 1) != 0 else speed))
-		for uv: Vector2 in UV:
-			_uv.append(uv)
-			_colors.append(COLORS[i & 3])
-		for index: int in QUAD:
-			_indices.append(i * 4 + index)
-	return true
+		var v := i * 4
+		var t := i * 6
+		var color: Color = PALETTE[i & 3]
+		_seeds[i] = Vector2(rng.randf_range(0.0, TAU), rng.randf_range(0.5, 3.0) * (-1 if rng.randi() & 1 else 1))
+		_uv[v] = Vector2(0, 1)
+		_uv[v + 1] = Vector2(0, 0)
+		_uv[v + 2] = Vector2(1, 1)
+		_uv[v + 3] = Vector2(1, 0)
+		for j in 4: _colors[v + j] = color
+		_indices[t] = v
+		_indices[t + 1] = v + 1
+		_indices[t + 2] = v + 2
+		_indices[t + 3] = v + 2
+		_indices[t + 4] = v + 1
+		_indices[t + 5] = v + 3
+	return ""
 
 
-func _draw(item: RID, packet: Dictionary, project: Callable) -> Dictionary:
+func draw(item: RID, packet: Dictionary, project: Callable) -> Dictionary:
+	if _spark == null or not item.is_valid() or not project.is_valid():
+		return {"error": "Teleport FX needs its mounted spark and actual floor command"}
 	RenderingServer.canvas_item_clear(item)
-	var phase: PackedFloat32Array = packet["phase"]
+	var state: Dictionary = packet["state"]
+	var phase: PackedFloat32Array = state["phase"]
 	if phase[1] <= 0.0: return {"ok": true}
-	var origin: Vector3 = packet["position"]
-	var age: float = packet["age"]
-	var right := _billboard.x * 7.0
-	var up := _billboard.y * 7.0
+	var center: Vector3 = packet["position"]
+	var age: float = state["age"]
 	for i in Phase.PARTICLES:
-		var orbit := _orbit[i]
-		var angle := fposmod(age * orbit.y, phase[1])
-		var center := origin + Vector3(30.0 * cos(angle), 30.0 * sin(angle),
-			50.0 + sin(orbit.x + age) * phase[2])
-		var vertex := i * 4
-		_points[vertex] = project.call(center - right - up)
-		_points[vertex + 1] = project.call(center - right + up)
-		_points[vertex + 2] = project.call(center + right - up)
-		_points[vertex + 3] = project.call(center + right + up)
+		var seed := _seeds[i]
+		var angle := fposmod(age * seed.y, phase[1])
+		var point := center + Vector3(30.0 * cos(angle), 30.0 * sin(angle), 50.0 + sin(seed.x + age) * phase[2])
+		var v := i * 4
+		_points[v] = project.call(point - _x - _y)
+		_points[v + 1] = project.call(point - _x + _y)
+		_points[v + 2] = project.call(point + _x - _y)
+		_points[v + 3] = project.call(point + _x + _y)
 	RenderingServer.canvas_item_set_material(item, _material.get_rid())
 	RenderingServer.canvas_item_set_default_texture_filter(item, RenderingServer.CANVAS_ITEM_TEXTURE_FILTER_LINEAR)
 	RenderingServer.canvas_item_add_triangle_array(item, _indices, _points, _colors, _uv,

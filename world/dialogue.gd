@@ -17,12 +17,14 @@ var code := PackedByteArray()
 var vm := VM.new()
 ## Index zero is the native empty sentinel; definitions are 80-byte records.
 var definitions: Array[Dictionary] = []
+var startup_speakers: Dictionary[int, bool] = {}
 var texts: Array[Dictionary] = []
 var choices: Array[Dictionary] = []
 var last_error := ""
 var active_handle := ""
 var revision := 0
 var _checking: Dictionary[int, bool] = {}
+var _setting_up: Dictionary[int, bool] = {}
 var _depth := 0
 var owner_id := 0
 var active_definition := ""
@@ -61,6 +63,11 @@ func bootstrap(start) -> bool:
 		if op == VM.OP_DIALOG_DEF:
 			if not append_definition(start.code.slice(int(record["offset"]) + 4, int(record["offset"]) + int(record["length"]))):
 				return false
+		elif op == VM.OP_CREATE_NPC:
+			for arg: Array in args:
+				if arg[0] == 9:
+					startup_speakers[record["offset"]] = true
+					break
 		elif op in [65, VM.OP_SET_VAR, VM.OP_SET_VAR_BIT]:
 			if args.size() != 2 or int(args[0][0]) != 1 or int(args[1][0]) != 11:
 				return _fail("unsupported bootstrap variable operand")
@@ -76,6 +83,7 @@ func bootstrap(start) -> bool:
 		if int(record["op"]) in [VM.OP_DIALOG, VM.OP_GAME_ACTIVE]:
 			if not validate_record(record) or not vm._apply(record, host):
 				return false
+	# Underworld has no Ancaria quest 1 to select before its own hooks run.
 	if not table.has_quest(host.active_main_quest):
 		host.active_main_quest = -1
 	return true
@@ -277,39 +285,100 @@ func _resolve(key: String) -> String:
 		return resources.by_id(payload.to_int()) if payload.is_valid_int() else resources.by_name(payload)
 	return resources.by_name(key)
 
+## 82624BA owns the setup bit; setup does not activate the journal row.
+func setup_quest(quest: int, apply: bool) -> bool:
+	if not table.has_quest(quest): return _fail("setup quest %d absent" % quest)
+	var context: Dictionary = host.session.native_source_context
+	var completed_setup: Dictionary = context.get(host.QUEST_SETUP, {})
+	if completed_setup.has(quest): return true
+	if _setting_up.has(quest): return _fail("recursive quest setup %d" % quest)
+	var records: Array[Dictionary] = []
+	for slot in [Vectoren.H_ON_SETUP, Vectoren.H_TRIGGER]:
+		var hook: Dictionary = table.hook(quest, slot)
+		if hook.is_empty() or int(hook["length"]) == 0: continue
+		var body := vm.decode(code, int(hook["offset"]), int(hook["length"]))
+		if body.is_empty(): return _fail("malformed setup vector for quest %d" % quest)
+		for record: Dictionary in body: record["call_quest"] = quest
+		records.append_array(body)
+	_setting_up[quest] = true
+	var prepared := vm.prepare_records(records, host, PackedInt32Array(), _resolve_named_call)
+	_setting_up.erase(quest)
+	if not prepared["ok"]: return _fail(str(prepared["error"]))
+	if not apply: return true
+	completed_setup[quest] = true
+	context[host.QUEST_SETUP] = completed_setup
+	return vm.run_prepared(prepared["records"], host)
+
+
 ## StartQuest validates/runs Trigger, then OnEnter once. EndQuest runs OnExit
 ## only for a running quest; native completion is NOT a write to variable 03.
 func start_quest(quest: int) -> bool:
+	if host.is_failed(quest):
+		return _fail("restart of failed quest %d is unqualified" % quest)
 	if host.is_running(quest) or host.is_done(quest):
 		return true
-	if not _validate_quest(quest, true):
+	if not _validate_quest(quest, Vectoren.H_ON_ENTER):
 		return false
 	var trigger: Dictionary = table.hook(quest, Vectoren.H_TRIGGER)
 	if not trigger.is_empty() and not _run(trigger):
 		return false
 	host.mark_entered(quest)
+	# 0825E2F2 selects the new journal row before running its OnEnter.
+	host.activate_quest(quest)
 	var enter: Dictionary = table.hook(quest, Vectoren.H_ON_ENTER)
 	return _run(enter) if not enter.is_empty() else true
 
 func end_quest(quest: int) -> bool:
 	if not host.is_running(quest):
 		return true
-	if not _validate_quest(quest, false):
+	if not _validate_quest(quest, Vectoren.H_ON_EXIT):
 		return false
 	var exit: Dictionary = table.hook(quest, Vectoren.H_ON_EXIT)
 	if not exit.is_empty() and not _run(exit):
 		return false
 	host.mark_finished(quest)
+	# 825FFE2 -> cMSS 9:66, whose fanfare lane is only for quest IDs above 99.
+	if quest > 99:
+		host.effects.append({"kind": "QuestFanfare", "quest": quest})
 	return true
 
-func _validate_quest(quest: int, starting: bool) -> bool:
+func _loss_target(record: Dictionary) -> int:
+	var args: Array = record["args"]
+	var length := int(record.get("length", -1))
+	if args.size() == 1 and args[0][0] == 11 and length == 9:
+		var quest := int(args[0][1])
+		if table.has_quest(quest):
+			return quest
+	elif not args.is_empty() or length != 4:
+		return -1
+	# LGP 08298D44 falls back to the procedure's quest if lookup finds no target.
+	return current_quest if table.has_quest(current_quest) else -1
+
+
+func lose_quest(record: Dictionary) -> bool:
+	var quest := _loss_target(record)
+	if quest < 0 or (quest >= 2600 and quest <= 3599):
+		return _fail("unqualified LoseQuest target %d" % quest)
+	if not host.is_running(quest):
+		return true
+	var loss: Dictionary = table.hook(quest, Vectoren.H_ON_LOSE)
+	if not loss.is_empty() and not _run(loss):
+		return false
+	# LGP 0825FFE2 mode 0 runs OnLose before setting journal outcome 101.
+	host.failed[quest] = true
+	if host.active_side_quest == quest:
+		host.active_side_quest = -1
+	return true
+
+
+func _validate_quest(quest: int, hook_slot: int) -> bool:
 	if not table.has_quest(quest):
 		return _fail("quest %d absent" % quest)
 	if _checking.has(quest):
 		return _fail("recursive quest callback %d" % quest)
 	_checking[quest] = true
 	var ok := true
-	var hooks: Array = [Vectoren.H_TRIGGER, Vectoren.H_ON_ENTER] if starting else [Vectoren.H_ON_EXIT]
+	var hooks: Array = [Vectoren.H_TRIGGER, hook_slot] if hook_slot == Vectoren.H_ON_ENTER else [hook_slot]
 	for hook in hooks:
 		var procedure: Dictionary = table.hook(quest, hook)
 		if not procedure.is_empty() and not _preflight(procedure):
@@ -318,46 +387,73 @@ func _validate_quest(quest: int, starting: bool) -> bool:
 	_checking.erase(quest)
 	return ok
 
-func _preflight(procedure: Dictionary) -> bool:
+func _prepare_procedure(procedure: Dictionary) -> Dictionary:
 	if procedure.is_empty():
-		return _fail("procedure absent")
+		_fail("procedure absent")
+		return {"ok": false}
+	if _ordinary_dq_procedure(str(procedure.get("name", ""))):
+		_fail("ordinary WorkFunktion refuses " + str(procedure["name"]))
+		return {"ok": false}
 	var length := int(procedure["length"])
 	if length == 0:
-		return true
+		return {"ok": true, "records": []}
 	var records := vm.decode(code, int(procedure["offset"]), length)
 	if records.is_empty():
-		return _fail("procedure %s malformed" % procedure["name"])
+		_fail("procedure %s malformed" % procedure["name"])
+		return {"ok": false}
 	var previous_quest := current_quest
 	current_quest = int(table.procedure(str(procedure["name"])).get("quest", current_quest))
-	var selected := vm.reachable(records, host.named_variables(), host)
-	if not selected.get("ok", false):
-		current_quest = previous_quest
-		return _fail("%s: %s" % [procedure["name"], selected.get("error", "condition refused")])
-	var admitted := true
-	host.begin_script_validation()
-	for record: Dictionary in selected["records"]:
-		var op := int(record["op"])
-		if not VM.IMPLEMENTED.has(op):
-			admitted = _fail("%s executes unsupported opcode %d" % [procedure["name"], op])
-			break
-		if not validate_record(record):
-			if last_error.is_empty():
-				_fail("%s refuses operand for opcode %d" % [procedure["name"], op])
-			admitted = false
-			break
+	var prepared := vm.prepare_records(records, host, PackedInt32Array(), _resolve_named_call)
 	current_quest = previous_quest
-	host.end_script_validation()
-	return admitted
+	if not prepared["ok"] and last_error.is_empty():
+		_fail("%s: %s" % [procedure["name"], prepared.get("error", "condition refused")])
+	return prepared
+
+
+## Linux 825D7A2 and Windows Gold 46BA90 decline these names before
+## reading any bytecode, regardless of mode or the caller's actor.
+func _ordinary_dq_procedure(authored_name: String) -> bool:
+	var name := authored_name.to_lower()
+	return name.begins_with("dqtrgregion") or name.begins_with("dqstartregion") \
+		or name.begins_with("initrg") and (authored_name.contains("Pools") or authored_name.contains("(DQ_Quest)"))
+
+func _resolve_named_call(name: String) -> Dictionary:
+	var procedure: Dictionary = table.procedure(name)
+	if procedure.is_empty() or _ordinary_dq_procedure(procedure["name"]):
+		return {} # Native opcode22 ignores WorkFunktion's refusal/missing symbol.
+	var length := int(procedure["length"])
+	var records := vm.decode(code, int(procedure["offset"]), length)
+	return {"ok": length == 0 or not records.is_empty(), "records": records,
+		"quest": int(procedure["quest"]), "name": str(procedure["name"])}
+
+func _preflight(procedure: Dictionary) -> bool:
+	return _prepare_procedure(procedure)["ok"]
+
+func _run_named_event(procedure: Dictionary, actor_id: int) -> bool:
+	var previous_owner := owner_id
+	var previous_definition := current_definition
+	owner_id = actor_id
+	current_definition = ""
+	last_error = ""
+	var was_live: bool = host.source_live_births
+	if host.source_event_uses_live_births(procedure):
+		host.source_live_births = true
+	var ok := _run(procedure)
+	host.source_live_births = was_live
+	owner_id = previous_owner
+	current_definition = previous_definition
+	return ok
 
 func _run(procedure: Dictionary) -> bool:
 	if _depth >= 32:
 		return _fail("procedure recursion limit")
-	if not _preflight(procedure):
+	var prepared := _prepare_procedure(procedure)
+	if not prepared["ok"]:
 		return false
 	_depth += 1
 	var previous_quest := current_quest
 	current_quest = int(table.procedure(str(procedure["name"])).get("quest", current_quest))
-	var ok := vm.run(code, int(procedure["offset"]), int(procedure["length"]), host)
+	var ok := vm.run_prepared(prepared["records"], host)
 	_depth -= 1
 	current_quest = previous_quest
 	if not ok and last_error.is_empty():
@@ -368,7 +464,8 @@ func validate_record(record: Dictionary) -> bool:
 	var op := int(record["op"])
 	var args: Array = record["args"]
 	match op:
-		VM.OP_INC_VAR:
+		VM.OP_NPC_DIALOGUE: return host.daemon_unbound_dialogue(record)
+		VM.OP_INC_VAR, VM.OP_DEC_VAR:
 			return host.validate_inc_script_var(args)
 		VM.OP_NOP: return true
 		VM.OP_DIALOG_DEF:
@@ -377,27 +474,49 @@ func validate_record(record: Dictionary) -> bool:
 				return true
 		VM.OP_END_QUEST:
 			if args.is_empty() and table.has_quest(current_quest):
-				return _validate_quest(current_quest, false)
+				return host.is_failed(current_quest) or _validate_quest(current_quest, Vectoren.H_ON_EXIT)
 			# Native numeric operands resolve explicit quests; only absence
 			# uses the current procedure association (LGP 08298D44, ENG/RUS).
 			if args.size() == 1 and int(args[0][0]) == 11 and table.has_quest(int(args[0][1])):
 				var quest := int(args[0][1])
-				return _validate_quest(quest, false) if host.is_running(quest) else true
+				return _validate_quest(quest, Vectoren.H_ON_EXIT) if host.is_running(quest) else true
+		VM.OP_LOSE_QUEST:
+			var quest := _loss_target(record)
+			if quest < 0 or (quest >= 2600 and quest <= 3599):
+				return _fail("unqualified LoseQuest target %d" % quest)
+			return host.is_failed(quest) or host.is_done(quest) or _validate_quest(quest, Vectoren.H_ON_LOSE)
 		VM.OP_START_QUEST:
 			if args.size() == 1 and int(args[0][0]) == 11:
 				var quest := int(args[0][1])
+				if host.is_failed(quest):
+					return _fail("restart of failed quest %d is unqualified" % quest)
 				if host.is_running(quest) or host.is_done(quest):
 					return true
-				return _validate_quest(quest, true)
+				# This specific call is inside OnEnter30, after 30 is marked
+				# active. exit10's redundant StartQuest(30) cannot reenter it.
+				if quest == 30 and _checking.has(30) and current_quest == 10 \
+						and record.get("procedure") == "exit10" and record["offset"] == 1700689 \
+						and host.owns_class_opening("type_npc_vampirelady"):
+					return true
+				return _validate_quest(quest, Vectoren.H_ON_ENTER)
 		VM.OP_ACTIVATE_QUEST:
 			return args.size() == 1 and int(args[0][0]) == 11 and table.has_quest(int(args[0][1]))
 		VM.OP_GOLD:
-			if args.size() == 2 and int(args[0][0]) == 1 and int(args[1][0]) == 11 and str(args[0][1]).nocasecmp_to("hero") == 0 and host.session != null:
-				return true
+			return host.session != null and VM.hero_gold_operand(args)
 		VM.OP_DELETE_NPC:
+			if args.size() == 1 and args[0][0] == 1 and host.session != null \
+					and host.session.campaign == "underworld" \
+					and (args[0][1] == QuestCast.RITUAL_GATE or QuestCast.RITUAL_BARRIERS.has(args[0][1])):
+				return true
 			if args.size() == 1 and int(args[0][0]) == 1 and host.validate_delete_npc(str(args[0][1])):
 				return true
 		VM.OP_COMPASS_POS:
+			# 82A986A resolves tag1 in the named position table before reading the quest id.
+			if args.size() == 2 and args[0][0] == 1 and args[1][0] == 11:
+				var point: Vector2i = host.script_position(args[0][1])
+				if Rect2i(0, 0, 6400, 6400).has_point(point) and table.has_quest(args[1][1]):
+					record["compass_named_point"] = point
+					return true
 			if args.size() in [2, 3] and args.all(func(arg: Array) -> bool: return int(arg[0]) == 11) and table.has_quest(int(args[2][1]) if args.size() == 3 else current_quest):
 				return true
 		VM.OP_DIALOG_STATE:
@@ -405,9 +524,13 @@ func validate_record(record: Dictionary) -> bool:
 				return true
 			if args.size() == 2 and int(args[0][0]) == 1 and int(args[1][0]) == 11 and definition_index(str(args[0][1])) >= 0:
 				return true
+		VM.OP_CLEAR_SPEAKER:
+			return host.clear_script_speaker(record, false)
 		VM.OP_SOUND:
 			if args.size() == 1 and int(args[0][0]) == 1:
 				return true
+			if args.size() == 2 and args[0][0] == 1 and args[1][0] == 1:
+				return host.validate_actor_sound(str(args[1][1]))
 		VM.OP_DIALOG:
 			if args.size() == 1 and int(args[0][0]) == 1 and definition_index(str(args[0][1])) > 0:
 				return true
@@ -421,19 +544,46 @@ func validate_record(record: Dictionary) -> bool:
 		VM.OP_TRIGGER_PATCH:
 			return host.validate_trigger_patch(args)
 		VM.OP_TELEPORT:
-			return host.validate_teleport(args) and ((host.script_mode if _admission_modes.is_empty() else _admission_modes[-1]) & 1) != 0
+			return host.validate_teleport(args, ((host.script_mode if _admission_modes.is_empty() else _admission_modes[-1]) & 1) != 0)
 		VM.OP_ATTACK:
+			if args == QuestCast.DEMON_METEOR and host.session != null and host.session.campaign == "underworld" \
+					and ((host.script_mode if _admission_modes.is_empty() else _admission_modes[-1]) & 1) != 0:
+				return host.queue_demon_meteor(false)
+			if record.get("offset") == QuestCast.FORCED_DUEL_OFFSET:
+				return not _admission_modes.is_empty() and (_admission_modes[-1] & 1) != 0 \
+					and host.forced_duel(record, false)
+			if record.get("offset") == 471116:
+				return not _admission_modes.is_empty() and (_admission_modes[-1] & 1) != 0 \
+					and host.region19_attack(record, false)
+			if ((host.script_mode if _admission_modes.is_empty() else _admission_modes[-1]) & 1) == 0 \
+					and host.has_method("validate_positioned_attack") \
+					and ScriptVM.positioned_attack(args).size() == 3:
+				return host.validate_positioned_attack(record)
 			return ((host.script_mode if _admission_modes.is_empty() else _admission_modes[-1]) & 1) == 0 \
-				and host.validate_positioned_attack(record)
+				and host.script_attack(args, false)
+		VM.OP_USE_OBJECT:
+			return not _admission_modes.is_empty() and (_admission_modes[-1] & 1) != 0 \
+				and host.queue_region16_door(record, false)
 		VM.OP_ANIM_MODE, VM.OP_ANIM_MODE_INTERRUPT:
 			if args.is_empty() and host.session != null:
 				if not _admission_modes.is_empty():
 					_admission_modes[-1] |= 3 if record["op"] == VM.OP_ANIM_MODE_INTERRUPT else 1
 				return true
-		VM.OP_ACTOR_WAIT, VM.OP_ACTOR_ANIMATION:
-			var mode: int = host.script_mode if _admission_modes.is_empty() else _admission_modes[-1]
-			return (mode & 1) != 0 and (host.queue_actor_wait(args, false) if record["op"] == VM.OP_ACTOR_WAIT \
-				else host.queue_actor_animation(args, false))
+		VM.OP_DELETE_TIMER:
+			return host.session != null and args.size() == 1 and args[0][0] == 11 \
+				and SaveState._integer(args[0][1], 0, 0xfffffff)
+		VM.OP_CAST_EFFECT:
+			if args.size() == 5: return host.ritual_ground_effect(args, false)
+			return ((host.script_mode if _admission_modes.is_empty() else _admission_modes[-1]) & 1) != 0 \
+				and host.queue_ritual_effect(args, false)
+		VM.OP_SET_FOCUS:
+			return host.set_script_focus(args, false)
+		VM.OP_ACTOR_WAIT:
+			return ((host.script_mode if _admission_modes.is_empty() else _admission_modes[-1]) & 1) != 0 \
+				and host.queue_actor_wait(args, false)
+		VM.OP_ACTOR_ANIMATION:
+			return ((host.script_mode if _admission_modes.is_empty() else _admission_modes[-1]) & 1) != 0 \
+				and host.queue_actor_animation(args, false)
 		VM.OP_PLAY_MODE:
 			if host.session != null and (args.is_empty() or args.size() == 1 and int(args[0][0]) == 1 and not host.entry(str(args[0][1])).is_empty()):
 				if not _admission_modes.is_empty() and (args.is_empty() or (_admission_modes[-1] & 1) == 0):
@@ -456,6 +606,8 @@ func validate_record(record: Dictionary) -> bool:
 		VM.OP_SET_NPC_STATE:
 			if args.size() == 2 and int(args[0][0]) == 1 and int(args[1][0]) in [9, 10] and not host.entry(str(args[0][1])).is_empty():
 				return true
+			if args.size() == 2 and args[0][0] == 1 and args[1][0] == 3:
+				return host.set_script_facing(args, false)
 		VM.OP_CREATE_NPC:
 			var has_handle := false
 			var has_body := false
@@ -464,7 +616,7 @@ func validate_record(record: Dictionary) -> bool:
 				if int(arg[0]) == 2: has_body = true
 				if int(arg[0]) == 9 and definition_index(str(arg[1])) < 0:
 					return _fail("CreateNPC dialogue %s absent" % arg[1])
-			if has_handle and has_body: return true
+			if has_body and (has_handle or VM.anonymous_position_birth(args)): return true
 		_:
 			# Existing verified core handlers retain their convention.
 			return true
@@ -494,12 +646,15 @@ func snapshot() -> Dictionary:
 			"deleted": bool(entry.get("deleted", false)),
 			"bootstrap": bool(entry.get("bootstrap", false)),
 			"layer": int(entry.get("layer", 0))}
-	return {"definitions": states, "completed": host.completed.keys(), "quest_targets": targets,
+	var fragment := {"definitions": states, "completed": host.completed.keys(), "quest_targets": targets,
 		"cast_bindings": bindings, "script_vars": host.script_vars.duplicate(),
 		"book": host.lines.duplicate(true), "autosaves": host.autosaves,
 		"quest_info": host.last_quest_info, "source_state": _source_snapshot(),
 		"compass_selection":[host.active_main_quest,host.active_side_quest],
 		"presentation": _presentation_snapshot()}
+	if not host.failed.is_empty():
+		fragment["failed"] = host.failed.keys()
+	return fragment
 
 func _presentation_snapshot() -> Dictionary:
 	if active_definition.is_empty() or (texts.is_empty() and choices.is_empty()):
@@ -517,16 +672,21 @@ func _source_snapshot() -> Dictionary:
 	var commands: Array = []
 	for command: Dictionary in host.source_commands:
 		var saved := command.duplicate()
-		if command.has("cell"):
-			var cell: Vector2i = command["cell"]
-			saved["cell"] = [cell.x, cell.y]
+		for key: String in ["cell", "raw"]:
+			if command.has(key):
+				var xy: Vector2i = command[key]
+				saved[key] = [xy.x, xy.y]
 		commands.append(saved)
 	var triggers: Array = []
 	for record: Dictionary in host.base_triggers:
 		triggers.append(int(record["id"]))
+	var effects: Array = []
+	for effect: Dictionary in host.effects:
+		# A snapshot must never trigger a disk write when restored.
+		if effect.get("kind") != "MineAutosave": effects.append(effect.duplicate(true))
 	return {"mode": host.script_mode, "hero_definition": host.hero_definition,
 		"commands": commands, "base_triggers": triggers, "base_trigger_count": host.base_trigger_catalog.size(),
-		"effects": host.effects.duplicate(true)}
+		"effects": effects}
 
 func _validate_source(state: Variant, bindings: Dictionary) -> String:
 	if not state is Dictionary or state.size() != 6 or not _integer(state.get("mode")) \
@@ -550,26 +710,74 @@ func _validate_source(state: Variant, bindings: Dictionary) -> String:
 		for handle: String in bindings:
 			if handle.nocasecmp_to(command["handle"]) == 0:
 				binding = bindings[handle]
-		if binding.is_empty() or binding.get("deleted", true):
+		if (binding.is_empty() or binding.get("deleted", true)) \
+				and not (int(command["kind"]) == 14 and command["handle"] == "HERO"):
 			return "source actor task has no live cast identity"
 		var kind := int(command["kind"])
+		if kind == 14:
+			if command.size() != 3 or not command.get("sound") is String or not host.sound_supported(command["sound"]):
+				return "invalid saved cinematic sound task"
+			continue
+		if kind == 11:
+			if command.size() != 3 or command["handle"] != "res:17791" \
+					or not QuestCast.RITUAL_BARRIERS.has(command.get("barrier")):
+				return "invalid saved ritual barrier task"
+			continue
+		if kind == 13:
+			if command.size() != 3 or command["handle"] != "res:17791" \
+					or not _integer(command.get("selector")) or int(command["selector"]) not in [-1, -5, -2, -6, -3, -7]:
+				return "invalid saved ritual effect task"
+			continue
 		if kind == 2:
-			if command.size() != 3 or not command.get("target") is String or not bindings.has(command["target"]):
+			if command.has("deadline"):
+				if command.size() != 3 or command["handle"] != "res:17801" \
+						or not command["deadline"] is float or not is_finite(command["deadline"]) or command["deadline"] < 0.0:
+					return "invalid saved actor deadline"
+				continue
+			if command.size() != 3 or not command.get("target") is String or (not bindings.has(command["target"]) \
+					and not (command["target"] == "HERO" and command["handle"] == QuestCast.ANDUCAR \
+					and host.owns_class_opening("type_npc_daemonin"))):
 				return "invalid saved actor-idle barrier"
 			continue
 		if kind == 3:
+			if command.has("carry"):
+				if command.size() != 3 or command["handle"] != "res:17801" or command["carry"] != true \
+						or host.session.campaign != "underworld" or bindings.get("res:17790", {}).get("deleted", true):
+					return "invalid saved Vilya carry task"
+				continue
 			if command.size() != 4 or not SaveState._integer(command.get("motion"), 1, 254) \
 					or not command.get("started") is bool:
-				return "invalid saved actor animation task"
+				return "invalid saved creature animation task"
 			continue
 		if kind == 5:
 			if command.size() != 2: return "malformed task-mode terminator"
+		elif kind == 4:
+			if command.has("meteor"):
+				if command.size() != 3 or command["handle"] != "res:17801" or command["meteor"] != true:
+					return "invalid saved opening demon Meteor task"
+				continue
+			if command.size() != 3 or not _integer(command.get("offset")) \
+					or int(command["offset"]) != QuestCast.FORCED_DUEL_OFFSET \
+					or command["handle"] != QuestCast.FORCED_DUEL_ARGS[0][1] \
+					or not bindings.has(QuestCast.FORCED_DUEL_ARGS[1][1]):
+				return "saved attack task differs from the authored named FIFO command"
+		elif kind == 6:
+			if command.size() != 3 or not _integer(command.get("offset")) \
+					or int(command["offset"]) != QuestCast.REGION16_DOOR_COMMAND or command["handle"] != "res:17201":
+				return "saved NPC door task differs from the authored FIFO command"
 		elif kind in [1, 9]:
-			if command.size() != (7 if kind == 1 else 4) or not SaveState._pair(command.get("cell")):
+			var raw_task: bool = kind == 1 and command.has("raw")
+			if command.size() != (8 if raw_task else (7 if kind == 1 else 4)) or not SaveState._pair(command.get("cell")):
 				return "malformed source destination task"
 			for coordinate: Variant in command["cell"]:
 				if int(coordinate) <= 0 or int(coordinate) >= 6400:
 					return "source task coordinate outside supported world"
+			if raw_task:
+				var raw: Variant = command["raw"]
+				if not SaveState._pair(raw) or not SaveState._integer(raw[0], 0, 350000) \
+						or not SaveState._integer(raw[1], 0, 350000) \
+						or Movement.native_cell(Vector2i(raw[0],raw[1])) != Vector2i(command["cell"][0],command["cell"][1]):
+					return "raw group destination does not match its saved native cell"
 			if not _integer(command.get("layer")) or int(command["layer"]) < (-1 if kind == 1 else 0) or int(command["layer"]) > 15:
 				return "invalid source destination layer"
 			if kind == 1:
@@ -600,8 +808,21 @@ func _validate_effect(effect: Variant) -> bool:
 		if not value is String and not _integer(value):
 			return false
 	match effect["kind"]:
+		"Region19MorphSound":
+			return effect.size() == 4 and _integer(effect.get("ref")) and int(effect["ref"]) > 16 \
+				and _integer(effect.get("x")) and _integer(effect.get("y")) \
+				and Rect2i(0, 0, 6400, 6400).has_point(Movement.native_cell(Vector2i(effect["x"], effect["y"])))
 		"PlaySound":
 			return effect.size() == 2 and effect.get("name") is String and host.sound_supported(effect["name"])
+		"MusicControl":
+			return effect.size() == 2 and _integer(effect.get("value")) and int(effect["value"]) in [0, 1]
+		"CourtMusic":
+			return effect.size() == 2 and _integer(effect.get("id")) and int(effect["id"]) == 6503
+		"CourtJingle":
+			return effect.size() == 2 and _integer(effect.get("id")) and int(effect["id"]) == 6556
+		"QuestFanfare":
+			return effect.size() == 2 and _integer(effect.get("quest")) \
+				and int(effect["quest"]) > 99 and table.has_quest(int(effect["quest"]))
 		"ActorTaskMode":
 			return effect.size() == 4 and effect.get("event") == 19 and effect.get("subtype") == 3 and int(effect.get("value", -1)) in [0, 1]
 		"InfoPlayer":
@@ -635,6 +856,15 @@ func validate_snapshot(fragment: Dictionary) -> String:
 	for quest in fragment["completed"]:
 		if not _integer(quest) or not table.has_quest(int(quest)):
 			return "invalid completed dialogue quest"
+	var failed: Variant = fragment.get("failed", [])
+	if not failed is Array:
+		return "invalid failed quest state"
+	var seen_failed := {}
+	for quest: Variant in failed:
+		if not _integer(quest) or not table.has_quest(int(quest)) or seen_failed.has(int(quest)) \
+				or fragment["completed"].has(quest) or (int(quest) >= 2600 and int(quest) <= 3599):
+			return "invalid failed dialogue quest"
+		seen_failed[int(quest)] = true
 	for quest in fragment["quest_targets"]:
 		var target: Variant = fragment["quest_targets"][quest]
 		if not str(quest).is_valid_int() or not table.has_quest(int(quest)) or not target is Dictionary:
@@ -767,6 +997,9 @@ func restore(fragment: Dictionary) -> String:
 	host.completed.clear()
 	for quest in fragment["completed"]:
 		host.completed[int(quest)] = true
+	host.failed.clear()
+	for quest: Variant in fragment.get("failed", []):
+		host.failed[int(quest)] = true
 	host.quest_targets.clear()
 	for quest in fragment["quest_targets"]:
 		var target: Dictionary = fragment["quest_targets"][quest]
@@ -805,14 +1038,13 @@ func restore(fragment: Dictionary) -> String:
 		host.base_triggers.append(host.base_trigger_catalog[int(id)].duplicate())
 	host.source_commands.clear()
 	for command: Dictionary in source["commands"]:
-		var restored := {"handle": str(command["handle"]), "kind": int(command["kind"])}
-		match restored["kind"]:
-			2: restored["target"] = command["target"]
-			3: restored["motion"] = int(command["motion"])
-		if command.has("cell"):
-			restored["cell"] = Vector2i(int(command["cell"][0]), int(command["cell"][1]))
-		if command.has("started"): restored["started"] = bool(command["started"])
-		if command.has("layer"): restored["layer"] = int(command["layer"])
+		var restored := command.duplicate()
+		restored["kind"] = int(command["kind"])
+		for key: String in ["cell", "raw"]:
+			if command.has(key):
+				restored[key] = Vector2i(int(command[key][0]), int(command[key][1]))
+		for key: String in ["layer", "offset", "motion", "selector"]:
+			if command.has(key): restored[key] = int(command[key])
 		if command.has("attempts"):
 			restored["attempts"] = int(command["attempts"])
 			restored["origin"] = null if command["origin"] == null else [int(command["origin"][0]), int(command["origin"][1]), int(command["origin"][2])]
