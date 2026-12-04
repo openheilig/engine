@@ -11788,10 +11788,11 @@ func _porto_pursuit_door(actor: ActorState) -> Dictionary:
 	var actor_class := int(actor.native_runtime.get("class", -1))
 	var garrison := sector in [Vector2i(53, 39), Vector2i(53, 40)] \
 		and actor_class == 14 and actor.native_type in [260, 671]
+	var porto_trader := sector == Vector2i(49, 43) and actor_class == 14 and actor.native_type == 669
 	var doorless := (sector == Vector2i(51, 43) and actor_class == 14 and actor.native_type == 691) \
 		or (sector == Vector2i(53, 41) and ((actor_class == 8 and actor.native_type == 76) \
 			or (actor_class == 14 and actor.native_type == 671)))
-	if not actor.native_movement.positioned or not (garrison or doorless) or maxi(offset.x, offset.y) > 1 \
+	if not actor.native_movement.positioned or not (garrison or porto_trader or doorless) or maxi(offset.x, offset.y) > 1 \
 			or not campaign.is_empty() or start_class != START_CLASS or not _sector_visited.has(sector) \
 			or _content_identity.get("sha256") != "623e3d9a44eaf823f4af0f6d1ab3989921d60acb9ee4b984d9c4bde45845de3e" \
 			or sim.interior == null or sim.interior.triggers == null:
