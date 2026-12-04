@@ -40,6 +40,18 @@ func _exercise() -> void:
 			break
 	if not expect(foe != null, "installed sector produces a hostile Hornet Drone"): return
 	if not expect(s._refresh_actor_profile(foe).is_empty(), "the owned Hornet accepts its combat profile"): return
+	s._exit_ambient_sector(sector)
+	var cache: Dictionary = s.ambient.sectors[sector]
+	if not expect(cache["retained"].has(foe.id), "the living Hornet is retained on departure"): return
+	s._restore_ambient_sector(sector)
+	var others: Array = cache["retained"].duplicate()
+	others.erase(foe.id)
+	var stamp: int = cache["timestamp_ms"]
+	# Directed movement across a sector edge, as seen on the ordinary Porto route.
+	var raw := Movement.cell_center(Movement.native_cell(foe.native_movement.world_position) + Vector2i(Sacred.SECT, 0))
+	foe.native_movement.bind_native_position(raw, foe.facing)
+	foe.cell = Movement.world_to_cell(raw)
+	s._stamp_native_cell(foe)
 	var xp_before := s.hero_xp
 	foe.hp = 0
 	foe.native_runtime["hp_cache"] = 0
@@ -47,7 +59,14 @@ func _exercise() -> void:
 	var xp := s.hero_xp
 	if not expect(s.error.is_empty() and foe.native_reward_consumed and foe.native_generation_consumed and xp >= xp_before,
 		"the native death consumer commits the Hornet's reward and loot: " + s.error): return
-	s._exit_ambient_sector(sector)
+	if not expect(cache["retained"] == others and cache["timestamp_ms"] == stamp,
+			"only the dead roaming actor leaves its old sector's retained list"): return
+	s._restore_ambient_sector(sector)
+	if not expect(not s.ambient_actor_active(foe.id), "re-entering the old sector does not reactivate the corpse"): return
+	var pending := s.snapshot()
+	var error := s.restore(JSON.parse_string(JSON.stringify(pending)))
+	if not expect(error.is_empty() and s.snapshot() == pending, "the roaming corpse and reward restore before eviction: " + error): return
+	s._exit_ambient_sector(sector + Vector2i.RIGHT)
 	if not expect(s.registry.get_actor(foe.id) == null, "ambient sector departure evicts the dead Hornet"): return
 	var departed := s.snapshot()
 	var refusal := s.restore(JSON.parse_string(JSON.stringify(departed)))

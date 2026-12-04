@@ -8549,6 +8549,10 @@ func _consume_native_death(victim: ActorState, killer: ActorState) -> void:
 	victim.native_runtime.erase("confusion")
 	victim.native_death_consumed = true
 	victim.flags &= ~ActorState.FLAG_ALIVE
+	if _ambient_actor_ids.has(victim.id):
+		# A reactivated actor may die outside the sector that previously retained it.
+		for sector: Vector2i in ambient.sectors:
+			ambient.sectors[sector]["retained"].erase(victim.id)
 	victim.native_movement.state252 = 9
 	victim.native_movement.substate254 = 0
 	victim.native_runtime["flags176"] = int(victim.native_runtime["flags176"]) | 2
