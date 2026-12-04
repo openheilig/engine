@@ -27,8 +27,9 @@ still refuses before replacing live state.
 
 The mounted Quest 24 test covers both Prutuk party choices, the two Tuktuk trap
 boundaries, 17 barriers, companion transport and re-entry after save/load.
-The ordinary Dwarf route reached Jaraduk, accepted his Quest 13 reply and
-saved with Gargaduk marked. Ordinary travel to Quest 24 is not verified.
+The ordinary Dwarf route accepted Jaraduk's Quest 13 reply, cold-loaded that
+save, then chose the solo route at Gargaduk. The main-mine marker survives
+reload. Ordinary travel to Quest 24 is not verified.
 
 On Linux, ordinary inputs took the Seraphim from Porto to Treville. The
 `SergantTreville41` reply completed Quest 22 and pointed Quest 43 at Wilbur.
