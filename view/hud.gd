@@ -124,23 +124,22 @@ const PORTRAIT := [
 	{"sheet": "GUI_MAIN_02", "rect": Rect2i(0, 0, 95, 107), "at": Vector2i(932, 15)},
 ]
 
-## The two life gauges are complementary horizontal slices. LGP 858C520
-## leaves an eleven-row grey cap even at full health.
+## The life gauge uses complementary horizontal slices when damaged.
 ## `UI_CHR_HEALTH_02` -- x 96, NOT 95. Retail's own element table gives
 ## (96,0)-(191,107) and the one-pixel error is worth the note: aligning the two
 ## blocks at 95 shifts the empty ring against the full one, which invents a
 ## differing pixel at every edge in the art and drops the agreement with
 ## retail's frame from 97.3% to 87.5%.
 const RING_EMPTY := Rect2i(96, 0, 95, 107)
+const RING_TOP := 10
+const RING_BOTTOM := 102
 
 ## THE EXPERIENCE BAR -- the green ten-bead gauge under the portrait ring
 ## (rows 1038/1040/1171). Catalog elements 67 and 68 live on GUI_MAIN_02.
-## LGP 858DE1A places the track at screen (940,122) and the fill two rows
-## lower. These offsets use the existing portrait anchor at (932,15).
+## The track and fill share the observed screen position (942,124).
 const XP_TRACK := Rect2i(74, 123, 72, 9)
 const XP_FILL := Rect2i(0, 119, 73, 6)
-const XP_TRACK_AT := Vector2i(8, 107)
-const XP_FILL_AT := Vector2i(8, 109)
+const XP_AT := Vector2i(10, 109)
 const XP_BEADS := 10
 const XP_PITCH := 7
 
@@ -334,6 +333,8 @@ func _init(tex_pak) -> void:
 	if _ring_full != null:
 		_ring_empty = _blit(tex_pak, cache, PORTRAIT[0]["sheet"], RING_EMPTY,
 			PORTRAIT[0]["at"], false)
+		if _ring_empty != null:
+			_ring_empty.hide()
 	for a in ART_SLOTS:
 		_potion_rects.append(_blit(tex_pak, cache, ART_SHEET, a["rect"], a["at"]))
 	_wings(tex_pak, cache)
@@ -948,14 +949,16 @@ func set_health(frac: float) -> void:
 	_health_fraction = f
 	var rect: Rect2i = PORTRAIT[0]["rect"]
 	var at := _ring_anchor
-	var split := int(11.0 + (1.0 - f) * float(rect.size.y - 11))
-	_ring_full.visible = split < rect.size.y
-	if _ring_full.visible:
-		_slice(_ring_full, Rect2i(rect.position.x, rect.position.y + split,
-			rect.size.x, rect.size.y - split), Vector2i(at.x, at.y + split))
+	# Only rows 10 through 102 belong to the band. At full health draw the
+	# whole red block so its translucent edge blends directly with the world.
+	var split := 0 if f == 1.0 else RING_TOP + roundi((1.0 - f) * float(RING_BOTTOM + 1 - RING_TOP))
+	_slice(_ring_full, Rect2i(rect.position.x, rect.position.y + split,
+		rect.size.x, rect.size.y - split), Vector2i(at.x, at.y + split))
 	if _ring_empty != null:
-		_slice(_ring_empty, Rect2i(RING_EMPTY.position.x, RING_EMPTY.position.y,
-			RING_EMPTY.size.x, split), at)
+		_ring_empty.visible = split > 0
+		if _ring_empty.visible:
+			_slice(_ring_empty, Rect2i(RING_EMPTY.position.x, RING_EMPTY.position.y,
+				RING_EMPTY.size.x, split), at)
 
 
 ## Repoint one already-placed piece at a sub-rect of its own sheet.
@@ -1214,9 +1217,9 @@ func _layout_portrait_column() -> void:
 	if _mini_button != null:
 		_mini_button.position = Vector2(at + MINI_PLUS_AT)
 	if _xp_track != null:
-		_xp_track.position = Vector2(at + XP_TRACK_AT)
+		_xp_track.position = Vector2(at + XP_AT)
 	if _xp_fill != null:
-		_xp_fill.position = Vector2(at + XP_FILL_AT)
+		_xp_fill.position = Vector2(at + XP_AT)
 	if _horse_shoe != null:
 		_horse_shoe.position = Vector2(at + HORSE_AT)
 	if _horse_vhp != null:
@@ -1237,7 +1240,7 @@ func set_xp_fraction(frac: float) -> void:
 	_xp_fill.visible = lit > 0
 	if lit > 0:
 		_slice(_xp_fill, Rect2i(XP_FILL.position.x, XP_FILL.position.y, lit, XP_FILL.size.y),
-			_ring_anchor + XP_FILL_AT)
+			_ring_anchor + XP_AT)
 
 
 ## Mount state. On foot the shoe is the mount affordance; mounted, retail shows

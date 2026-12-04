@@ -120,19 +120,18 @@ func _init() -> void:
 	# plus the red rows cover the band exactly once, with no overlap and no
 	# gap. That is the property a wrong sign or an off-by-one breaks, and it is
 	# checkable without a frame.
-	for fixture in [[1.0, 11], [0.75, 35], [0.5, 59], [0.25, 83], [0.0, 107]]:
+	for fixture in [[1.0, 0], [0.75, 33], [0.5, 57], [0.25, 80], [0.0, 103], [1.0, 0]]:
 		var f: float = fixture[0]
 		var split: int = fixture[1]
 		hud.set_health(f)
 		var red := (hud._ring_full.texture as AtlasTexture).region as Rect2
-		expect(hud._ring_full.visible == (split < 107), "empty life ring must not draw a zero-height red slice")
-		if split < 107:
-			expect(int(red.position.y) == split and int(red.end.y) == 107 \
-				and hud._ring_full.position.y == 15 + split,
-				"at %.2f health the red slice starts at authored row %d" % [f, split])
-		var grey := (hud._ring_empty.texture as AtlasTexture).region as Rect2
-		expect(hud._ring_empty.visible and int(grey.end.y) == split,
-			"the grey cap stays visible and ends at row %d" % split)
+		expect(hud._ring_full.visible and int(red.position.y) == split and int(red.end.y) == 107 \
+			and hud._ring_full.position.y == 15 + split,
+			"at %.2f health the red slice starts at authored row %d" % [f, split])
+		expect(hud._ring_empty.visible == (split > 0), "the grey slice hides at full health")
+		if split > 0:
+			var grey := (hud._ring_empty.texture as AtlasTexture).region as Rect2
+			expect(int(grey.end.y) == split, "the grey slice meets the red slice")
 	# THE COMPOSITION BOUNDARY. Damage mutates ActorState, while Hud owns only
 	# pixels; main.gd must translate the focused actor's current/max HP into the
 	# fraction above. Testing Hud.set_health() alone cannot catch that wire being
@@ -144,13 +143,16 @@ func _init() -> void:
 	actor.hp_max = 100
 	app._sync_hud_health(actor)
 	var live_red := (hud._ring_full.texture as AtlasTexture).region as Rect2
-	var live_split := 83
+	var live_split := 80
 	expect(int(live_red.position.y) == live_split,
 		"main left the 25/100 actor's life ring at row %d, expected %d" % [
 			int(live_red.position.y), live_split])
 	app.free()
 	# Leave it where a fresh run finds it.
 	hud.set_health(1.0)
+	hud.set_xp_fraction(0.5)
+	expect(hud._xp_track.position == Vector2(942, 124) and hud._xp_fill.position == Vector2(942, 124),
+		"XP track and partial fill share the measured anchor")
 	hud.set_portrait_type(1, install)
 	var portrait := hud._portrait_rect.texture as AtlasTexture
 	expect(hud._portrait_rect.visible and portrait.region == Rect2(0, 0, 64.5, 71.5),
@@ -158,7 +160,7 @@ func _init() -> void:
 	var models := Sacred.Models.new(Sacred.Pak.new(install.path_join("pak/models.pak")))
 	var items := Sacred.Items.new(Sacred.Pak.new(install.path_join("pak/items.pak")))
 	var weapons := Sacred.Weapons.new(install.path_join("pak/weapon.pak"))
-	hud.set_weapon(models, tex, items, weapons, 7901)
+	hud.set_weapon(models, tex, items, weapons, 7901, 0, Vector4i.ZERO)
 	var sword := hud._weapon_render._view
 	if expect(sword != null, "the starting sword has a mounted HUD preview"):
 		var material := sword._mesh.get_surface_override_material(0) as ShaderMaterial
