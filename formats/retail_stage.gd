@@ -14,6 +14,11 @@ const DIRECTORIES := ["bin", "pak", "world", "scripts", "templates", "movie", "m
 const ROOT_FILES := ["sacred", "sacred.exe", "settings.cfg", "credits.txt", "credits2.txt"]
 # The vanilla Linux fingerprint includes this retail file; other dot paths are not importable.
 const PROFILE_METADATA := "scripts/us/.cvsignore"
+# Only the two stock exports from the Linux Gold disc, never a player's save directory.
+const BUNDLED_HERO_DIGESTS := {
+	"save/hero06.pax": "d66a82a06c1d935a5c83e0ff48b0e96cf6b7ddfae17adeb4b5b3cbbd408db392",
+	"save/hero07.pax": "63a064c23a61c93579c946af7840a449e4126c9ef5d2469840e056258aaacd57",
+}
 
 
 static func validate_runtime(path: String) -> String:
@@ -90,7 +95,7 @@ static func plan(document: Variant, free_bytes: int) -> Dictionary:
 			for i in part.length():
 				if part.unicode_at(i) < 32: return _error("Invalid relative path")
 		if (parts.size() == 1 and parts[0].to_lower() not in ROOT_FILES) \
-				or (parts.size() > 1 and parts[0].to_lower() not in DIRECTORIES):
+				or (parts.size() > 1 and parts[0].to_lower() not in DIRECTORIES and BUNDLED_HERO_DIGESTS.get(path) != row[2]):
 			return _error("Not a retail data path: " + path)
 		var key := path.to_lower()
 		if names.has(key) or directories.has(key): return _error("Colliding import path: " + path)

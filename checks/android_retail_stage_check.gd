@@ -79,6 +79,20 @@ func _init() -> void:
 	var portable: Dictionary = Stage.import_tree(source, destination)
 	expect(portable["ok"] and FileAccess.get_file_as_string(portable["path"].path_join(metadata)) == metadata_text,
 		"Android copies the same fingerprint input as desktop instead of silently changing profile identity")
+	for starter: String in ["save/hero06.pax", "save/hero07.pax"]:
+		var bytes := FileAccess.get_file_as_bytes(owned.path_join(starter))
+		_write(source.path_join(starter), bytes)
+		with_metadata["files"].append([starter, bytes.size(), FileAccess.get_sha256(source.path_join(starter))])
+	_write(source.path_join(Stage.MANIFEST), JSON.stringify(with_metadata).to_utf8_buffer())
+	var bundled: Dictionary = Stage.import_tree(source, destination)
+	if expect(bundled["ok"], "both stock Underworld heroes import from the owned Gold disc"):
+		for starter: String in ["save/hero06.pax", "save/hero07.pax"]:
+			expect(FileAccess.get_sha256(bundled["path"].path_join(starter)) == FileAccess.get_sha256(owned.path_join(starter)),
+				"the staged starter retains its original bytes: " + starter)
+	for row: Array in [["save/hero06.pax", 1, "x".sha256_text()], ["save/player.pax", 1, "x".sha256_text()]]:
+		var private_save := manifest.duplicate(true)
+		private_save["files"].append(row)
+		expect(not Stage.plan(private_save, 2_000_000_000)["ok"], "a modified starter or personal export is not game data")
 	_check_activation(Stage, root.path_join("activation-source"), save)
 	finish()
 

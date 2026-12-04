@@ -4,3 +4,7 @@ ts	id	event	commit	hash	note	result
 2026-12-04T17:18:49Z	resident-group-owner	run	6c8cfaf	b6b023087930791f	exit 0, 6 s	holds
 2026-12-04T18:02:02Z	android-profile-metadata	add	5a16378	21909015d15eefb3	Import copies the retail scripts/us/.cvsignore fingerprint input byte-for-byte; other dot paths remain refused.	unchecked
 2026-12-04T18:02:02Z	android-profile-metadata	run	5a16378	21909015d15eefb3	exit 0, 0.8 s	holds
+2026-12-04T18:25:05Z	resident-group-owner	run	2135594	bc6c192977067ac6	exit 0, 6.5 s	holds
+2026-12-04T18:25:12Z	resident-group-owner	sync	2135594	bc6c192977067ac6	Reviewed melee reposition on a changed support; the sector MakeGroup scope and its two-sector control are unchanged.	holds
+2026-12-04T18:25:12Z	android-profile-metadata	run	2135594	57554a55b8f60f5d	exit 0, 0.7 s	holds
+2026-12-04T18:25:13Z	android-profile-metadata	sync	2135594	57554a55b8f60f5d	Reviewed the separate stock export digest allowlist; hidden path admission still accepts only scripts/us/.cvsignore.	holds
