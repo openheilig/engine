@@ -24,12 +24,10 @@ func _exercise() -> void:
 	s.dialogue_runtime = dlg
 	var bound: String = preload("res://checks/native_item_fixture.gd").bind(s)
 	if not expect(bound.is_empty() and dlg.bootstrap(start), bound + dlg.last_error): return
-	# The opening ritual retires Vilya before Quest 11 creates the same handle.
-	if not expect(cast.delete_npc("res:17790"), "retire the opening cast before mounting the Quest 11 declarations"): return
-	var original_cast: Array = dlg.vm.decode(dlg.code, 59173, 54)
-	original_cast.append_array(dlg.vm.decode(dlg.code, 59232, 101))
-	if not expect(original_cast.size() == 3 and dlg.vm.run_prepared(original_cast, cast),
-			"mount the earlier authored Valor, Ssskrak and Vilya declarations"): return
+	# The ritual retires the opening handles before Quest 11 owns their replacements.
+	for handle: String in ["res:17790", "res:17801"]:
+		if not cast.entry(handle).is_empty() and not expect(cast.delete_npc(handle), "retire " + handle): return
+	if not expect(dlg.setup_quest(11, true), "mount authored Quest 11 setup: " + dlg.last_error): return
 	if not expect(dlg.setup_quest(12, true) and s.materialize_source_actors(12).is_empty(),
 			"mount the authored Lareniar quest: " + dlg.last_error + s.error): return
 	var opened := dlg.open("res:17795")
@@ -76,6 +74,13 @@ func _check_collection(s: GameSession) -> void:
 	var reason := s.restore(JSON.parse_string(JSON.stringify(accepted)))
 	if not expect(reason.is_empty() and s.snapshot() == accepted, "pending Glorb objective round-trips: " + reason): return
 	var forged := accepted.duplicate(true)
+	for entry: Dictionary in forged["cast"]:
+		if entry["handle"] == GameSession.DWARF_VALOR_GHOST_HANDLE:
+			entry["spawn_world"][0] += 1
+			break
+	if not expect(not s.restore(forged).is_empty() and s.snapshot() == accepted,
+			"forging Valor's birth after the Quest 11 transport refuses without replacing the pending objective"): return
+	forged = accepted.duplicate(true)
 	var world: Dictionary = ActorState.decode_source_data(forged["native_world"])
 	world["context"][QuestCast.GLORB_DROPS][0] = Vector3i(188, 1359, 100)
 	forged["native_world"] = var_to_bytes(world).hex_encode()

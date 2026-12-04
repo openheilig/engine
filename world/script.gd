@@ -527,10 +527,10 @@ func _select_records(recs: Array, host: Object, resolve_call: Callable, state: D
 				r["call_quest"] = scope["quest"]
 				r["procedure"] = scope["name"]
 			if op == OP_GROUP_DEAD and state["executes_records"] and host.has_method("group_dead"):
-				# The live roster is not shadowed across world-writing opcodes.
+				# GroupDead reads the live roster; queued presentation does not change it.
 				for previous: Dictionary in out:
 					if previous["op"] not in [OP_NOP, OP_SET_VAR, OP_INC_VAR, OP_DEC_VAR,
-							OP_SET_VAR_BIT, OP_RESET_VAR_BIT, OP_QUEST_BOOK, OP_SET_QUEST_INFO]:
+							OP_SET_VAR_BIT, OP_RESET_VAR_BIT, OP_QUEST_BOOK, OP_SET_QUEST_INFO, OP_INFO_PLAYER]:
 						refused_op = op
 						return "GroupDead follows an unshadowed world write"
 				var stop: int = host.group_dead(r)
