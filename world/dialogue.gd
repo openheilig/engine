@@ -425,10 +425,15 @@ func validate_record(record: Dictionary) -> bool:
 		VM.OP_ATTACK:
 			return ((host.script_mode if _admission_modes.is_empty() else _admission_modes[-1]) & 1) == 0 \
 				and host.validate_positioned_attack(record)
-		VM.OP_ANIM_MODE:
+		VM.OP_ANIM_MODE, VM.OP_ANIM_MODE_INTERRUPT:
 			if args.is_empty() and host.session != null:
-				if not _admission_modes.is_empty(): _admission_modes[-1] |= 1
+				if not _admission_modes.is_empty():
+					_admission_modes[-1] |= 3 if record["op"] == VM.OP_ANIM_MODE_INTERRUPT else 1
 				return true
+		VM.OP_ACTOR_WAIT, VM.OP_ACTOR_ANIMATION:
+			var mode: int = host.script_mode if _admission_modes.is_empty() else _admission_modes[-1]
+			return (mode & 1) != 0 and (host.queue_actor_wait(args, false) if record["op"] == VM.OP_ACTOR_WAIT \
+				else host.queue_actor_animation(args, false))
 		VM.OP_PLAY_MODE:
 			if host.session != null and (args.is_empty() or args.size() == 1 and int(args[0][0]) == 1 and not host.entry(str(args[0][1])).is_empty()):
 				if not _admission_modes.is_empty() and (args.is_empty() or (_admission_modes[-1] & 1) == 0):
@@ -548,6 +553,15 @@ func _validate_source(state: Variant, bindings: Dictionary) -> String:
 		if binding.is_empty() or binding.get("deleted", true):
 			return "source actor task has no live cast identity"
 		var kind := int(command["kind"])
+		if kind == 2:
+			if command.size() != 3 or not command.get("target") is String or not bindings.has(command["target"]):
+				return "invalid saved actor-idle barrier"
+			continue
+		if kind == 3:
+			if command.size() != 4 or not SaveState._integer(command.get("motion"), 1, 254) \
+					or not command.get("started") is bool:
+				return "invalid saved actor animation task"
+			continue
 		if kind == 5:
 			if command.size() != 2: return "malformed task-mode terminator"
 		elif kind in [1, 9]:
@@ -792,6 +806,9 @@ func restore(fragment: Dictionary) -> String:
 	host.source_commands.clear()
 	for command: Dictionary in source["commands"]:
 		var restored := {"handle": str(command["handle"]), "kind": int(command["kind"])}
+		match restored["kind"]:
+			2: restored["target"] = command["target"]
+			3: restored["motion"] = int(command["motion"])
 		if command.has("cell"):
 			restored["cell"] = Vector2i(int(command["cell"][0]), int(command["cell"][1]))
 		if command.has("started"): restored["started"] = bool(command["started"])

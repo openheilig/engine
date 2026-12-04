@@ -40,6 +40,7 @@ func _exercise() -> void:
 	session.dialogue_runtime = dialogue
 	var bound: String = preload("res://checks/native_item_fixture.gd").bind(session)
 	if not expect(bound.is_empty() and dialogue.bootstrap(start), "original Underworld bootstrap and world: " + bound + dialogue.last_error): return
+	_check_vilya_queue(session, dialogue)
 	cast.source_live_births = true
 	var birth := dialogue.vm.decode(dialogue.code, BIRTH, dialogue.code.decode_u16(BIRTH + 2))
 	var prepared := dialogue.vm.prepare_records(birth, cast)
@@ -93,3 +94,41 @@ func _exercise() -> void:
 			and scatter.x <= 120 and scatter.y <= 120),
 		"the cold original Underworld CPOS cast emits three native rank1 drops around its captured point")
 	print("Underworld type203 level ", actor.native_profile["level"], " cast target ", expected, " drops ", flights.size())
+
+
+func _check_vilya_queue(session: GameSession, dialogue: RefCounted) -> void:
+	var cast := session.quest_log
+	var vilya := cast.entry("res:17790")
+	if not expect(not vilya.is_empty(), "mounted startup declares Vilya"): return
+	var birth := session._materialize_source_entry(vilya, false)
+	if not expect(birth.is_empty(), "materialize the authored Vilya: " + birth): return
+	var id := int(vilya["actor_id"])
+	var proc: Dictionary = dialogue.table.procedure("Dialog:vilya_dankt_held")
+	var records: Array[Dictionary] = []
+	for row: Dictionary in dialogue.vm.decode(dialogue.code, proc["offset"], proc["length"]):
+		if row["op"] in [ScriptVM.OP_ANIM_MODE_INTERRUPT, ScriptVM.OP_ACTOR_ANIMATION, ScriptVM.OP_ACTOR_WAIT]:
+			records.append(row)
+	var before := session.snapshot()
+	var plan: Dictionary = dialogue.vm.prepare_records(records, cast)
+	if not expect(records.size() == 7 and plan.get("ok", false) and session.snapshot() == before \
+			and dialogue.vm.run_prepared(plan["records"], cast) and cast.source_commands.size() == 6,
+			"Vilya's authored cinematic task records stage without side effects, then enqueue six tasks"): return
+	session._after_source_tick()
+	var actor := session.registry.get_actor(id)
+	if not expect(actor.native_motion.queued == 177 and cast.source_commands[0]["started"],
+			"Vilya starts the first one-shot before advancing the FIFO"): return
+	var saved := JSON.parse_string(JSON.stringify(session.snapshot())) as Dictionary
+	var restore := session.restore(saved)
+	if not expect(restore.is_empty(), "restore the in-flight animation: " + restore): return
+	actor = session.registry.get_actor(id)
+	var serial := actor.native_motion.control_serial
+	session._after_source_tick()
+	expect(actor.native_motion.control_serial == serial and cast.source_commands.size() == 6,
+		"cold resume does not restart the first clip or skip its barrier")
+	for i in 1200:
+		actor.native_motion.advance(1.0 / 60.0)
+		session._after_source_tick()
+		if cast.source_commands.is_empty(): break
+	expect(cast.source_commands.is_empty() and actor.native_motion.active != 177,
+		"Vilya's one-shots and barriers drain in order and return to idle")
+	cast.set_play_mode([])

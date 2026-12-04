@@ -97,6 +97,9 @@ const OP_SPAWN_VALUES := 100
 const OP_TELEPORT := 46
 const OP_RESET_VAR_BIT := 69
 const OP_ANIM_MODE := 88
+const OP_ANIM_MODE_INTERRUPT := 134
+const OP_ACTOR_WAIT := 90
+const OP_ACTOR_ANIMATION := 91
 const OP_PLAY_MODE := 89
 const OP_ATTACK := 92
 const OP_DIALOG := 95
@@ -133,6 +136,8 @@ const IMPLEMENTED := {
 	OP_DIALOG_DEF: "DialogDefinition",
 	OP_DELETE_TRIGGER: "DelBaseTrigger", OP_TELEPORT: "Teleport",
 	OP_RESET_VAR_BIT: "ResetVarBit", OP_ANIM_MODE: "SetAnimMode",
+	OP_ANIM_MODE_INTERRUPT: "SetAnimModeInterrupt", OP_ACTOR_WAIT: "ActorWait",
+	OP_ACTOR_ANIMATION: "ActorAnimation",
 	OP_PLAY_MODE: "SetPlayMode", OP_DIALOG: "Dialog",
 	OP_ATTACK: "Attack",
 	OP_GAME_ACTIVE: "GameActive", OP_INFO_PLAYER: "InfoPlayer",
@@ -171,6 +176,8 @@ const HOST_METHOD := {
 	OP_DIALOG_DEF: "define_dialogue",
 	OP_DELETE_TRIGGER: "delete_base_trigger", OP_TELEPORT: "script_teleport",
 	OP_RESET_VAR_BIT: "reset_var_bit", OP_ANIM_MODE: "set_anim_mode",
+	OP_ANIM_MODE_INTERRUPT: "set_anim_mode", OP_ACTOR_WAIT: "queue_actor_wait",
+	OP_ACTOR_ANIMATION: "queue_actor_animation",
 	OP_PLAY_MODE: "set_play_mode", OP_DIALOG: "request_dialogue",
 	OP_ATTACK: "script_attack",
 	OP_GAME_ACTIVE: "game_active", OP_INFO_PLAYER: "info_player",
@@ -388,7 +395,7 @@ func decode(code: PackedByteArray, offset: int, length: int) -> Array[Dictionary
 			args = []
 		else:
 			args = _args(code, p + 4, p + l, op in [OP_IF, OP_ELSEIF, OP_CREATE_TRIGGER,
-				OP_FILL_SECTOR, OP_SPAWN_VALUES, OP_ATTACK])
+				OP_FILL_SECTOR, OP_SPAWN_VALUES, OP_ATTACK, OP_ACTOR_WAIT])
 		if args == null:
 			return []
 		var record := {"op": op, "args": args, "offset": p, "length": l}
@@ -692,6 +699,12 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 			return host.script_attack(a, true, rec.get("positioned_packet", {}))
 		OP_RESET_VAR_BIT:
 			return host.reset_var_bit(str(a[0][1]), int(a[1][1]))
+		OP_ANIM_MODE_INTERRUPT:
+			return host.set_anim_mode(true)
+		OP_ACTOR_WAIT:
+			return host.queue_actor_wait(a, true)
+		OP_ACTOR_ANIMATION:
+			return host.queue_actor_animation(a, true)
 		OP_ANIM_MODE:
 			return host.set_anim_mode()
 		OP_PLAY_MODE:

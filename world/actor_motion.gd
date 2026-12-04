@@ -443,6 +443,20 @@ func _replace(motion: int, argument: float, repetitions: int = 10000) -> void:
 	active_identity = _new_identity()
 	generation += 1
 
+func start_script_animation(motion: int) -> bool:
+	if _clip(motion).is_empty(): return false
+	if active == 0:
+		_replace(motion, 1.0, 1)
+	else:
+		_blend(motion, 0.25, 1.0, 1)
+	return true
+
+
+func script_animation_finished(motion: int) -> bool:
+	if queued == motion: return false
+	return active != motion or active_time >= float(_clip(motion)["duration"])
+
+
 func _blend(motion: int, nominal: float, argument: float, repetitions: int = 10000,
 		delay: float = -1.0, identity: int = 0, refresh_active: bool = true) -> void:
 	# LGP 00018.c:32180-32183 stores the quotient/cap to float32,

@@ -435,10 +435,45 @@ func delete_base_trigger(args: Array) -> bool:
 			base_triggers.remove_at(i)
 	return true
 
-func set_anim_mode() -> bool:
-	script_mode |= 1
+func set_anim_mode(interrupt := false) -> bool:
+	script_mode |= 3 if interrupt else 1
+	if interrupt and session != null and not source_commands.any(func(task: Dictionary) -> bool:
+		return str(task["handle"]).nocasecmp_to("HERO") == 0):
+		var hero: ActorState = session.registry.get_actor(session.player_id)
+		if hero != null:
+			if hero.native_movement.state252 != 0: session._stop_talk_movement()
+			if int(hero.native_runtime.get("state336", 0)) != 0: session.cancel_attack(hero.id)
 	effects.append({"kind": "ActorTaskMode", "event": 19, "subtype": 3, "value": 1})
 	return true
+
+func queue_actor_animation(args: Array, apply: bool) -> bool:
+	if session == null or args.size() not in [2, 3] or args[0][0] != 1 \
+			or args[1][0] != 11 or not args[1][1] is int or args[1][1] < 1 or args[1][1] > 254 \
+			or (args.size() == 3 and (args[2][0] != 11 or not args[2][1] is int)):
+		return false
+	var owner := entry(str(args[0][1]))
+	if owner.is_empty() or owner.get("deleted", true): return false
+	var actor: ActorState = session.registry.get_actor(int(owner.get("actor_id", 0)))
+	if not session._native_alive(actor) or actor.native_motion == null \
+			or actor.native_motion.descriptor(args[1][1]).is_empty(): return false
+	if apply:
+		if (script_mode & 1) == 0: return false
+		source_commands.append({"handle": owner["handle"], "kind": 3, "motion": args[1][1], "started": false})
+	return true
+
+
+func queue_actor_wait(args: Array, apply: bool) -> bool:
+	if session == null or args.size() != 3 or args[0][0] != 1 or args[1][0] != 1 or args[2] != [92, 0]:
+		return false
+	var owner := entry(str(args[0][1]))
+	var target := entry(str(args[1][1]))
+	if owner.is_empty() or target.is_empty() or owner.get("deleted", true) or target.get("deleted", true):
+		return false
+	if apply:
+		if (script_mode & 1) == 0: return false
+		source_commands.append({"handle": owner["handle"], "kind": 2, "target": target["handle"]})
+	return true
+
 
 func set_play_mode(args: Array) -> bool:
 	if not args.is_empty() and (script_mode & 1) != 0:

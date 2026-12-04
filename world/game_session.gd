@@ -442,6 +442,23 @@ func _after_source_tick() -> void:
 								complete = true # Native FIFO retires a stationary retry, not a successful walk.
 							else:
 								command["attempts"] = 0
+			2:
+				var target := registry.get_actor(int(quest_log.entry(command["target"]).get("actor_id", 0)))
+				complete = not _native_alive(target) or (target.native_movement.state252 == 0 \
+					and int(target.native_runtime.get("state336", 0)) == 0 \
+					and not quest_log.source_commands.any(func(task: Dictionary) -> bool:
+						return task["kind"] == 3 and task["started"] and task["handle"] == command["target"]))
+			3:
+				if not _native_alive(actor):
+					complete = true
+				elif actor.native_motion == null or actor.native_motion.descriptor(command["motion"]).is_empty():
+					error = "source animation lost its authored clip"
+				elif not command["started"]:
+					command["started"] = actor.native_motion.start_script_animation(command["motion"])
+				else:
+					complete = actor.native_motion.script_animation_finished(command["motion"])
+					if complete and actor.native_motion.active == command["motion"]:
+						error = actor.native_motion.enter_native_idle()
 			9:
 				if sim.interior == null:
 					error = "queued source teleport requires mounted authored support"
