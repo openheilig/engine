@@ -1,15 +1,13 @@
-# Development source snapshot — 2026-11-28
+# Development status
 
-This is a source update, not a release, a retail-parity certificate, or a bundled game.
-The engine requires your legally obtained Sacred Gold installation. Bundled retail
-assets, converted media, saves, traces and analysis databases are not included.
-See the [gallery capture notes](screenshots/README.md) for desktop and private
-Android build provenance.
+The [November 28 gallery](screenshots/README.md) records the exact builds
+shown. The route and device results below describe later qualification work;
+they do not imply a release.
 
 ## Running
 
-Godot 4.7, Linux and Forward+/Vulkan are the exercised environment. From this
-checkout, import the authored project and launch with an explicit owned install:
+The launcher requires Godot 4.7.2 stable. Linux gameplay has been exercised
+with Forward+/Vulkan. Import the project, then pass the owned install:
 
 ```sh
 godot --headless --editor --path . --import
@@ -21,6 +19,23 @@ caches and engine-owned saves live under Godot's `user://`, not the source tree.
 Other operating systems/rendering backends are not qualified by the Linux checks.
 
 ## Current playable reach
+
+The mounted Underworld Quest 12 fixture originally refused its own save
+because it created the Valor cast without running Quest 11 setup. The corrected
+fixture runs that setup and preserves the immutable cast origin. A forged origin
+still refuses before replacing live state.
+
+The mounted Quest 24 test covers both Prutuk party choices, the two Tuktuk trap
+boundaries, 17 barriers, companion transport and re-entry after save/load.
+The ordinary Dwarf route has not reached Jaraduk, so these checks do not prove
+the route from Quest 13 to Quest 24.
+
+On Linux, ordinary input completed a Porto purchase and crossed the southwest
+road. Treville, Wilbur and the court remain open. On the OPPO CPH2791
+(Mobile/Vulkan), touch started Bronze Seraphim and Dwarf campaigns, and the
+Dwarf crossed the ritual portal and saved alive in Quest 11. A Porto save made
+the Linux → Android → Linux round trip with quest flags, gold and all four
+hero-owned item records intact. Neither campaign ending is verified.
 
 - Bounded Seraphim opening: movement, ordinary NPC approach/dialogue, quest
   progression, source-driven encounters, combat, generated loot and equipment.
@@ -66,14 +81,13 @@ Other operating systems/rendering backends are not qualified by the Linux checks
   keyboard and controller navigation still show the focused choice.
 - The dialogue atlas preserves the original bitmap colors in zero-alpha
   texels so filtered glyph edges use retail's luminance.
-- The portrait overlays complementary native life-gauge slices; the grey
-  cap remains visible at full health.
+- The portrait life gauge has bounded full, partial and empty states. The HUD
+  check also covers returning from partial health to full health.
 - Portrait sprites sample the inclusive native atlas bounds and far-edge
   half-texel bias.
 - Ordinary item previews use the native unlit texture pass, independent of
   world daylight.
-- The experience gauge's track and fill use their separate native portrait
-  offsets.
+- The experience track and its partial fill share the same screen anchor.
 - The taskbar sundial uses the native linear filter for the disc and mask.
 - The owned gameplay cursor is drawn into the game frame; platform windows
   keep the OS cursor.
@@ -88,14 +102,23 @@ Other operating systems/rendering backends are not qualified by the Linux checks
 - Sector streaming, source-keyed texture caches, shared model decoders/textures/
   clips, bounded rig construction and off-screen pose culling.
 
-The custom OpenHeilig menu-art experiments were discarded and are not included.
+The checkout contains widescreen menu art. It also contains Armalion-specific
+readers and checkpoint checks; those checks do not qualify either full prerelease.
 
 ## Verification and reproduction
 
-The maintained headless batch has 135 passing checks and two explicit expected
-refusals for additional owned fixtures. The graphical UI, script-presentation and
-recovery-glow checks also pass. These are component/integration results, not
-exhaustive campaign coverage or a native reference comparison.
+On December 4, the corrected `underworld_glorb_check`,
+`underworld_guard_class_check` and `save_restore_check` passed. The original
+public baseline `6c8cfaf` failed the Quest 12 fixture as noted above.
+The latest four-pair Linux Gold comparison with the owned FreeType cache
+admitted all four 1024×768 Bronze Seraphim pairs. HP, support and motion matched
+at all four; the two middle hero positions differed by `(1,2)` native units
+and every pair had unmasked RGB differences. Exact frame equality remains open.
+
+The November 28 run recorded 135 passing headless checks, two expected refusals
+that needed additional owned fixtures, and three passing graphical checks.
+Those are historical results, not a pass count for the current tree. To check a
+specific change, select its owning check and its caller rather than quoting that total.
 
 Supply a writable artifact directory outside both checkout and owned install:
 
@@ -118,10 +141,11 @@ See `checks/README.md` and individual check headers for each input contract.
   sector entry and some simulation work can stall. Deferred rigs may appear a
   few frames after entry. Frame sampling now separates wall-clock intervals
   from capped engine deltas and reports memory/process provenance.
-- Backpack positions are recomputed rather than persisted. Complete grid
-  capacity/rearrangement, tabs, sockets, gold and clicked-slot behavior remain open.
-- World-map annotations, menu audio/effects, character selection, additional
-  campaign/class behavior and Irritation visuals/behavior remain incomplete.
+- Backpack anchors persist through Save/Load. The inventory checks cover legacy
+  anchor migration, overlapping-anchor refusal and selected equipment slots.
+  Complete socket, tab, gold and class-specific behavior remains unverified.
+- The title menu selects the owned menu track. Complete audible mixing, world-map
+  annotations, character selection, campaign branches and Irritation effects still need comparison.
 - Multiplayer, retail world-save interchange and executable mods are not supported.
 - For the LGP reference, generate the
   [owned FreeType cache](https://github.com/openheilig/tools/tree/main/formats#lgp-dialogue-metrics-and-glyphs)
