@@ -28,8 +28,9 @@ still refuses before replacing live state.
 The mounted Quest 24 test covers both Prutuk party choices, the two Tuktuk trap
 boundaries, 17 barriers, companion transport and re-entry after save/load.
 The ordinary Dwarf route accepted Jaraduk's Quest 13 reply, cold-loaded that
-save, then chose the solo route at Gargaduk. The main-mine marker survives
-reload. Ordinary travel to Quest 24 is not verified.
+save, then chose the solo route at Gargaduk. Walking to the main mine closed
+Quest 13 and started Quest 14; the hero saved alive at the entrance. Ordinary
+travel to Quest 24 is not verified.
 
 On Linux, ordinary inputs took the Seraphim from Porto to Treville. The
 `SergantTreville41` reply completed Quest 22 and pointed Quest 43 at Wilbur.
@@ -150,8 +151,10 @@ See `checks/README.md` and individual check headers for each input contract.
 - Backpack anchors persist through Save/Load. The inventory checks cover legacy
   anchor migration, overlapping-anchor refusal and selected equipment slots.
   Complete socket, tab, gold and class-specific behavior remains unverified.
-- The title menu selects the owned menu track. Complete audible mixing, world-map
-  annotations, character selection, campaign branches and Irritation effects still need comparison.
+- On Linux, the title menu played track 6700 and delivered audio through
+  PulseAudio. Combat and ambience mixing and timing against retail remain
+  unverified. World-map annotations, character selection, campaign branches
+  and Irritation effects still need comparison.
 - Multiplayer, retail world-save interchange and executable mods are not supported.
 - For the LGP reference, generate the
   [owned FreeType cache](https://github.com/openheilig/tools/tree/main/formats#lgp-dialogue-metrics-and-glyphs)
