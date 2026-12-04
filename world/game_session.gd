@@ -7282,6 +7282,8 @@ func request_attack(target_id: int) -> Dictionary:
 	var source := registry.get_actor(player_id)
 	if source == null or target == null or not _native_alive(source) or not _native_alive(target) or not is_hostile(target_id):
 		return {"ok": false, "error": "attack needs live source-hostile actor identities"}
+	if source.native_motion != null and source.native_motion.weapon_mode == 13:
+		return {"ok": false, "error": "Targeted pistol fire is not supported. Equip a melee weapon to attack this enemy."}
 	_bind_sim_hooks()
 	var reason := _refresh_actor_profile(source)
 	if reason == "": reason = _refresh_actor_profile(target)

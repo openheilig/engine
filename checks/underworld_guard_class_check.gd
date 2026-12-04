@@ -49,6 +49,10 @@ func _exercise() -> void:
 	expect(fresh._actor_by_source_reference(refs[0]).native_runtime["flags500"] == 0x400001
 			and fresh._actor_by_source_reference(refs[1]).native_runtime["flags500"] == 1,
 			"sight consumes only its own flag, not tag18's low word")
+	var before_attack := fresh.snapshot()
+	var attack := fresh.request_attack(fresh._actor_by_source_reference(refs[0]).id)
+	expect(hero.native_motion.weapon_mode == 13 and not attack["ok"] and fresh.snapshot() == before_attack,
+		"targeted pistol attack refuses before installing an impossible melee command")
 	print("underworld-guard-class\tOnEnter_command256=2")
 	var control := dialogue.vm.decode(dialogue.code, 87983, 44)
 	var plan := dialogue.vm.prepare_records(control, cast)

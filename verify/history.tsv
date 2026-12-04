@@ -8,3 +8,7 @@ ts	id	event	commit	hash	note	result
 2026-12-04T18:25:12Z	resident-group-owner	sync	2135594	bc6c192977067ac6	Reviewed melee reposition on a changed support; the sector MakeGroup scope and its two-sector control are unchanged.	holds
 2026-12-04T18:25:12Z	android-profile-metadata	run	2135594	57554a55b8f60f5d	exit 0, 0.7 s	holds
 2026-12-04T18:25:13Z	android-profile-metadata	sync	2135594	57554a55b8f60f5d	Reviewed the separate stock export digest allowlist; hidden path admission still accepts only scripts/us/.cvsignore.	holds
+2026-12-04T19:25:42Z	targeted-pistol-admission	add	15c5516	f0ab03831dd320a8	Issuing a targeted ordinary attack with the mounted Dwarf pistol refuses without changing the saved session.	unchecked
+2026-12-04T19:25:42Z	targeted-pistol-admission	run	15c5516	f0ab03831dd320a8	exit 0, 14.8 s	holds
+2026-12-04T19:25:57Z	resident-group-owner	run	15c5516	6744f798073c7ccb	exit 0, 5.3 s	holds
+2026-12-04T19:26:03Z	resident-group-owner	sync	15c5516	6744f798073c7ccb	Reviewed death cleanup and local pistol admission; sector MakeGroup ownership and fixtures are unchanged.	holds

@@ -1,0 +1,2 @@
+FAIL targeted-pistol-admission: the prior command installed an unsupported melee action
+CHECK FAILED: targeted pistol attack refuses before installing an impossible melee command

@@ -50,6 +50,7 @@
 !/verify/history.tsv
 !/verify/red/resident-group-owner.txt
 !/verify/red/android-profile-metadata.txt
+!/verify/red/targeted-pistol-admission.txt
 # Reviewed public-checkout documentation frames only; .gdignore excludes them
 # from Godot's resource scan and normal export asset discovery.
 !docs/screenshots/seraphim-chapel-linux.png
