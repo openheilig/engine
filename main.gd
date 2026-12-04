@@ -1469,7 +1469,6 @@ func _ready() -> void:
 			push_error(spell_sync)
 			get_tree().quit(1)
 			return
-		_session.meteor_fall.connect(_on_meteor_fall)
 		if not await _pump_until_settled():
 			return
 		_startup_ready = true
@@ -2004,7 +2003,6 @@ func _reconcile_restored_session() -> void:
 			push_error(corpse_mount)
 			get_tree().quit(1)
 			return
-		_session.meteor_fall.connect(_on_meteor_fall)
 		var spell_sync := _sync_positioned_fx()
 		if not spell_sync.is_empty():
 			push_error(spell_sync)
