@@ -98,6 +98,7 @@ const OP_TELEPORT := 46
 const OP_RESET_VAR_BIT := 69
 const OP_ANIM_MODE := 88
 const OP_PLAY_MODE := 89
+const OP_ATTACK := 92
 const OP_DIALOG := 95
 const OP_GAME_ACTIVE := 131
 const OP_INFO_PLAYER := 132
@@ -393,6 +394,34 @@ func decode(code: PackedByteArray, offset: int, length: int) -> Array[Dictionary
 		out.append(record)
 		p += l
 	return out if p == end else []
+
+
+## LGP 82B9510 keeps a positioned event261's point distinct from a creature
+## referent. Decode that form without changing the ordinary Attack admission.
+static func positioned_attack(args: Array) -> Dictionary:
+	if args.size() != 3: return {}
+	for operand: Variant in args:
+		if not operand is Array or operand.size() != 2: return {}
+	var owner: Array = args[0]
+	var point: Array = args[1]
+	var art: Array = args[2]
+	if owner[0] != 1 or not owner[1] is String or owner[1].is_empty() \
+			or point[0] != 4 or art[0] != 0x67 or not art[1] is String:
+		return {}
+	var art_id := 0
+	match art[1].to_lower():
+		"ecs_teleport": art_id = 1
+		"ecs_meteor": art_id = 26
+		_: return {}
+	if point[1] is String:
+		if point[1].is_empty(): return {}
+	elif point[1] is Vector3i:
+		var p: Vector3i = point[1]
+		if not Rect2i(0, 0, 6400, 6400).has_point(Vector2i(p.x, p.y)) or p.z < 0 or p.z > 15:
+			return {}
+	else:
+		return {}
+	return {"handle": owner[1], "point": point[1], "art": art_id}
 
 
 ## One record's tagged argument list, or null on an unknown tag.
