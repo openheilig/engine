@@ -7645,8 +7645,13 @@ func _before_actor_tick(actor_id: int) -> void:
 						actor.native_runtime["state336"] = 0
 						actor.native_movement.state252 = 4
 						actor.native_movement.substate254 = 1
-						actor.native_pursuit.approach(actor, target, radius, false)
-						actor.native_movement.substate254 = 2
+						if actor.support_ref != target.support_ref or actor.support_layer != target.support_layer:
+							# The target changed floors during melee. Route to the threshold on our floor first.
+							actor.native_pursuit.clear()
+							_tick_native_pursuit(actor, target, radius, context)
+						else:
+							actor.native_pursuit.approach(actor, target, radius, false)
+							actor.native_movement.substate254 = 2
 	_before_talk_tick(actor_id)
 
 ## Primary9/secondary6 run after Sim's one advance and before alive dispatch.

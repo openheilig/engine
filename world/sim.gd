@@ -488,7 +488,9 @@ func _step_pursuit(a: ActorState, dt: float) -> void:
 		_step_motion(a, dt)
 		return
 	if walk == null or not movement.ready() or pursuit.support != a.support_ref or pursuit.layer != a.support_layer:
-		if destination_result.is_valid(): destination_result.call(a.id, "ordinary pursuit needs its admitted same-support unmounted actor")
+		if destination_result.is_valid():
+			destination_result.call(a.id, "ordinary pursuit needs its admitted same-support unmounted actor: id=%d type=%d actor=%d/%d route=%d/%d movement_ready=%s walk_bound=%s" % [
+				a.id, a.native_type, a.support_ref, a.support_layer, pursuit.support, pursuit.layer, movement.ready(), walk != null])
 		movement.stop()
 		return
 	if a.native_motion != null:

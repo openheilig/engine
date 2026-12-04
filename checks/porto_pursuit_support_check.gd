@@ -195,6 +195,12 @@ func _mounted_crossing(install: String) -> bool:
 			exited = true
 			break
 		session.sim.tick_once(session.registry, hero.cell, 1.0 / 60.0)
+		if not session.error.is_empty():
+			return expect(false, "melee-to-pursuit handoff during the exit must not refuse: " + session.error)
+		for foe in foes:
+			if foe.support_ref != hero.support_ref and foe.native_pursuit.moving():
+				if not expect(foe.native_pursuit.support == foe.support_ref and foe.native_pursuit.layer == foe.support_layer,
+						"a pursuer cannot route on the target's floor before crossing the threshold"): return false
 	if not expect(exited, "the hero walks back out through the class10 threshold to base support"):
 		return false
 	var hp_at_exit := hero.hp
