@@ -1,16 +1,16 @@
 extends SceneTree
 ## Content census — W0 of docs/full-reimplementation-plan.md.
 ##
-##   godot --headless --path . --script res://tools/census.gd [--tree=type_npc_seraphim]
+##   godot --headless --path . --script res://tools/census.gd -- --tree=addon/type_npc_seraphim --operands=76
 ##
 ## Answers the question W0 asks before any work is sequenced: of every opcode the
 ## installed scripts actually use, how many does ScriptVM implement? It walks the
 ## quest hooks AND every section-1 procedure (the Sector*/Region* symbols), decodes
-## the real bytes, and prints a histogram plus the refusal queue ordered by how
-## often the campaigns would hit it.
+## the real bytes, and ranks missing handlers by static record count, not execution frequency.
 ##
 ## Evidence only. Nothing here admits semantics, and a decoded record is not an
 ## implemented behaviour: IMPLEMENTED is what the VM refuses to skip.
+## --operands=OP counts decoded operand tag/type shapes in unique procedure spans.
 ##
 ## Output goes to stdout as `census\t...` lines so a caller can diff two runs.
 
@@ -19,9 +19,15 @@ func _init() -> void:
 	if install == "":
 		print("census\tNO_INSTALL"); quit(1); return
 	var tree := "type_npc_seraphim"
+	var operand_op := -1
 	for arg in OS.get_cmdline_user_args() + OS.get_cmdline_args():
 		if arg.begins_with("--tree="):
 			tree = arg.trim_prefix("--tree=")
+		elif arg.begins_with("--operands="):
+			var opcode := arg.trim_prefix("--operands=")
+			if not opcode.is_valid_int() or opcode.to_int() < 0 or opcode.to_int() > 65535:
+				print("census\tINVALID_OPERAND_OPCODE"); quit(1); return
+			operand_op = opcode.to_int()
 	var dir := install.path_join("bin").path_join(tree)
 	if not DirAccess.dir_exists_absolute(dir):
 		print("census\tNO_TREE\t%s" % tree); quit(1); return
@@ -42,7 +48,7 @@ func _init() -> void:
 	var hook_procs := 0
 	var hook_empty := 0
 	for qid in vec.quest_ids():
-		for h in [Sacred.Vectoren.H_TRIGGER, Sacred.Vectoren.H_ON_ENTER, Sacred.Vectoren.H_ON_EXIT]:
+		for h in Sacred.Vectoren.HOOKS:
 			var hook: Dictionary = vec.hook(qid, h)
 			if hook.is_empty() or int(hook["length"]) == 0:
 				hook_empty += 1
@@ -63,6 +69,8 @@ func _init() -> void:
 	var unique_spans: Dictionary = {}
 	var unique_ops: Dictionary = {}
 	var unique_records := 0
+	var shapes: Dictionary[String, int] = {}
+	var operand_failed := 0
 	for index in vec.procs:
 		var proc: Dictionary = vec.proc_at(index)
 		if proc.is_empty():
@@ -88,13 +96,29 @@ func _init() -> void:
 			if not duplicate:
 				unique_ops[op] = int(unique_ops.get(op, 0)) + 1
 				unique_records += 1
+		if operand_op >= 0 and not duplicate:
+			var decoded := vm.decode(code, offset, length)
+			if decoded.is_empty():
+				operand_failed += 1
+				continue
+			for row: Dictionary in decoded:
+				if int(row["op"]) != operand_op:
+					continue
+				var parts := PackedStringArray()
+				for arg: Array in row["args"]:
+					parts.append("%d:%s" % [arg[0], type_string(typeof(arg[1]))])
+				var shape := ",".join(parts)
+				shapes[shape] = shapes.get(shape, 0) + 1
 	print("census\tprocs_walked=%d\tempty_spans=%d\tinvalid_spans=%d\tduplicate_spans=%d\tunique_spans=%d\trecords=%d"
 		% [proc_seen, proc_empty, proc_invalid, proc_duplicate, unique_spans.size(), proc_records])
 	_report("unique_spans", unique_ops, unique_records)
 
 	_report("hooks", hook_ops, hook_records)
 	_report("procs", proc_ops, proc_records)
-	quit(0)
+	if operand_op >= 0:
+		print("census\toperand_opcode=%d\tundecoded_spans=%d\tshapes=%s"
+			% [operand_op, operand_failed, JSON.stringify(shapes)])
+	quit(0 if operand_failed == 0 else 1)
 
 
 ## Histogram, then the refusal queue: opcodes used but absent from IMPLEMENTED,
