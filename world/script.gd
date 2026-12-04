@@ -1173,12 +1173,6 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 			return host.retype_region19_actor(rec, true)
 		OP_RESET_VAR_BIT:
 			return host.reset_var_bit(str(a[0][1]), int(a[1][1]))
-		OP_ANIM_MODE_INTERRUPT:
-			return host.set_anim_mode(true)
-		OP_ACTOR_WAIT:
-			return host.queue_actor_wait(a, true)
-		OP_ACTOR_ANIMATION:
-			return host.queue_actor_animation(a, true)
 		OP_ANIM_MODE:
 			return host.set_anim_mode()
 		OP_ANIM_MODE_INTERRUPT:
