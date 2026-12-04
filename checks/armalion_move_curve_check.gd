@@ -24,6 +24,19 @@ func _init() -> void:
 		"the native positive wrap uses the short arc across zero")
 	expect(not curve.bind(Vector2.INF, 0.0, 0.0, 0.0) and curve.sample(8.0 * deg_to_rad(10)) == across,
 		"an invalid rebind cannot replace the admitted curve")
+	for row: Array in [
+		[Vector2(221558, 334900), Vector2(-52866.08203125, -289821.875), Vector2i(221558, 334899)],
+		[Vector2(221558, 334934), Vector2(-52881.9375, -289839.5625), Vector2i(221557, 334933)],
+		[Vector2(-601, 907), Vector2(-703.3760986328125, -159.37498474121094), Vector2i(-600, 906)],
+	]:
+		var projected := curve.project_base(row[0])
+		expect(projected == row[1] and Vector2i(curve.unproject_base(projected)) == row[2],
+			"the fixed December projection and signed world truncation disagree at %s" % str(row[0]))
+	expect(curve.advance_distance(0.0, 1.0 / 60.0, 44.11, 25.0) == 0.7351667284965515 \
+		and curve.advance_distance(24.0, 0.025, 44.11, 25.0) == 25.0,
+		"the distance tick retains the native float32 increment and clamps at the stop")
+	expect(curve.advance_distance(0.0, 1.0e300, 44.11, 25.0) == 0.0,
+		"an unrepresentable frame cannot jump to the stop")
 	finish()
 
 

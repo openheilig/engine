@@ -88,7 +88,8 @@ func i32(offset: int, fallback: int = 0) -> int:
 	return _b.decode_s32(offset)
 
 
-## Learned spells are handled by the actor; these are the mounted NPC defaults.
+## 8218312 applies SpellFakBoss first, otherwise SpellFakChamp, after the
+## integer level/5 step. The serialized block has a four-byte size prefix.
 func npc_spell_rank(level: int, flags500: int, flags696: int) -> int:
 	@warning_ignore("integer_division")
 	var rank := level / 5 + 1
@@ -260,6 +261,44 @@ func unique_thresholds() -> Dictionary:
 	if not _unique_problem.is_empty():
 		return _unique_problem
 	return {"entries": _unique_thresholds.duplicate(), "source": "LGP:86607DC collection5/8134A18"}
+
+## 86607DC's collection6 populates balance base+5004. The counted
+## definitions form an ordered vector per skill; their order changes a roll.
+func merchant_parts() -> Dictionary:
+	if not _horse_ready:
+		_index_horse_profiles()
+	if not _horse_problem.is_empty():
+		return _horse_problem
+	if _unique_offset < 0 or _unique_offset + 4 > _b.size():
+		return {"error": "MerchantParts requires the preceding UniqueThreshold collection"}
+	var cursor := _unique_offset + 4 + _b.decode_u32(_unique_offset) * 16
+	if cursor + 4 > _b.size():
+		return {"error": "balance.bin lacks the MerchantParts collection count"}
+	var count := _b.decode_u32(cursor)
+	cursor += 4
+	if count > (_b.size() - cursor) / 8:
+		return {"error": "truncated MerchantParts skill records"}
+	var pools: Dictionary[int, PackedInt32Array] = {}
+	for _record in count:
+		if cursor + 8 > _b.size():
+			return {"error": "truncated MerchantParts skill record"}
+		var skill := _b.decode_s32(cursor)
+		var length := _b.decode_u32(cursor + 4)
+		cursor += 8
+		if skill <= 0 or length > (_b.size() - cursor) / 4:
+			return {"error": "invalid MerchantParts skill/vector"}
+		if length == 0: continue # The original only creates a map entry when pushing a definition.
+		var pool: PackedInt32Array = pools.get(skill, PackedInt32Array())
+		var start := pool.size()
+		pool.resize(start + length)
+		for index in length:
+			var definition := _b.decode_s32(cursor)
+			if definition <= 0 or definition >= 32352:
+				return {"error": "invalid MerchantParts item definition"}
+			pool[start + index] = definition
+			cursor += 4
+		pools[skill] = pool
+	return {"entries": pools}
 
 static func _ordered_pairs(values: Dictionary[int, int]) -> Array[Vector2i]:
 	var keys := values.keys()
