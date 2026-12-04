@@ -145,7 +145,7 @@ static func flight(session, dt: float) -> void:
 		var previous := recipient.hp
 		if session._native_alive(owner) and session.is_hostile(recipient.id) \
 				and session._refresh_actor_profile(owner).is_empty() and session._refresh_actor_profile(recipient).is_empty():
-			var event := {"weapon_mode": 7, "payload_kind": 0, "skill_mode": 0,
+			var event := {"serial": reference, "weapon_mode": 7, "payload_kind": 0, "skill_mode": 0,
 				"source_operands": {"held": {"definition": BOW, "reference": arrow.weapon_ref}, "second_hand": 0}}
 			event["attack_payload"] = session._build_native_attack_payload(event, owner)
 			session._receive_attack(event, owner, recipient)
