@@ -1084,6 +1084,12 @@ static func new_game(install_path: String, spawn_cell: Vector2,
 		hero_path: String = "", template: String = "", difficulty: int = 0,
 		selected_campaign: String = "") -> GameSession:
 	var candidate: GameSession = _new_game_candidate(install_path, spawn_cell, hero_path, template, difficulty, selected_campaign)
+	if candidate.error.is_empty() and selected_campaign == "underworld":
+		var environment: Dictionary = preload("res://world/native_corpse_environment.gd").new_game(install_path)
+		if environment.has("error"):
+			candidate.error = str(environment["error"])
+		else:
+			candidate.native_source_context["corpse_environment"] = environment["state"]
 	if candidate.error.is_empty():
 		return candidate
 	# Failed creation must not publish the candidate's partially imported actors/items.

@@ -76,6 +76,8 @@ func bootstrap(start) -> bool:
 		if int(record["op"]) in [VM.OP_DIALOG, VM.OP_GAME_ACTIVE]:
 			if not validate_record(record) or not vm._apply(record, host):
 				return false
+	if not table.has_quest(host.active_main_quest):
+		host.active_main_quest = -1
 	return true
 
 func append_definition(body: PackedByteArray) -> bool:
