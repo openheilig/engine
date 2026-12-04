@@ -1708,6 +1708,8 @@ func _run_sector_phases(phases: Array[Dictionary], vec: Sacred.Vectoren, code: P
 		var name: String = phase["name"]
 		cast.source_sector = coordinate
 		cast._fill_admission[-1]["scratch"] = Vector3i.ZERO
+		# MakeGroup declarations belong to one procedure, not the resident window.
+		cast._fill_admission[-1]["groups"].clear()
 		var raw: Array = phase.get("raw", [])
 		var ran_phase := not raw.is_empty()
 		if not phase.has("raw"):

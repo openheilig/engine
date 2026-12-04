@@ -36,6 +36,7 @@ func _init() -> void:
 	_cold_save(session, vec, code)
 	_no_leakage(session, vec, code)
 	_admission_scope(install, vec, code)
+	_resident_batch(install, vec, code)
 	finish()
 
 
@@ -246,6 +247,26 @@ func _no_leakage(session: GameSession, vec: Sacred.Vectoren, code: PackedByteArr
 		expect(actor == null or actor.native_runtime.get("origin", "") != "ambient"
 			or not actor.native_runtime.has("script_name_resource"),
 			"no declaration survives into the next sector entry's births")
+
+
+func _resident_batch(install: String, vec: Sacred.Vectoren, code: PackedByteArray) -> void:
+	var session := GameSession.new_game(install, Vector2(3236.5, 2511.5))
+	_bind_source_owner(session, install)
+	session.ambient.rng_state = 1
+	# Both sectors name type 284 identically; only the second declaration can own its birth.
+	var phases: Array[Dictionary] = [
+		{"sector": Vector2i(47, 42), "name": "Enter"}, {"sector": Vector2i(47, 44), "name": "Enter"}]
+	var result := session._run_sector_phases(phases, vec, code, session.quest_log, ScriptVM.new())
+	if not expect(result["ok"], str(result.get("error", "resident Enter batch refused"))): return
+	var witnessed := false
+	for id in session.registry.ids():
+		var actor := session.registry.get_actor(id)
+		var rt := actor.native_runtime
+		if actor.native_type == 284 and rt.get("name_proc") == "Sector47044Enter":
+			witnessed = true
+			expect(rt.get("name_offset") == 3025155 and rt.get("name_fill") == 3025206,
+				"second Enter birth uses its own MakeGroup offset, not the first sector's")
+	expect(witnessed, "the second Enter produced a named type-284 birth")
 
 
 ## The same seam at plan level, on real mounted records: a fresh admission
