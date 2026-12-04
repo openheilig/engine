@@ -3,9 +3,9 @@ extends "res://checks/check.gd"
 ## Captures decoded frames under user:// and measures nonzero embedded audio
 ## on an isolated bus. Native route selection drives the production controller.
 ## --movie=intro|introuw --movie-ui=100|25 --movie-native=2
-## --movie-action=skip|cancel|end --movie-disabled --movie-cache-replacement
+## --movie-action=cancel|end --movie-test-pause --movie-disabled --movie-cache-replacement
 ## Run explicitly, outside run.sh's headless *_check.gd suite:
-## godot --path godot-port --script res://probes/movie_smoke.gd -- --movie=intro --movie-action=skip
+## godot --path godot-port --script res://probes/movie_smoke.gd -- --movie=intro --movie-test-pause
 ## Output movie_smoke records outcome, differing frame count, measured audio
 ## peak and preserved owner; movie_replacement records old/new exact cache keys.
 ## Disabled/preparation-cancellation cases validate their own outcomes, never
@@ -44,8 +44,8 @@ func _run() -> void:
 	if not expect(DisplayServer.get_name() != "headless" or _options.has("movie-disabled") or _options.has("movie-cancel-preparation"), "animation/audio smoke needs a display and actual audio driver"):
 		finish(1)
 		return
-	var action: String = _options.get("movie-action", "skip")
-	if not expect(action in ["skip", "cancel", "end"], "movie action must be skip, cancel or end"):
+	var action: String = _options.get("movie-action", "cancel")
+	if not expect(action in ["cancel", "end"], "movie action must be cancel or end"):
 		finish(1)
 		return
 	var profile := Profile.new(install)
@@ -82,36 +82,80 @@ func _run() -> void:
 	var request_time := Time.get_ticks_msec()
 	var cancel_preparation := _options.has("movie-cancel-preparation")
 	var cancel_after := 200 if _options.get("movie-cancel-preparation", "true") == "true" else int(_options["movie-cancel-preparation"])
+	var checked_pause := false
+	var buttons := _player._root.find_children("*", "Button", true, false)
 	while _player.is_active():
 		_collect_audio()
 		var position: float = _player.playback_position()
+		if _options.has("movie-test-pause") and not checked_pause and position >= 2.0:
+			checked_pause = true
+			if not expect(buttons.size() == 2 and buttons[0].text == "Pause" and buttons[1].text == "Close",
+					"playing movies expose only Pause and Close"):
+				_player.cancel()
+				break
+			buttons[1].grab_focus()
+			_space(true)
+			await process_frame
+			_space(true, true) # Holding Space must not unpause the movie.
+			await process_frame
+			var held := _player.playback_position()
+			var frame := _player.current_frame().get_image().get_data()
+			await create_timer(5.2, true).timeout
+			if not expect(_player.is_active() and _player.playback_position() == held
+					and _player.current_frame().get_image().get_data() == frame and buttons[0].text == "Resume",
+					"Pause holds the decoded image and clock past the stall timeout"):
+				_player.cancel()
+				break
+			_capture.clear_buffer()
+			await create_timer(0.25, true).timeout
+			expect(_tail_peak() < 0.0001, "paused movie does not emit audio")
+			_space(false)
+			_space(true)
+			_space(false)
+			await create_timer(0.3, true).timeout
+			expect(_player.playback_position() > held and buttons[0].text == "Pause",
+				"Resume continues from the same clock position")
 		if cancel_preparation and Time.get_ticks_msec() - request_time >= cancel_after:
 			_player.cancel()
 		if _capture_count < 2 and position >= 2.0 + 2.0 * _capture_count:
 			_capture_frame()
-		if position >= 6.0 and action != "end":
-			if action == "skip":
-				_player.skip()
-			else:
-				_player.cancel()
+		if position >= 6.0 and action == "cancel":
+			if _options.has("movie-test-pause"):
+				_space(true)
+				_space(false)
+				await process_frame
+				expect(buttons[0].text == "Resume", "Space pauses before Close")
+			buttons[1].pressed.emit()
 		await process_frame
 	expect(_return_count == 1, "accepted movie request must return exactly once")
 	expect(_returned.get("owner") == &"extras-smoke", "movie must preserve its exact opaque owner")
-	var expected := &"disabled" if _options.has("movie-disabled") else (&"cancelled" if cancel_preparation else (&"skipped" if action == "skip" else (&"cancelled" if action == "cancel" else &"ended")))
+	var expected := &"disabled" if _options.has("movie-disabled") else (&"cancelled" if cancel_preparation or action == "cancel" else &"ended")
 	expect(_returned.get("outcome") == expected, "expected %s, got %s: %s" % [expected, _returned.get("outcome"), _returned.get("message")])
 	if not _options.has("movie-disabled") and not cancel_preparation:
+		expect(not _options.has("movie-test-pause") or checked_pause, "the smoke exercised Pause")
 		expect(_hashes.size() == 2 and _hashes[0] != _hashes[1], "two actual decoded frames must differ")
 		expect(_peak > 0.0001, "embedded audio must produce nonzero mixer samples; peak=%f" % _peak)
 		_capture.clear_buffer()
 		await create_timer(0.25, true).timeout
-		var tail := _capture.get_buffer(_capture.get_frames_available())
-		var tail_peak := 0.0
-		for sample: Vector2 in tail:
-			tail_peak = maxf(tail_peak, maxf(absf(sample.x), absf(sample.y)))
+		var tail_peak := _tail_peak()
 		expect(tail_peak < 0.0001, "movie return must stop its embedded audio; peak=%f" % tail_peak)
 	print("movie_smoke\tmovie=%s\toutcome=%s\tframes=%d\taudio_peak=%f\towner=%s" % [_returned.get("movie"), _returned.get("outcome"), _hashes.size(), _peak, _returned.get("owner")])
 	_cleanup()
 	finish()
+
+func _space(pressed: bool, echo := false) -> void:
+	var key := InputEventKey.new()
+	key.physical_keycode = KEY_SPACE
+	key.pressed = pressed
+	key.echo = echo
+	Input.parse_input_event(key)
+
+
+func _tail_peak() -> float:
+	var peak := 0.0
+	for sample: Vector2 in _capture.get_buffer(_capture.get_frames_available()):
+		peak = maxf(peak, maxf(absf(sample.x), absf(sample.y)))
+	return peak
 
 func _on_returned(movie_id: String, owner: StringName, outcome: StringName, message: String) -> void:
 	_return_count += 1

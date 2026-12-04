@@ -10,17 +10,19 @@ const DEFAULTS := {"effects": 1.0, "voice": 1.0, "music": 1.0,
 	"detail": 2, "quality": 2, "pickup": 0, "pickup_animation": true,
 	"blood": true, "track_enemy": true, "antialiasing": false,
 	"autosave": false, "autosave_interval": 180, "explore": true, "map_opacity": 1.0,
-	"game_scale": 0}
+	"game_scale": 0, "taskbar_icons": true, "compact_hud": false, "menu_art": 1, "diagnostics": false}
 const RETAIL := {"detail": "DETAILLEVEL", "quality": "SOUNDQUALITY",
 	"pickup": "PICKUPAUTO", "pickup_animation": "PICKUPANIM", "blood": "VIOLENCE",
 	"track_enemy": "AUTOTRACKENEMY", "antialiasing": "FSAA_FILTER",
-	"autosave": "AUTOSAVE", "autosave_interval": "AUTOSAVEDELAY", "explore": "EXPLOREMAP"}
+	"autosave": "AUTOSAVE", "autosave_interval": "AUTOSAVEDELAY", "explore": "EXPLOREMAP",
+	"taskbar_icons": "TASKBAR_ICONS"}
 static var active: Dictionary = {}
 
 static func current() -> Dictionary:
 	var values := DEFAULTS.merged(active, true)
-	values.merge({"fullscreen": DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN,
-		"size": DisplayServer.window_get_size(),
+	var fullscreen := DisplayServer.window_get_mode() in [DisplayServer.WINDOW_MODE_FULLSCREEN, DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN]
+	values.merge({"fullscreen": fullscreen,
+		"size": active.get("size", DisplayServer.window_get_size()) if fullscreen else DisplayServer.window_get_size(),
 		"vsync": DisplayServer.window_get_vsync_mode() != DisplayServer.VSYNC_DISABLED,
 		"volume": AudioServer.get_bus_volume_linear(0), "muted": AudioServer.is_bus_mute(0)}, true)
 	return values
@@ -62,10 +64,15 @@ static func valid_option(key: String, value: Variant) -> bool:
 		return (value is float or value is int) and is_finite(float(value)) and value >= 0.0 and value <= 1.0
 	if not value is int:
 		return false
+	if key == "menu_art":
+		return value in [0, 1]
 	return value >= 30 and value <= 3600 if key == "autosave_interval" else value >= 0 and value <= 2
 
-static func initialize(settings: SettingsCfg) -> void:
+static func initialize(settings: SettingsCfg, argv := PackedStringArray()) -> void:
 	active = current()
+	# A fresh port profile starts fullscreen; saved windowed mode and launch overrides still win.
+	active["fullscreen"] = true
+	if settings.found and not settings.wants_sound(): active["muted"] = true
 	for key: String in RETAIL:
 		var value := settings.int_value(RETAIL[key], int(DEFAULTS[key]))
 		var typed: Variant = value != 0 if DEFAULTS[key] is bool else value
@@ -75,6 +82,9 @@ static func initialize(settings: SettingsCfg) -> void:
 		var source: String = {"effects": "SFXVOLUME", "voice": "VOICEVOLUME", "music": "MUSICVOLUME", "map_opacity": "MINIMAP_ALPHA"}[key]
 		active[key] = clampf(settings.int_value(source, 128) / 128.0, 0.0, 1.0)
 	active.merge(read_saved(), true)
+	if "WINDOWED" in argv or "--windowed" in argv: active["fullscreen"] = false
+	elif "FULLSCREEN" in argv or "--fullscreen" in argv: active["fullscreen"] = true
+	if "--nosound" in argv: active["muted"] = true
 	apply(active)
 
 static func apply_retail(settings: SettingsCfg) -> void:
@@ -95,18 +105,46 @@ static func _bus(bus_name: String, volume: float) -> void:
 		AudioServer.set_bus_send(index, "Master")
 	AudioServer.set_bus_volume_linear(index, volume)
 
+static func toggle_fullscreen() -> Error:
+	var values := current()
+	values["fullscreen"] = not values["fullscreen"]
+	var saved := read_saved()
+	if saved.is_empty(): saved = values
+	saved["fullscreen"] = values["fullscreen"]
+	saved["size"] = values["size"]
+	var status := save(saved)
+	if status == OK:
+		active["fullscreen"] = values["fullscreen"]
+		active["size"] = values["size"]
+		_apply_window(active)
+	return status
+
+static func _apply_window(values: Dictionary) -> void:
+	if OS.get_name() == "Android":
+		return
+	var window := (Engine.get_main_loop() as SceneTree).root
+	window.mode = Window.MODE_EXCLUSIVE_FULLSCREEN if values["fullscreen"] else Window.MODE_WINDOWED
+	if not values["fullscreen"]: window.size = values["size"]
+
 static func apply(values: Dictionary) -> void:
 	active = DEFAULTS.merged(values, true)
+	RenderingServer.global_shader_parameter_set(&"native_liquid_detail", active["detail"])
 	var window := (Engine.get_main_loop() as SceneTree).root
-	window.mode = Window.MODE_FULLSCREEN if values["fullscreen"] else Window.MODE_WINDOWED
-	if not values["fullscreen"]:
-		window.size = values["size"]
-	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED if values["vsync"] else DisplayServer.VSYNC_DISABLED)
+	var android := OS.get_name() == "Android"
+	if not android:
+		_apply_window(active)
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED if values["vsync"] else DisplayServer.VSYNC_DISABLED)
 	AudioServer.set_bus_volume_linear(0, values["volume"])
 	AudioServer.set_bus_mute(0, values["muted"])
 	_bus(SFX_BUS, active["effects"])
 	_bus(VOICE_BUS, active["voice"])
 	_bus(MUSIC_BUS, active["music"])
+	if android:
+		window.content_scale_factor = 1.0
+		window.content_scale_mode = Window.CONTENT_SCALE_MODE_VIEWPORT
+		window.content_scale_size = Vector2i(1024, 768)
+		window.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+		return
 	window.content_scale_factor = GAME_SCALES[int(active["game_scale"])]
 	window.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED if active["game_scale"] == 0 else Window.CONTENT_SCALE_MODE_VIEWPORT
 	# Follow physical resizing; a fixed base would lock the internal resolution.

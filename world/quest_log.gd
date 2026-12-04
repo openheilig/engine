@@ -45,6 +45,8 @@ var _entered: Dictionary[int, bool] = {}
 ## Native quest-table completion, independent of script variables ("03" is
 ## NOT the same name as "3"). EndQuest never invents a SetVarBit write.
 var completed: Dictionary[int, bool] = {}
+## Native failed journal rows are distinct from completed rows and script bits.
+var failed: Dictionary[int, bool] = {}
 
 
 # --- ScriptVM host interface -------------------------------------------------
@@ -134,11 +136,15 @@ func restore_states(states: Dictionary, entered: Array) -> void:
 ## Started and not yet finished. This is the question a quest book asks, and
 ## answering it needs both the file's variable and the port's own flag.
 func is_running(quest: int) -> bool:
-	return _entered.has(quest) and not is_done(quest)
+	return _entered.has(quest) and not is_failed(quest) and not is_done(quest)
 
 
 func is_done(quest: int) -> bool:
-	return completed.has(quest) or (state_of(quest) & (1 << STATE_DONE)) != 0
+	return not is_failed(quest) and (completed.has(quest) or (state_of(quest) & (1 << STATE_DONE)) != 0)
+
+
+func is_failed(quest: int) -> bool:
+	return failed.has(quest)
 
 
 ## Every variable the bytecode has written, for a gate that wants to see the

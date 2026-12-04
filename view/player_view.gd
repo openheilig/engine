@@ -20,7 +20,7 @@ const MODEL_NAME := "GLADIATOR.GRN"
 
 ## The built rig, parented into the tree by the caller (main.gd), or null
 ## when the model failed to resolve or build -- drawing nothing, matching
-## RetailCursor.apply's non-fatal degrade, never a capsule fallback.
+## the cursor's non-fatal cosmetic degrade, never a capsule fallback.
 var node: Node3D = null
 var model_index := -1
 ## The direction this body FACES in its own rest pose, as an angle in the rig's
@@ -37,9 +37,15 @@ var _skeleton: Skeleton3D = null
 var shadow_ground_height := NAN
 var _shadow_world_origin := Vector3.ZERO
 const NativeActorShadow := preload("res://view/native_actor_shadow.gd")
+const WingGlintProjection := Vector2(512.0 * NativeActorShadow.PROJECTION_X,
+	384.0 * NativeActorShadow.PROJECTION_Y)
 const NativeObjectShader: Shader = preload("res://shaders/native_object.gdshader")
+const NativePistolLightParameter := &"native_pistol_light"
 const NativeRecoveryGlowShader: Shader = preload("res://shaders/native_recovery_glow.gdshader")
-var _recovery_meshes: Array[MeshInstance3D] = []
+const NativeBloodlinesShader: Shader = preload("res://shaders/scripted_apparition.gdshader")
+const NativeMorphBurst := preload("res://world/native_morph_burst.gd")
+var _bloodlines: ShaderMaterial
+var _styled_meshes: Array[MeshInstance3D] = []
 var _recovery_glow: ShaderMaterial
 var _recovery_glow_enabled := false
 var _recovery_phase := PackedFloat32Array([0.0])
@@ -52,6 +58,7 @@ var _shadow_radius := 0.0
 var initial_shadow_heading := Vector2(NAN, NAN)
 var _native_projection := NativeActorShadow.model_to_port()
 var _material_category := -1
+var _native_pistol_light := Vector4.ZERO
 var _native_placed := false
 ## Root-bone rest origins, captured once so update() only ever adds this
 ## call's placement on top of the model's own unscaled rest pose -- never on
@@ -80,7 +87,8 @@ var _placement: SkeletonModifier3D = null
 ## required so the parity dumps and grnwalk, which want geometry only, are
 ## unaffected.
 func _init(models: Sacred.Models, model_name: String = MODEL_NAME,
-		texture_pak: Sacred.Pak = null, item_texture: int = -1) -> void:
+		texture_pak: Sacred.Pak = null, item_texture: int = -1, effect := Vector2i.ZERO,
+		share_streamed_body := false, defer_build := false) -> void:
 	model_index = models.index_of(model_name)
 	if model_index < 0:
 		push_warning("PlayerView: %s not found in models.pak -- drawing nothing" % model_name)
@@ -89,8 +97,25 @@ func _init(models: Sacred.Models, model_name: String = MODEL_NAME,
 	var mv := ModelView.new()
 	mv.set_texture_pak(texture_pak)
 	mv.item_texture = item_texture
-	if not mv.setup(models, model_index, false):
-		push_warning("PlayerView: %s failed to build -- drawing nothing" % model_name)
+	mv.item_fx = effect
+	mv.share_streamed_body = share_streamed_body
+	if defer_build:
+		node = mv
+	else:
+		_finish_build(mv, models, model_name, Callable())
+
+
+func finish_streamed_build(models: Sacred.Models, model_name: String, checkpoint: Callable) -> void:
+	if node != null:
+		var pending := node as ModelView
+		node = null
+		await _finish_build(pending, models, model_name, checkpoint)
+
+
+func _finish_build(mv: ModelView, models: Sacred.Models, model_name: String, checkpoint: Callable) -> void:
+	if not await mv.setup_staged(models, model_index, false, checkpoint):
+		if not checkpoint.is_valid():
+			push_warning("PlayerView: %s failed to build -- drawing nothing" % model_name)
 		mv.free()
 		return
 
@@ -147,13 +172,14 @@ func _init(models: Sacred.Models, model_name: String = MODEL_NAME,
 ## Native Gouraud light for typed actors/objects. Geometry-only probes retain
 ## ModelView's ordinary preview material; no fitted brightness scalar is used.
 func _style(mesh: MeshInstance3D) -> void:
-	if mesh == null:
+	if mesh == null or mesh.has_meta(&"wing_glint"):
 		return
-	if not _recovery_meshes.has(mesh):
-		_recovery_meshes.append(mesh)
+	if not _styled_meshes.has(mesh):
+		_styled_meshes.append(mesh)
 		if _recovery_glow_enabled:
 			mesh.material_overlay = _recovery_glow
-	var native_normal := (NativeActorShadow.CAMERA * _native_projection.inverse()).inverse().transposed()
+	var native_vector := NativeActorShadow.CAMERA * _native_projection.inverse()
+	var native_normal := native_vector.inverse().transposed()
 	var light := (NativeActorShadow.CAMERA * -Vector3(1, -1, -3).normalized()).normalized()
 	for surface in mesh.get_surface_override_material_count():
 		var source: Material = mesh.get_surface_override_material(surface)
@@ -175,11 +201,36 @@ func _style(mesh: MeshInstance3D) -> void:
 			material.shader = NativeObjectShader
 			mesh.set_surface_override_material(surface, material)
 		material.set_shader_parameter(&"skin", texture)
+		material.set_shader_parameter(&"native_view_vector_from_world", native_vector)
 		material.set_shader_parameter(&"native_view_normal_from_world", native_normal)
 		material.set_shader_parameter(&"light_direction", light)
 		material.set_shader_parameter(&"half_vector", (light + Vector3(0, 0, 1)).normalized())
 		# Source-defined initial white daylight, not a replacement solar clock.
 		material.set_shader_parameter(&"ambient_value", 0.3 if _material_category == 3 else 0.8)
+	if _material_category >= 0 and _native_pistol_light.w > 0.0:
+		mesh.set_instance_shader_parameter(NativePistolLightParameter, _native_pistol_light)
+
+
+## Bind the live 1172 light's already-offset position in native Z-up world
+## units. Its owner clears on retirement/disable; the view has no shot clock.
+func update_native_pistol_light(native_position: Vector3 = Vector3.INF) -> void:
+	var point := Vector4.ZERO
+	if native_position.is_finite():
+		var projected := _native_projection * native_position
+		projected.z += SectorView.ground_depth(Vector2.ZERO)
+		if projected.is_finite():
+			point = Vector4(projected.x, projected.y, projected.z, 1.0)
+	if point == _native_pistol_light:
+		return
+	_native_pistol_light = point
+	if _material_category < 0:
+		return
+	for index in range(_styled_meshes.size() - 1, -1, -1):
+		var mesh := _styled_meshes[index]
+		if is_instance_valid(mesh):
+			mesh.set_instance_shader_parameter(NativePistolLightParameter, point)
+		else:
+			_styled_meshes.remove_at(index)
 
 
 ## Render-only8106E7A pass over the actual admitted body/worn/socket meshes.
@@ -209,12 +260,35 @@ func update_native_recovery_glow(action: int, remaining: float, clock_ms: int) -
 		_recovery_glow.set_shader_parameter(&"uv_scroll", float(_recovery_phase[0]))
 	if enabled != _recovery_glow_enabled:
 		_recovery_glow_enabled = enabled
-		for index in range(_recovery_meshes.size() - 1, -1, -1):
-			var mesh := _recovery_meshes[index]
+		for index in range(_styled_meshes.size() - 1, -1, -1):
+			var mesh := _styled_meshes[index]
 			if not is_instance_valid(mesh):
-				_recovery_meshes.remove_at(index)
+				_styled_meshes.remove_at(index)
 				continue
 			mesh.material_overlay = _recovery_glow if enabled else null
+	return true
+
+
+func update_native_bloodlines(elapsed: float) -> bool:
+	if elapsed < 0.0:
+		if _bloodlines != null and is_instance_valid(_mesh) and _mesh.material_overlay == _bloodlines:
+			_mesh.material_overlay = null
+		return true
+	if not is_instance_valid(_mesh) or not is_finite(elapsed): return false
+	if _bloodlines == null:
+		var model := node as ModelView
+		if model == null or model._texture_pak == null: return false
+		var tid := Sacred.TextureFormat.find_model_texture(model._texture_pak, NativeMorphBurst.BLOODLINES_TEXTURE)
+		if tid < 0: return false
+		var image := Sacred.TextureFormat.decode_texture(model._texture_pak, tid, false)
+		if image == null: return false
+		_bloodlines = ShaderMaterial.new()
+		_bloodlines.shader = NativeBloodlinesShader
+		_bloodlines.render_priority = 1
+		_bloodlines.set_shader_parameter(&"skin", ImageTexture.create_from_image(image))
+		_bloodlines.set_shader_parameter(&"intensity", 1.0)
+	_bloodlines.set_shader_parameter(&"tint", NativeMorphBurst.bloodlines_rgb(elapsed))
+	_mesh.material_overlay = _bloodlines
 	return true
 
 
@@ -276,7 +350,7 @@ func place_object(cell: Vector2, heading: Vector2, height: float, category: int)
 		var texture: Texture2D
 		if source is StandardMaterial3D:
 			texture = source.albedo_texture
-		elif source is ShaderMaterial and source.shader == NativeObjectShader:
+		elif source is ShaderMaterial and (source.shader == NativeObjectShader or source.shader == ModelView.GearSweepShader):
 			texture = source.get_shader_parameter(&"skin")
 		if texture == null:
 			push_error("PlayerView.place_object: native lighting requires a decoded skin")
@@ -284,6 +358,7 @@ func place_object(cell: Vector2, heading: Vector2, height: float, category: int)
 	_place_native_transform(raw, actor_basis, height)
 	_material_category = category
 	_style_tree(node)
+	(node as ModelView).mount_wing_glints(WingGlintProjection)
 	return true
 
 
@@ -343,7 +418,7 @@ func configure_actor(type_id: int, items: Sacred.Items, creatures: Sacred.Creatu
 	actor_type = type_id
 	_shadow_items = items
 	_shadow_creatures = creatures
-	initial_shadow_heading = NativeActorShadow.heading_from_degrees(
+	initial_shadow_heading = Movement.heading_from_degrees(
 		items.initial_heading_degrees(type_id)) if items != null else Vector2(NAN, NAN)
 	_shadow_radius = items.shadow_radius_of(type_id) if items != null else 0.0
 	shadow_branch = NativeActorShadow.Branch.UNKNOWN
@@ -381,6 +456,31 @@ func update_native_actor(raw: Vector2i, heading: Vector2, ground_height: float,
 			(node as ModelView).disable_projected_shadow()
 	shadow_branch = selected
 
+## Slot18 joins the rider's Bip01 to the horse's horse_bone. Keep both model
+## owners registered with the canvas and apply the attachment to presentation.
+func seat_on_horse(horse: PlayerView) -> bool:
+	return attach_actor(horse, "Bip01", "horse_bone")
+
+
+func attach_actor(carrier: PlayerView, passenger_bone: String, carrier_bone: String) -> bool:
+	if node == null or not node.is_inside_tree() or carrier == null \
+			or carrier.node == null or not carrier.node.is_inside_tree():
+		return false
+	var rider_model := node as ModelView
+	var horse_model := carrier.node as ModelView
+	if rider_model == null or horse_model == null:
+		return false
+	var rider_anchor := rider_model.native_bone_transform(passenger_bone)
+	var horse_anchor := horse_model.native_bone_transform(carrier_bone)
+	if not rider_anchor.is_finite() or not horse_anchor.is_finite() \
+			or is_zero_approx(rider_anchor.basis.determinant()):
+		return false
+	node.global_transform = carrier.node.global_transform * horse_anchor * rider_anchor.affine_inverse()
+	disable_blob_shadow()
+	rider_model.disable_projected_shadow()
+	return true
+
+
 ## Hangs an equipped mesh on one of the rig's two hand sockets. `slot` is
 ## startcode's tag-0x02 occurrence: 1 = main hand, 2 = off hand -- the mapping
 ## measured in ModelView's socket block, not inferred from the socket number.
@@ -393,15 +493,27 @@ func update_native_actor(raw: Vector2i, heading: Vector2, ground_height: float,
 ## when the caller holds no item record and the mesh must name its own image.
 ## Retail prefers this over the mesh's name whenever the item carries one, which
 ## for most weapons and every shield is the only route to the right picture.
+func equip_item(models: Sacred.Models, items: Sacred.Items, definition: int, slot: int) -> bool:
+	return equip(models, items.name_of(definition), slot, items.texture_of(definition),
+		items.category_of(definition) == 13, items.material_fx_of(definition))
+
+
 func equip(models: Sacred.Models, mesh_name: String, slot: int,
-		texture: int = -1) -> bool:
+		texture: int = -1, shield: bool = false, effect := Vector2i.ZERO) -> bool:
 	if node == null or _skeleton == null:
 		return false
 	var e := models.index_of(mesh_name)
 	if e < 0:
 		return false
 	var socket := ModelView.SOCKET_MAIN if slot == 1 else ModelView.SOCKET_OFF
-	var piece := (node as ModelView).attach_socket(models, e, socket, texture)
+	var grip := socket
+	# Retail 80F772E: slot 12 + category 13 docks the item's off-hand
+	# grip on the wearer's left forearm, not the weapon or hand socket.
+	if shield and slot == 2 and model_index == models.index_of("SERAPHIM.GRN"):
+		socket = "Bip01 L Forearm"
+		if _skeleton.find_bone(socket) < 0:
+			socket = "Bip01 L ForeArm"
+	var piece := (node as ModelView).attach_socket(models, e, socket, texture, grip, false, effect)
 	if piece == null:
 		return false
 	# A carried weapon is lit by the same model as the body it hangs off, so it
@@ -417,6 +529,21 @@ func wear(models: Sacred.Models, items: Sacred.Items, armour: Sacred.Armour,
 		definition: int, native_inline: PackedByteArray, wearer_definition: int) -> bool:
 	if node == null:
 		return false
+	if items.category_of(definition) == Sacred.Items.CATEGORY_WINGS:
+		# Retail slot 17 links the complete wing rig: 8163278 / 80F772E.
+		var render_record := armour.worn_record(definition, native_inline, wearer_definition)
+		var figure := node as ModelView
+		var wing: ModelView
+		if render_record > 0:
+			wing = figure.attach_socket(models, models.index_of(items.name_of(render_record)),
+				"Bip01 Spine2", items.texture_of(render_record), "Bone_spine", true,
+				items.material_fx_of(render_record))
+		if wing == null:
+			figure.worn_refused += 1
+			return false
+		_style_tree(wing)
+		wing.mount_wing_glints(WingGlintProjection)
+		return true
 	var worn_mesh := (node as ModelView).attach_skinned(
 		models, items, armour, definition, native_inline, wearer_definition)
 	if worn_mesh == null:
@@ -477,6 +604,95 @@ func apply_native_motion(models: Sacred.Models, control: ActorMotion) -> bool:
 		return false
 	action = control.action_name()
 	return true
+
+func native_projectile_anchor(models: Sacred.Models, actor: ActorState, bone: String, height: float,
+		parked_horse_speed: float = 0.0) -> Vector3:
+	var control := actor.native_motion
+	if control == null and bone == "start_bone" and parked_horse_speed > 0.0:
+		control = ActorMotion.new()
+		if not control.configure(models, model_index, 0, 1, parked_horse_speed, 1.0).is_empty():
+			return Vector3.INF
+	if not is_finite(height) or not apply_native_motion(models, control):
+		return Vector3.INF
+	var local := (node as ModelView).native_bone_position(bone)
+	if not local.is_finite() and bone == "Bip01 Neck":
+		local = (node as ModelView).native_bone_position("__Root") # 8163D6E fallback.
+	var actor_basis := NativeActorShadow.actor_basis(actor.cell, actor.facing, _native_model_scale)
+	if not local.is_finite() or not actor_basis.is_finite():
+		return Vector3.INF
+	var xy := NativeActorShadow.lattice_to_native(Vector2(actor.native_movement.world_position))
+	return Vector3(xy.x, xy.y, height) + actor_basis * local
+
+
+## event175's one fixed-tick muzzle seam: the Dwarf body's own pistol
+## (00016.c:23291-23347 reads the item's Canon_fx01 after the 8163278/
+## 80F772E bone bond; body722 / weapon1856 / mesh1501). This leaf is
+## provisioned EXACTLY for that pair -- weapon definition 1856, actor
+## native type 8 on its own configured body, and the authored weapon
+## mode13 control -- and refuses every other definition even when its mesh
+## resolves to the same entry: a same-mesh alias is not this weapon.
+## Identity here stops at definition -> mesh, the way equip_item resolves
+## it. The view cannot see the equipped item instance/revision, so the
+## GameSession event175 caller must own that admission -- never a stale
+## texture identity check in the view.
+## native_projectile_anchor's convention throughout, plus the two things it
+## cannot supply: the muzzle lives on the DOCKED item rig, not the actor
+## rig, and the seam needs position AND direction. The read is the
+## CONSUMED blended sample -- apply_native_motion samples the tick's
+## already-composed pose, so issuing a new attack only queues a future
+## control and never moves this answer. Ground comes from the committed
+## integer world_position of the actor's POSITIONED movement (BOTH the
+## packet's raw_position and the stored ground), never the placement's
+## int(cell*CELL_UNITS) point, which differs by a measured lattice unit; no
+## compositor depth term belongs in the stored XYZ.
+## Returns {raw_position: Vector2i, position: Vector3, direction: Vector3}
+## in native Z-up space, direction being the muzzle's local +Y through the
+## authored rotation lane (never the aim, never the facing), or {"error"}
+## in native_corpse_pose's refusal style.
+const MUZZLE_ANCHOR := "Canon_fx01"
+const MUZZLE_WEAPON := 1856
+const MUZZLE_ACTOR_TYPE := 8
+const MUZZLE_WEAPON_MODE := 13
+
+func native_muzzle_anchor(models: Sacred.Models, actor: ActorState,
+		items: Sacred.Items, weapon: int, height: float) -> Dictionary:
+	var mv := node as ModelView
+	if mv == null or actor == null or actor.native_motion == null:
+		return {"error": "native muzzle anchor requires the actor's consumed motion control"}
+	if weapon != MUZZLE_WEAPON or items == null or not items.has_definition(weapon):
+		return {"error": "the muzzle seam is provisioned for weapon definition %d only" % MUZZLE_WEAPON}
+	if actor.native_type != MUZZLE_ACTOR_TYPE or actor_type != actor.native_type:
+		return {"error": "the muzzle seam is provisioned for Dwarf actor type %d on its own body" % [MUZZLE_ACTOR_TYPE]}
+	if actor.native_motion.weapon_mode != MUZZLE_WEAPON_MODE:
+		return {"error": "the muzzle seam requires the Dwarf's authored weapon mode %d" % [MUZZLE_WEAPON_MODE]}
+	if not actor.native_movement.positioned:
+		return {"error": "the muzzle anchor requires the actor's positioned native movement"}
+	var piece := mv.attached_piece(ModelView.SOCKET_MAIN)
+	if piece == null:
+		return {"error": "no piece is docked on the main-hand socket"}
+	if piece.entry() != models.index_of(items.name_of(weapon)):
+		return {"error": "the docked main-hand piece is not weapon definition %d" % weapon}
+	if not is_finite(height) or not apply_native_motion(models, actor.native_motion):
+		return {"error": "the consumed pose is unavailable for the muzzle anchor"}
+	var docked := mv.native_docked_anchor(ModelView.SOCKET_MAIN, MUZZLE_ANCHOR)
+	if docked.has("error"):
+		return docked
+	var actor_basis := NativeActorShadow.actor_basis(actor.cell, actor.facing, _native_model_scale)
+	if not actor_basis.is_finite():
+		return {"error": "the actor placement basis is unavailable"}
+	var raw := actor.native_movement.world_position
+	var ground := NativeActorShadow.lattice_to_native(Vector2(raw))
+	var position := Vector3(ground.x, ground.y, height) \
+		+ actor_basis * (docked["transform"] as Transform3D).origin
+	if not position.is_finite():
+		return {"error": "the composed muzzle position is not finite"}
+	# The painter normalizes above the native 1e-7 norm gate; refuse the
+	# lane below it here so no zero/degenerate direction is ever emitted.
+	var lane := actor_basis.orthonormalized() * ((docked["rotation"] as Basis) * Vector3.UP)
+	if not lane.is_finite() or lane.length_squared() < 1.0e-14:
+		return {"error": "the composed muzzle direction lane is degenerate or not finite"}
+	return {"raw_position": raw, "position": position, "direction": lane.normalized()}
+
 
 
 ## --- Facing ----------------------------------------------------------------

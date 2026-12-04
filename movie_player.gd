@@ -14,7 +14,7 @@ signal completed(movie_id: String, return_owner: StringName, outcome: StringName
 signal cancelled(movie_id: String, return_owner: StringName)
 signal failed(movie_id: String, return_owner: StringName, message: String)
 ## Canonical owner restoration hook. Connect this OR the above terminal signals,
-## not both. Outcomes: ended, skipped, disabled, cancelled, error.
+## not both. Outcomes: ended, disabled, cancelled, error.
 signal returned(movie_id: String, return_owner: StringName, outcome: StringName, message: String)
 
 ## Explicit preference: false never means a decoder-error fallback.
@@ -28,8 +28,8 @@ var _cache: MediaCache
 var _root: Control
 var _video: VideoStreamPlayer
 var _status: Label
-var _skip_button: Button
-var _back_button: Button
+var _pause_button: Button
+var _close_button: Button
 var _movie_id := ""
 var _return_owner: StringName = &""
 var _active := false
@@ -41,6 +41,7 @@ var _duration := 0.0
 var _play_started := 0
 var _last_position := 0.0
 var _last_progress := 0
+var _paused_at := 0
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -78,16 +79,18 @@ func _ready() -> void:
 	var buttons := HBoxContainer.new()
 	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
 	panel.add_child(buttons)
-	_skip_button = Button.new()
-	_skip_button.text = "Skip (Space)"
-	_skip_button.custom_minimum_size = Vector2(150, 44)
-	_skip_button.pressed.connect(skip)
-	buttons.add_child(_skip_button)
-	_back_button = Button.new()
-	_back_button.text = "Back (Esc)"
-	_back_button.custom_minimum_size = Vector2(150, 44)
-	_back_button.pressed.connect(cancel)
-	buttons.add_child(_back_button)
+	_pause_button = Button.new()
+	_pause_button.text = "Pause"
+	_pause_button.tooltip_text = "Space: pause or resume"
+	_pause_button.custom_minimum_size = Vector2(150,44)
+	_pause_button.pressed.connect(_toggle_pause)
+	buttons.add_child(_pause_button)
+	_close_button = Button.new()
+	_close_button.text = "Close"
+	_close_button.tooltip_text = "Esc: close"
+	_close_button.custom_minimum_size = Vector2(150,44)
+	_close_button.pressed.connect(cancel)
+	buttons.add_child(_close_button)
 	_root.hide()
 	set_process(false)
 	set_process_input(false)
@@ -114,7 +117,9 @@ func play_movie(install: String, movie_id: String, return_owner: StringName) -> 
 	_root.show()
 	set_process(true)
 	set_process_input(true)
-	_back_button.grab_focus()
+	_pause_button.text = "Pause"
+	_pause_button.disabled = true
+	_close_button.grab_focus()
 	if not movies_enabled:
 		_status.text = "Movies disabled by preference"
 		_deferred_return.call_deferred(&"disabled", "", _request_serial)
@@ -125,7 +130,6 @@ func play_movie(install: String, movie_id: String, return_owner: StringName) -> 
 		_deferred_return.call_deferred(&"error", problem, _request_serial)
 		return ""
 	_preparing = true
-	_skip_button.disabled = false
 	_status.text = "Preparing installed movie…"
 	return ""
 
@@ -156,8 +160,19 @@ func current_frame() -> Texture2D:
 func playback_position() -> float:
 	return _video.stream_position if _video != null else 0.0
 
-func skip() -> void:
-	_request_return(&"skipped")
+func _toggle_pause() -> void:
+	if not _active or _preparing or _ending != &"" or _video.stream == null:
+		return
+	var now := Time.get_ticks_msec()
+	if _video.paused:
+		_play_started += now - _paused_at
+		_last_progress = now
+		_video.paused = false
+		_pause_button.text = "Pause"
+	else:
+		_paused_at = now
+		_video.paused = true
+		_pause_button.text = "Resume"
 
 func cancel() -> void:
 	_request_return(&"cancelled")
@@ -169,15 +184,21 @@ func _request_return(outcome: StringName) -> void:
 	if _cache != null and _cache.is_busy():
 		_ending = outcome
 		_cache.cancel()
-		_skip_button.disabled = true
-		_back_button.disabled = true
+		_pause_button.disabled = true
+		_close_button.disabled = true
 		_status.text = "Stopping movie preparation…"
 	else:
 		_finish(outcome, "")
 
 func _process(_delta: float) -> void:
 	if _preparing:
-		_status.text = _cache.phase_text() + "…" if _ending == &"" else "Stopping movie preparation…"
+		var phase := _cache.phase_text()
+		if _ending != &"":
+			_status.text = "Stopping movie preparation…"
+		elif phase.is_empty():
+			_status.text = "Preparing installed movie…"
+		else:
+			_status.text = phase
 		if not _cache.is_complete():
 			return
 		var result: Dictionary = _cache.take_result()
@@ -188,7 +209,7 @@ func _process(_delta: float) -> void:
 			_fail(result["error"])
 		else:
 			_start_stream(result)
-	elif _active and _video.stream != null:
+	elif _active and _video.stream != null and not _video.paused:
 		var now := Time.get_ticks_msec()
 		var position := _video.stream_position
 		if position > _last_position + 0.01:
@@ -211,6 +232,7 @@ func _start_stream(result: Dictionary) -> void:
 	_layout()
 	_status.text = ""
 	_video.play()
+	_pause_button.disabled = false
 	_play_started = Time.get_ticks_msec()
 	_last_progress = _play_started
 	_last_position = 0.0
@@ -219,8 +241,8 @@ func _start_stream(result: Dictionary) -> void:
 func _on_video_finished() -> void:
 	if not _active or _preparing or _ending != &"":
 		return
-	# A corrupt decoder ending immediately is not a successful cinematic.
-	if _video.stream_position + 1.0 < _duration:
+	# VideoStreamPlayer can reset its position before emitting finished.
+	if maxf(_last_position, _video.stream_position) + 1.0 < _duration:
 		_fail("installed movie ended before its verified audio/video duration")
 	else:
 		_finish(&"ended", "")
@@ -243,8 +265,8 @@ func _finish(outcome: StringName, message: String) -> void:
 	_active = false
 	_preparing = false
 	_ending = &""
-	_skip_button.disabled = false
-	_back_button.disabled = false
+	_pause_button.disabled = true
+	_close_button.disabled = false
 	set_process(false)
 	set_process_input(false)
 	var movie_id := _movie_id
@@ -280,13 +302,20 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_ESCAPE:
 			cancel()
-		elif event.keycode in [KEY_SPACE, KEY_ENTER, KEY_KP_ENTER]:
-			skip()
+		elif event.keycode == KEY_SPACE or event.physical_keycode == KEY_SPACE:
+			_toggle_pause()
+		elif event.keycode in [KEY_ENTER, KEY_KP_ENTER]:
+			if _close_button.has_focus(): cancel()
+			else: _toggle_pause()
 	elif event is InputEventJoypadButton and event.pressed:
 		if event.button_index == JOY_BUTTON_B:
 			cancel()
 		elif event.button_index == JOY_BUTTON_A:
-			skip()
+			if _close_button.has_focus(): cancel()
+			else: _toggle_pause()
+	if event.is_action(&"ui_focus_next") or event.is_action(&"ui_focus_prev") \
+			or event.is_action(&"ui_left") or event.is_action(&"ui_right"):
+		return
 	get_viewport().set_input_as_handled()
 
 func _exit_tree() -> void:

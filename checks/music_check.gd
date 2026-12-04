@@ -6,7 +6,7 @@ extends "res://checks/check.gd"
 
 func _init() -> void:
 	super()
-	var fails := 0
+	allow_frames(6000)
 	var install := Sacred.find_install()
 	assert(not install.is_empty(), "retail install is required")
 
@@ -52,4 +52,47 @@ func _init() -> void:
 	expect(not Sacred.SoundNames.is_atmo(6560, install), "MUSIC_WOOD01 is music")
 
 	print("music_check\tOK\tentries=%d\tmusic_family_files=%d" % [t.size(), checked])
-	finish(1 if fails > 0 else 0)
+	_exercise_opening_audio.call_deferred(install)
+
+
+func _exercise_opening_audio(install: String) -> void:
+	var host := Host.new()
+	root.add_child(host)
+	host._install_ref = install
+	var profile := preload("res://formats/mod_manifest.gd").new(install)
+	if not expect(Sacred.Pak.configure_profile(profile).is_empty(), profile.error_text()):
+		finish()
+		return
+	var session := GameSession.new_game(install, Vector2(3236.5, 2511.5))
+	if not expect(session.error.is_empty(), session.error):
+		finish()
+		return
+	host._session = session
+	host._registry = session.registry
+	host._player_id = session.player_id
+	host._sector_env = Sacred.Sectors.new(install).env_of(50, 39)
+	host._climate = int(host._sector_env["climate"])
+	host._play_sector_music()
+	host._update_ambience(false)
+	expect(host._ambience_id == 6503 and host._ambience_player.playing,
+		"the Seraphim opening uses daytime forest ambience, not volcano")
+	var enemy := session.registry.get_actor(session.registry.spawn(0, Vector2(3260.5, 2511.5), 100, 100))
+	enemy.native_runtime = session._constructor_runtime(20, 313, 14, 0, 0, 0)
+	expect(session.is_hostile(enemy.id), "test enemy is actually hostile")
+	host._update_fight_music(2.0)
+	expect(host._music_now == 6560 and not host._fight_music_active,
+		"a resident hostile that has not acquired the hero leaves the opening music playing")
+	enemy.native_target_id = session.player_id
+	host._update_fight_music(2.0)
+	expect(host._music_now in Host.FIGHT_TRACKS and host._fight_music_active,
+		"an enemy pursuing the hero can start combat music")
+	host._music_player.stop()
+	host._ambience_player.stop()
+	await process_frame
+	host.free()
+	await process_frame
+	finish()
+
+
+class Host extends "res://main.gd":
+	func _ready() -> void: set_process(false)

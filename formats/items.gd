@@ -65,8 +65,7 @@ const TEXTURE_OFF := 0x08
 const CATEGORY_OFF := 0x2e
 
 ## Category 25, the whole of which is SeraWings01/02/05 and four siblings -- 7
-## records in a 32,768-record corpus. Named as a constant because _dress_player
-## skips it, and a bare 25 at that call site would read as a magic number.
+## records in a 32,768-record corpus. The visible mesh shares the body skin.
 const CATEGORY_WINGS := 25
 
 ## Category 18, boots -- named for the same reason as CATEGORY_WINGS: the
@@ -87,9 +86,11 @@ const CATEGORY_BOOTS := 18
 ## reason: every caller has a static's type field, never a sprite id.
 var _sprite: Dictionary[int, int] = {}
 var _texture: Dictionary[int, int] = {}     ## items record -> texture.pak entry (+0x08)
+var _material_fx: Dictionary[int, Vector2i] = {}
 var _miniature_texture := PackedInt32Array() ## direct atlas, NOT the +0x08 mesh skin
 var _shadow_radius: Dictionary[int, int] = {}
 var _static_shadows: Dictionary[int, Dictionary] = {}
+var light_radii: Dictionary[int, int] = {}
 var _initial_heading_degrees: Dictionary[int, float] = {}
 var _interior: Dictionary[int, bool] = {}   ## items record -> is interior art
 ## items.pak record index -> bitmask of the building LEVELS this part belongs to.
@@ -132,9 +133,12 @@ var _weapon_rows := PackedInt32Array()
 ## by16 bytes). This is the creature.pak row ordinal, not its type id.
 var _creature_rows := PackedInt32Array()
 var _base_name_references := PackedInt64Array()
+var _book_refs := PackedInt64Array()
+var _sound_profiles := PackedInt32Array()
 ## Native table+132 and +122: raw record+116 armour group, +106 rune id.
 var _armour_groups := PackedInt32Array()
 var _rune_descriptors := PackedInt32Array()
+var _collect_always: Dictionary[int, bool] = {}
 ## Blood is DEFINITION byte111, not creature.pak byte127. Linux8139520
 ## copies each 128-byte file record to table+16 (00014:10251-10256);
 ## 8137A02 reads table+127 (8900-8910), hence file+111. Independently
@@ -167,6 +171,8 @@ func _init(pak: Pak) -> void:
 	_weapon_rows.resize(pak.count())
 	_creature_rows.resize(pak.count())
 	_base_name_references.resize(pak.count())
+	_book_refs.resize(pak.count())
+	_sound_profiles.resize(pak.count())
 	_armour_groups.resize(pak.count())
 	_rune_descriptors.resize(pak.count())
 	_blood_kinds.resize(pak.count())
@@ -178,6 +184,11 @@ func _init(pak: Pak) -> void:
 		if r.size() < REC_MIN:
 			continue
 		_draw_flags[i] = r.decode_u32(0)
+		if (_draw_flags[i] & 0x20000) != 0 and r.decode_u16(50) > 10:
+			light_radii[i] = r.decode_u16(50)
+		# 8138960: native type table starts 16 bytes before its normalized record.
+		if r.size() > 98 and (r[3] & 1) and (r[97] or r[98] or r.decode_u32(28)):
+			_collect_always[i] = true
 		_miniature_texture[i] = r.decode_u32(MINIATURE_TEXTURE_OFF)
 		_shadow_radius[i] = r.decode_u32(SHADOW_RADIUS_OFF)
 		if r.size() >= 91:
@@ -195,6 +206,8 @@ func _init(pak: Pak) -> void:
 		_category[i] = r[CATEGORY_OFF]
 		_weapon_rows[i] = r.decode_u16(24)
 		_base_name_references[i] = r.decode_u32(32)
+		if _category[i] == 15: _book_refs[i] = r.decode_u32(28)
+		_sound_profiles[i] = r.decode_u32(36)
 		_creature_rows[i] = r.decode_u16(26)
 		if r.size() > 111:
 			_blood_kinds[i] = int(r[111])
@@ -204,6 +217,9 @@ func _init(pak: Pak) -> void:
 		var tex := r.decode_u32(TEXTURE_OFF)
 		if tex != 0:
 			_texture[i] = tex
+		# 81368DC gates mode +110 on flags bit 20; 81366C6 reads the FX texture at +102.
+		if r.size() > 110 and (_draw_flags[i] & 0x100000) != 0 and r[110] != 0:
+			_material_fx[i] = Vector2i(r[110], r.decode_u32(102))
 		var nm := r.slice(NAME_OFF).get_string_from_ascii()
 		if nm != "":
 			_name[i] = nm
@@ -273,6 +289,11 @@ func has_definition(record: int) -> bool:
 func draw_flags(record: int) -> int:
 	return _draw_flags[record] if record >= 0 and record < _draw_flags.size() else 0
 
+## 0813624C reads the authored item sound profile, not the animation hand mode.
+func sound_profile(record: int) -> int:
+	return _sound_profiles[record] if has_definition(record) else 0
+
+
 ## True if this items record is building-interior art.
 func is_interior(record: int) -> bool:
 	return _interior.has(record)
@@ -309,6 +330,11 @@ func name_of(record: int) -> String:
 ## texture name", which is exactly what retail does when the override is zero.
 func texture_of(record: int) -> int:
 	return _texture.get(record, -1)
+
+
+## (Retail renderComplex mode, texture.pak index), after parent inheritance.
+func material_fx_of(record: int) -> Vector2i:
+	return _material_fx.get(record, Vector2i.ZERO) if has_definition(record) else Vector2i.ZERO
 
 
 ## ITEM CATEGORY -- what KIND of thing this record is, not which slot it fills.
@@ -378,11 +404,18 @@ func native_payload_type(record: int) -> int:
 func base_name_reference(record: int) -> int:
 	return _base_name_references[record] if has_definition(record) else -1
 
+## 8159858: the title resource is immediately followed by the body.
+func book_reference(record: int) -> int:
+	return _book_refs[record] if has_definition(record) else 0
+
 func native_armour_group(record: int) -> int:
 	return _armour_groups[record] if has_definition(record) else -1
 
 func native_rune_descriptor(record: int) -> int:
 	return _rune_descriptors[record] if has_definition(record) else -1
+
+func always_collect(record: int) -> bool:
+	return _collect_always.has(record)
 
 ## Source815B3A2's authoring table is embedded in the owned executable.
 ## Exact-build qualification is mandatory; never substitute a category/model.
@@ -461,18 +494,18 @@ func _native_c_string(bytes: PackedByteArray) -> String:
 enum Slot {
 	HELMET = 0x00, BODY = 0x01, BELT = 0x02, ARMS = 0x03,
 	LEGS = 0x04, SHOES = 0x05, GAUNTLETS = 0x06, SHOULDER = 0x07,
-	OFF_HAND = 0x0C, MAIN_HAND = 0x0D, MOUNT = 0x12,
+	OFF_HAND = 0x0C, MAIN_HAND = 0x0D, WINGS = 0x11, MOUNT = 0x12,
 }
 
 ## category byte -> slot. Absent categories are not equipment: 0 empty
 ## records, 1/15 gibs, 3 base bodies, 4 chests, 7 heads/statues, 8 rings,
-## 9 bottles, 10 doors, 12 FX, 16 scrolls, 20 brooches/amulets, 25 wings
-## (picker-screen display only, main.gd skips them), 26/28 upgrade wares,
+## 9 bottles, 10 doors, 12 FX, 16 scrolls, 20 brooches/amulets, 26/28 upgrade wares,
 ## 27 arrows, 33 dwarf cannon.
 const _CATEGORY_TO_SLOT := {
 	17: Slot.HELMET, 6: Slot.BODY, 19: Slot.BELT, 22: Slot.ARMS,
 	23: Slot.LEGS, 18: Slot.SHOES, 24: Slot.GAUNTLETS, 21: Slot.SHOULDER,
 	5: Slot.MAIN_HAND, 13: Slot.OFF_HAND, 29: Slot.MOUNT,
+	CATEGORY_WINGS: Slot.WINGS,
 }
 
 ## The slot the record's category equips, or -1 when the category is not
@@ -486,7 +519,7 @@ func slot_of(record: int) -> int:
 ## the body's source material groups.
 func is_worn(record: int) -> bool:
 	var s := slot_of(record)
-	return s >= Slot.HELMET and s <= Slot.SHOULDER
+	return (s >= Slot.HELMET and s <= Slot.SHOULDER) or s == Slot.WINGS
 
 func is_bone_attached(record: int) -> bool:
 	var s := slot_of(record)

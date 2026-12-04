@@ -36,10 +36,14 @@ static func slot_uv(n: int) -> PackedVector2Array:
 
 
 
-## texture.pak's two pixel formats. Everything else that appears to be a `kind`
-## is a misread offset, not a third format.
+## Prototype TEX2/TEX3 uses raw ARGB4444 or packet RLE; Gold TEX3 uses zlib or BGRA.
+const TYPE_OLD_RAW4444 := 0
+const TYPE_OLD_RLE4444 := 3
 const TYPE_ARGB4444 := 4     ## zlib, inflates to w*h*2
 const TYPE_RAW32 := 6        ## uncompressed, w*h*4, BGRA byte order
+const DisplayCache := preload("res://formats/display_texture_cache.gd")
+const MAX_DECODED_BYTES := 64 * 1024 * 1024
+static var _display_cache := DisplayCache.new()
 
 
 ## One raw 32-bit texture. Separate from decode_texture's body because it shares
@@ -66,9 +70,28 @@ static func _raw32(buf: PackedByteArray, id: int, w: int, h: int) -> Image:
 static func decode_texture(pak: Pak, id: int, render: bool = false,
 		source: PackedByteArray = PackedByteArray()) -> Image:
 	var buf := source if not source.is_empty() else pak.blob(id, 80)
+	if buf.size() < 37:
+		push_error("Sacred.decode_texture: truncated texture header for id %d" % id)
+		return null
 	var w := buf.decode_u16(32)
 	var h := buf.decode_u16(34)
 	var kind := buf.decode_u8(36)
+	var length := w * h * 4
+	if length == 0 or length > MAX_DECODED_BYTES:
+		push_error("Sacred.decode_texture: invalid or oversized dimensions %dx%d for id %d" % [w, h, id])
+		return null
+	if render or length > DisplayCache.MAX_BYTES or kind not in [TYPE_RAW32, TYPE_ARGB4444]:
+		return _decode(buf, id, w, h, kind, render)
+	var key := DisplayCache.digest(buf)
+	var pixels := _display_cache.read_pixels(key, length)
+	if not pixels.is_empty():
+		return Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, pixels)
+	var image := _decode(buf, id, w, h, kind, false)
+	if image != null:
+		_display_cache.write_pixels(key, image.get_data())
+	return image
+
+static func _decode(buf: PackedByteArray, id: int, w: int, h: int, kind: int, render: bool) -> Image:
 	# TYPE 6 IS RAW 32-BIT, and it is not compressed at all. 233 of texture.pak's
 	# entries carry it, and they are exactly the ones a HUD needs: every
 	# GUI_CHAR_*, GUI_HERO_* and GUI_UW_* portrait is type 6, so a decoder that
@@ -79,6 +102,12 @@ static func decode_texture(pak: Pak, id: int, render: bool = false,
 	# 4's is a zlib stream inflating to `w*h*2`.
 	if kind == TYPE_RAW32:
 		return _raw32(buf, id, w, h)
+	if kind == TYPE_OLD_RAW4444 or kind == TYPE_OLD_RLE4444:
+		var pixels := _prototype_pixels(buf, w * h, kind == TYPE_OLD_RLE4444, render)
+		if pixels.is_empty():
+			push_error("Sacred.decode_texture: invalid prototype payload for id %d" % id)
+			return null
+		return Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, pixels)
 	if kind != TYPE_ARGB4444:
 		push_error("Sacred.decode_texture: id %d has unsupported type %d" % [id, kind])
 		return null
@@ -118,31 +147,72 @@ static func decode_texture(pak: Pak, id: int, render: bool = false,
 	return Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, _argb4444_to_rgba8(px, w * h))
 
 
-## Two 512-byte lookup tables turn each source byte into its two expanded
-## channels, so the hot loop does table reads instead of shifts and multiplies.
-static var _hi := PackedByteArray()   ## (a<<4)|r  ->  r, a
-static var _lo := PackedByteArray()   ## (g<<4)|b  ->  g, b
+static func _prototype_pixels(buf: PackedByteArray, count: int, rle: bool, canvas: bool) -> PackedByteArray:
+	var at := 80
+	var end := buf.size()
+	if end <= at or buf.decode_u32(37) != end - at:
+		return PackedByteArray()
+	if not rle and end - at != count * 2:
+		return PackedByteArray()
+	if not rle and not canvas:
+		return _argb4444_to_rgba8(buf, count, at)
+	var out := PackedByteArray()
+	out.resize(count * 4)
+	if not rle:
+		for i in count:
+			out.encode_u32(i * 4, _rgba4444_word(buf.decode_u16(at + i * 2), true))
+		return out
+	var written := 0
+	while at < end:
+		var command := buf[at]
+		at += 1
+		var length := command & 127
+		if length == 127:
+			if end - at < 2: return PackedByteArray()
+			length = buf.decode_u16(at)
+			at += 2
+		var repeat_pixel := (command & 128) != 0
+		var bytes := 2 if repeat_pixel else length * 2
+		if length == 0 or length > count - written or bytes > end - at:
+			return PackedByteArray()
+		if repeat_pixel:
+			var rgba := _rgba4444_word(buf.decode_u16(at), canvas)
+			for i in length:
+				out.encode_u32((written + i) * 4, rgba)
+		else:
+			for i in length:
+				out.encode_u32((written + i) * 4, _rgba4444_word(buf.decode_u16(at + i * 2), canvas))
+		at += bytes
+		written += length
+	return out if written == count else PackedByteArray()
 
 
-static func _argb4444_to_rgba8(px: PackedByteArray, n: int) -> PackedByteArray:
+static func _rgba4444_word(argb: int, canvas: bool) -> int:
+	var rgba := ((argb >> 8) & 15) | (((argb >> 4) & 15) << 8) \
+		| ((argb & 15) << 16) | ((argb >> 12) << 24)
+	# FloorCanvas takes coverage from R and encoded color from GBA, like Gold.
+	if canvas:
+		rgba = ((rgba & 0xffffff) << 8) | (rgba >> 24)
+	return rgba * 17
+
+
+## Each lookup contributes two expanded channels to one little-endian RGBA word.
+static var _hi := PackedInt32Array()   ## (a<<4)|r -> R and A
+static var _lo := PackedInt32Array()   ## (g<<4)|b -> G and B
+
+
+static func _argb4444_to_rgba8(px: PackedByteArray, n: int, start: int = 0) -> PackedByteArray:
 	if _hi.is_empty():
-		_hi.resize(512)
-		_lo.resize(512)
+		_hi.resize(256)
+		_lo.resize(256)
 		for b in 256:
-			_hi[b * 2] = (b & 0xF) * 17          # r
-			_hi[b * 2 + 1] = (b >> 4) * 17       # a
-			_lo[b * 2] = (b >> 4) * 17           # g
-			_lo[b * 2 + 1] = (b & 0xF) * 17      # b
+			_hi[b] = ((b & 15) | ((b >> 4) << 24)) * 17
+			_lo[b] = (((b >> 4) << 8) | ((b & 15) << 16)) * 17
 	var out := PackedByteArray()
 	out.resize(n * 4)
 	for i in n:
-		var lo := _lo[px[i * 2] * 2]
-		var hi := px[i * 2 + 1] * 2
-		var o := i * 4
-		out[o] = _hi[hi]
-		out[o + 1] = lo
-		out[o + 2] = _lo[px[i * 2] * 2 + 1]
-		out[o + 3] = _hi[hi + 1]
+		var at := start + i * 2
+		out.encode_u32(i * 4, _lo[px[at]] | _hi[px[at + 1]])
 	return out
 
 
@@ -162,15 +232,11 @@ static func _argb4444_to_rgba8(px: PackedByteArray, n: int) -> PackedByteArray:
 ## `SORCERESS_BODY.BMP` is `SORCERESS_BODY.TGA`. Matching on the full
 ## filename silently loses every .bmp.
 
-static var _name_index: Dictionary = {}     ## pak file size -> {STEM: id}
-
-## STEM (upper case, no extension, no directory) -> texture.pak id, built once
-## per pak. Keyed on file size so a different install rebuilds rather than
-## silently reusing another corpus's index.
+## Keep name resolution on the opened archive, not its length: two overlay
+## archives can have identical sizes but different IDs for the same stem.
 static func _stems(pak: Pak) -> Dictionary:
-	var key := pak.file_size()
-	if _name_index.has(key):
-		return _name_index[key]
+	if pak.has_meta(&"texture_stems"):
+		return pak.get_meta(&"texture_stems")
 	var out: Dictionary = {}
 	for i in range(pak.count() - 1, -1, -1):
 		# Read the name from the entry's own bytes, NOT through blob(i, 0). The
@@ -192,7 +258,7 @@ static func _stems(pak: Pak) -> Dictionary:
 		# Native inserts headers backwards into a first-match hash: last wins.
 		if nm != "" and not out.has(nm):
 			out[nm] = i
-	_name_index[key] = out
+	pak.set_meta(&"texture_stems", out)
 	return out
 
 ## texture.pak id for a .GRN texture name, or -1. `name` is taken verbatim

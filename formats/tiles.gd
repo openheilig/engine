@@ -37,22 +37,37 @@ var _rec: PackedByteArray
 var _idx: PackedByteArray
 var _n: int
 
-func _init(path: String) -> void:
-	var f := FileAccess.open(Pak.resolve(path), FileAccess.READ)
+func _init(path: String, base: int = 0, member_length: int = -1) -> void:
+	var bounded := base != 0 or member_length != -1
+	var f := FileAccess.open(path if bounded else Pak.resolve(path), FileAccess.READ)
 	if f == null:
 		push_error("Tiles: cannot open %s (%s)" % [path, error_string(FileAccess.get_open_error())])
 		return
-	f.seek(4)
-	_n = f.get_32()
-	# Tile records begin at the offset field of the first index triple
-	# at 0x100 ({flags, offset, size}) -- the same value the original
-	# Sacred.Pak entry_offset(0) exposed.
-	f.seek(INDEX_OFF)
-	_idx = f.get_buffer(_n * INDEX_REC)
-	var start := _idx.decode_u32(4) if _idx.size() >= 12 else 0
-	f.seek(start)
-	# 90132 * 64 B = 5.8 MB -- small enough to keep resident, unlike texture.pak.
-	_rec = f.get_buffer(_n * RECORD)
+	var length := member_length if bounded else f.get_length()
+	if base < 0 or length < INDEX_OFF or base > f.get_length() - length:
+		push_error("Tiles: member exceeds file bounds in %s" % path)
+		return
+	f.seek(base)
+	if f.get_32() != 0x034f5349: # ISO version 3
+		push_error("Tiles: invalid ISO v3 header in %s" % path)
+		return
+	var n := f.get_32()
+	if n <= 0 or n > (length - INDEX_OFF) / (INDEX_REC + RECORD):
+		push_error("Tiles: index exceeds tile member in %s" % path)
+		return
+	f.seek(base + INDEX_OFF)
+	var index := f.get_buffer(n * INDEX_REC)
+	var start := index.decode_u32(4) if index.size() == n * INDEX_REC else 0
+	if start < INDEX_OFF + index.size() or start > length - n * RECORD:
+		push_error("Tiles: record span exceeds tile member in %s" % path)
+		return
+	f.seek(base + start)
+	_rec = f.get_buffer(n * RECORD)
+	if _rec.size() != n * RECORD:
+		push_error("Tiles: short record read in %s" % path)
+		return
+	_idx = index
+	_n = n
 
 func count() -> int:
 	return _n

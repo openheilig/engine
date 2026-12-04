@@ -71,6 +71,10 @@ const WALK_BUDGET := 4096
 const H1_LEN_OFF := 0x10
 
 var _pak: Pak
+## Index only the visited prefix of this archive; never cache caller-supplied misses.
+var _name_cursor := 0
+var _first_named: Dictionary[String, int] = {}
+var _first_motion_named: Dictionary[String, int] = {}
 var _native_motion_entries := PackedInt32Array()
 var _native_motion_entries_ready := false
 var _native_motion_ordinals: Dictionary[int, int] = {}
@@ -80,8 +84,13 @@ var _motion_parameter_file: FileAccess
 var native_motion_problem := ""
 var _native_motion_metadata: Dictionary[int, Dictionary] = {}
 
-func _init(pak: Pak) -> void:
+var _mesh_root: int
+var _mesh_section: int
+
+func _init(pak: Pak, mesh_root: int = MAGIC_OFF_MESH) -> void:
 	_pak = pak
+	_mesh_root = mesh_root
+	_mesh_section = mesh_root + SECTION_OFF_DELTA
 
 func count() -> int:
 	return _pak.count()
@@ -103,7 +112,7 @@ func kind_of(entry: int) -> int:
 func magic_offset(entry: int) -> int:
 	var kind := kind_of(entry)
 	if kind == KIND_MESH:
-		return MAGIC_OFF_MESH
+		return _mesh_root
 	if kind == KIND_MOTION:
 		return MAGIC_OFF_MOTION
 	return -1
@@ -180,6 +189,31 @@ func native_motion_entry(model_entry: int, motion: int) -> int:
 		return -1
 	return _native_motion_entries[reference]
 
+## December 41863C fields 2–4 are signed integers, not Gold parameters.
+func armalion_travel_fields(model_entry: int, motion: int) -> Vector3i:
+	var absent := Vector3i(-1, -1, -1)
+	if _mesh_root != 1264: return absent
+	var entry := native_motion_entry(model_entry, motion)
+	if entry < 0 or true_length(entry) < 84: return absent
+	var params := _pak.read_at(_pak.entry_offset(entry) + 72, 12)
+	if params.size() != 12: return absent
+	return Vector3i(params.decode_s32(0), params.decode_s32(4), params.decode_s32(8))
+
+
+## September 415200/4152C0 read integer finish/contact times from MDL v3.
+## The embedded Granny duration controls sampled pose, not the event countdown.
+func armalion_attack_clock(model_entry: int, motion: int) -> Vector3i:
+	const INVALID := Vector3i(-1, 0, 0)
+	if _mesh_root != 1264: return INVALID
+	var entry := native_motion_entry(model_entry, motion)
+	if entry < 0 or true_length(entry) < 68: return INVALID
+	var data := _pak.read_at(_pak.entry_offset(entry) + 48, 20)
+	if data.size() != 20: return INVALID
+	var duration := data.decode_s32(0)
+	var contact := data.decode_s32(16)
+	return Vector3i(entry, duration, contact) if duration > 0 and contact >= 0 and contact <= duration else INVALID
+
+
 ## Effective authored descriptor values after the native Motions.pak parameter
 ## overlay. Actor controls consume readable thresholds, never pose-derived hits.
 func native_motion_metadata(model_entry: int, motion: int) -> Dictionary:
@@ -197,19 +231,23 @@ func native_motion_metadata(model_entry: int, motion: int) -> Dictionary:
 	var values: PackedByteArray
 	var ordinal: int = _native_motion_ordinals[entry]
 	if _motion_parameter_offsets.has(ordinal):
-		_motion_parameter_file.seek(_motion_parameter_offsets[ordinal] + 92)
-		values = _motion_parameter_file.get_buffer(12)
+		_motion_parameter_file.seek(_motion_parameter_offsets[ordinal] + 64)
+		values = _motion_parameter_file.get_buffer(40)
 	else:
-		values = _pak.read_at(_pak.entry_offset(entry) + 156, 12)
-	if values.size() != 12:
+		values = _pak.read_at(_pak.entry_offset(entry) + 128, 40)
+	if values.size() != 40:
 		native_motion_problem = "native motion parameter fields are truncated"
 		return {}
 	var duration := clip_length(entry)
 	if not is_finite(duration) or duration <= 0.0:
 		return {}
 	var result := {"entry": entry, "duration": duration,
-		"descriptor_rate": values.decode_float(0),
-		"impact_first": values.decode_float(4), "impact_second": values.decode_float(8)}
+		# 810EEF4 properties 0–3: left, right, front-left, front-right.
+		"footfall_phases": Vector4(values.decode_float(0), values.decode_float(4),
+			values.decode_float(8), values.decode_float(12)),
+		"descriptor_rate": values.decode_float(28),
+		"release_property": values.decode_float(32), # 81D3352 reads 810EEF4 property 8.
+		"impact_first": values.decode_float(32), "impact_second": values.decode_float(36)}
 	_native_motion_metadata[entry] = result
 	return result
 
@@ -430,9 +468,7 @@ func walk(entry: int) -> Array[Dictionary]:
 # pair becomes one Godot vertex. Face counts are not stored in the node;
 # they are derived from the gap to the next node with a strictly larger
 # rel, and that derivation is what the oracle check below validates.
-const SECTION_OFF_MESH := 1634
-## Byte offset of the directory from SECTION_OFF_MESH; numNodes is the u32
-## at SECTION_OFF_MESH + 0.
+## Byte offset of the flat directory from its section start (the u32 node count).
 const DIR_OFF := 16
 const NODE_STRIDE := 12
 ## Ceiling on the declared node count, applied before the count is used to
@@ -489,13 +525,30 @@ var last_basis_located := false
 ## into a path or handed to FileAccess, so an operator-supplied name cannot
 ## reach the filesystem.
 func index_of(name: String) -> int:
+	return _find_named(name, false)
+
+func _find_named(name: String, motion_only: bool) -> int:
 	var want := name.strip_edges().to_upper()
 	if want == "":
 		return -1
 	if not want.ends_with(".GRN"):
 		want += ".GRN"
-	for i in _pak.count():
-		if entry_name(i).to_upper() == want:
+	var lookup := _first_motion_named if motion_only else _first_named
+	if lookup.has(want):
+		return lookup[want]
+	var end := _pak.count()
+	while _name_cursor < end:
+		var i := _name_cursor
+		_name_cursor += 1
+		var key := entry_name(i).to_upper()
+		if key.is_empty():
+			continue
+		if not _first_named.has(key):
+			_first_named[key] = i
+		var motion := kind_of(i) == KIND_MOTION
+		if motion and not _first_motion_named.has(key):
+			_first_motion_named[key] = i
+		if key == want and (not motion_only or motion):
 			return i
 	return -1
 
@@ -504,34 +557,14 @@ func index_of(name: String) -> int:
 ## must carry a 0xCA5E____ tag; one that does not means this is not a
 ## directory and the whole read is abandoned rather than partially trusted.
 func _directory(buf: PackedByteArray) -> Array[Dictionary]:
-	var out: Array[Dictionary] = []
-	if buf.size() < SECTION_OFF_MESH + DIR_OFF + NODE_STRIDE:
-		return out
-	var n := buf.decode_u32(SECTION_OFF_MESH)
-	if n <= 0 or n > MAX_NODES:
-		return out
-	var dir_off := SECTION_OFF_MESH + DIR_OFF
-	if dir_off + n * NODE_STRIDE > buf.size():
-		return out
-	for j in n:
-		var o := dir_off + j * NODE_STRIDE
-		var tag := buf.decode_u32(o)
-		if (tag & 0xFFFF0000) != MAGIC:
-			return []
-		out.append({"tag": tag, "rel": buf.decode_u32(o + 4), "children": buf.decode_u32(o + 8)})
-	return out
+	return _directory_sec(buf, _mesh_section)
 
 ## Payload byte length of node j: the gap to the next node with a strictly
 ## larger rel, or to the end of the section for the last one. Nodes that
 ## share a rel (a Mesh and its first child both point at the same bytes)
 ## are skipped rather than yielding a zero-length span.
 func _span(dir: Array[Dictionary], j: int, buf_size: int) -> int:
-	var r: int = dir[j]["rel"]
-	for k in range(j + 1, dir.size()):
-		var nr: int = dir[k]["rel"]
-		if nr > r:
-			return nr - r
-	return buf_size - SECTION_OFF_MESH - r
+	return _span_sec(dir, j, buf_size, _mesh_section)
 
 ## DIRECT children of node j -- one level only. _child_with_tag() searches
 ## the whole subtree, which is right for finding a uniquely-tagged array but
@@ -593,7 +626,7 @@ func _uv_field_offsets(buf: PackedByteArray, dir: Array[Dictionary], j: int) -> 
 	for k in range(j + 1, last):
 		if dir[k]["tag"] != TAG_MESH_FIELD:
 			continue
-		var off := SECTION_OFF_MESH + int(dir[k]["rel"])
+		var off := _mesh_section + int(dir[k]["rel"])
 		var n := (_span(dir, k, buf.size()) - UV_FIELD_HEADER) / UV_FIELD_STRIDE
 		if n <= 0 or off + UV_FIELD_HEADER + n * UV_FIELD_STRIDE > buf.size():
 			continue
@@ -620,7 +653,7 @@ func _face_uv_indices(buf: PackedByteArray, dir: Array[Dictionary], face_counts:
 	for j in dir.size():
 		if dir[j]["tag"] != TAG_FORM_MESH:
 			continue
-		var o := SECTION_OFF_MESH + int(dir[j]["rel"])
+		var o := _mesh_section + int(dir[j]["rel"])
 		form_map.append(-1 if o + 4 > buf.size() else buf.decode_s32(o) - 1)
 	for j in dir.size():
 		if dir[j]["tag"] != TAG_MODEL_SECTION:
@@ -628,7 +661,7 @@ func _face_uv_indices(buf: PackedByteArray, dir: Array[Dictionary], face_counts:
 		for model in _direct_children(dir, j):
 			for pass_sec in _direct_children(dir, model):
 				for rp in _direct_children(dir, pass_sec):
-					var ro := SECTION_OFF_MESH + int(dir[rp]["rel"])
+					var ro := _mesh_section + int(dir[rp]["rel"])
 					if ro + 4 > buf.size():
 						continue
 					var slot := buf.decode_s32(ro)
@@ -640,7 +673,7 @@ func _face_uv_indices(buf: PackedByteArray, dir: Array[Dictionary], face_counts:
 					for leaf in _direct_children(dir, rp):
 						if int(dir[leaf]["children"]) > 0:
 							continue
-						var off := SECTION_OFF_MESH + int(dir[leaf]["rel"])
+						var off := _mesh_section + int(dir[leaf]["rel"])
 						if off + 4 > buf.size():
 							continue
 						var count := buf.decode_s32(off)
@@ -773,9 +806,9 @@ func _decode_mesh_arrays(entry: int) -> Dictionary:
 		if vj == -1 or nj == -1 or tj == -1:
 			continue
 
-		var v_off := SECTION_OFF_MESH + int(dir[vj]["rel"])
-		var n_off := SECTION_OFF_MESH + int(dir[nj]["rel"])
-		var t_off := SECTION_OFF_MESH + int(dir[tj]["rel"])
+		var v_off := _mesh_section + int(dir[vj]["rel"])
+		var n_off := _mesh_section + int(dir[nj]["rel"])
+		var t_off := _mesh_section + int(dir[tj]["rel"])
 		var v_len := _span(dir, vj, buf.size())
 		var n_len := _span(dir, nj, buf.size())
 		var t_len := _span(dir, tj, buf.size())
@@ -1059,7 +1092,7 @@ func bone_bytes(entry: int) -> PackedByteArray:
 	if n <= 0 or n > MAX_BONES:
 		push_error("Models.bone_bytes: entry %d declares %d bones" % [entry, n])
 		return empty
-	var off := SECTION_OFF_MESH + int(dir[bs]["rel"])
+	var off := _mesh_section + int(dir[bs]["rel"])
 	# The declared count is re-validated against the bytes that actually
 	# remain before it sizes anything -- an over-large count returns empty
 	# rather than allocating for it (threat T-03-14).
@@ -1073,7 +1106,7 @@ func bone_bytes(entry: int) -> PackedByteArray:
 ## run past the entry. -1 is an unambiguous sentinel: decode_u32 never
 ## returns a negative value, so it cannot collide with a real payload.
 func _node_u32(buf: PackedByteArray, dir: Array[Dictionary], j: int) -> int:
-	var off := SECTION_OFF_MESH + int(dir[j]["rel"])
+	var off := _mesh_section + int(dir[j]["rel"])
 	if off < 0 or off + 4 > buf.size():
 		return -1
 	return buf.decode_u32(off)
@@ -1112,7 +1145,7 @@ func strings(entry: int) -> PackedStringArray:
 	for j in dir.size():
 		if dir[j]["tag"] != TAG_STRING_TABLE:
 			continue
-		var off := SECTION_OFF_MESH + int(dir[j]["rel"])
+		var off := _mesh_section + int(dir[j]["rel"])
 		if off < 0 or off + 8 > buf.size():
 			push_error("Models.strings: entry %d string table header runs past the entry" % entry)
 			return empty
@@ -1188,7 +1221,7 @@ func _extension_values(entry: int, want_key: String) -> PackedStringArray:
 						break
 				if value_section == -1:
 					continue
-				var voff := SECTION_OFF_MESH + int(dir[value_section]["rel"]) + 4
+				var voff := _mesh_section + int(dir[value_section]["rel"]) + 4
 				if voff + 4 > buf.size():
 					continue
 				name = _resolve_textid(strs, buf.decode_u32(voff))
@@ -1277,7 +1310,7 @@ func bone_names(entry: int) -> PackedStringArray:
 	for j in dir.size():
 		if dir[j]["tag"] != TAG_FORM_BONE_CHANNELS:
 			continue
-		var off := SECTION_OFF_MESH + int(dir[j]["rel"])
+		var off := _mesh_section + int(dir[j]["rel"])
 		var span_bytes := _span(dir, j, buf.size())
 		var count := span_bytes / 4
 		if off < 0 or count < 0 or off + count * 4 > buf.size():
@@ -1564,7 +1597,7 @@ func _decode_mesh_weights(entry: int) -> Array[Dictionary]:
 		if wj == -1:
 			push_error("Models.mesh_weights: entry %d mesh at node %d has no MeshWeights child" % [entry, j])
 			return []
-		var off := SECTION_OFF_MESH + int(dir[wj]["rel"])
+		var off := _mesh_section + int(dir[wj]["rel"])
 		var span := _span(dir, wj, buf.size())
 		if off < 0 or span < 12 or off + span > buf.size():
 			push_error("Models.mesh_weights: entry %d MeshWeights at node %d has an unusable span %d" % [
@@ -1630,7 +1663,11 @@ func _decode_mesh_weights(entry: int) -> Array[Dictionary]:
 			"bones": bones_out, "weights": weights_out,
 			"bone_map": lists[assign[mesh_i]],
 		})
-	return out if has_weights else []
+	# Authored activation props can bind rigid pieces without deforming weights.
+	if has_weights or (native_motion_entry(entry, 170) >= 0 and out.all(
+			func(block: Dictionary) -> bool: return block["bone_map"].size() == 1)):
+		return out
+	return []
 
 
 ## What the pairing is solved FROM: `needs[i]`, the count of bones mesh i's
@@ -1668,7 +1705,7 @@ func _pair_inputs(entry: int, buf: PackedByteArray, dir: Array) -> Dictionary:
 		for k in range(j + 1, last):
 			if dir[k]["tag"] != TAG_FORM_MESH_BONE:
 				continue
-			var o := SECTION_OFF_MESH + int(dir[k]["rel"])
+			var o := _mesh_section + int(dir[k]["rel"])
 			if o < 0 or o + 4 > buf.size():
 				push_error("Models.mesh_weights: entry %d FormMeshBone at %d runs past the entry" % [entry, o])
 				return {}
@@ -1692,7 +1729,7 @@ func _pair_inputs(entry: int, buf: PackedByteArray, dir: Array) -> Dictionary:
 		if wj0 == -1:
 			push_error("Models.mesh_weights: entry %d mesh at node %d has no MeshWeights child" % [entry, j])
 			return {}
-		var o0 := SECTION_OFF_MESH + int(dir[wj0]["rel"])
+		var o0 := _mesh_section + int(dir[wj0]["rel"])
 		if o0 < 0 or o0 + 8 > buf.size():
 			push_error("Models.mesh_weights: entry %d MeshWeights at node %d is out of range" % [entry, wj0])
 			return {}
@@ -1726,7 +1763,7 @@ func _pair_by_reference(buf: PackedByteArray, dir: Array, needs: PackedInt32Arra
 	var pay := PackedInt32Array()
 	for j in dir.size():
 		if dir[j]["tag"] == TAG_FORM_MESH:
-			pay.append(buf.decode_s32(SECTION_OFF_MESH + int(dir[j]["rel"])))
+			pay.append(buf.decode_s32(_mesh_section + int(dir[j]["rel"])))
 	if pay.size() != lists.size():
 		return empty
 	# 0-based all-mesh index of each drawable mesh, in the drawable order that
@@ -2010,15 +2047,8 @@ const TAG_ANIM_TRANSFORM_TRACK_KEYS := 0xCA5E1204    # AnimationTransformTrackKe
 ## redefinition.
 const TAG_DATA_EXTENSION := 0xCA5E0F00
 
-## `section_offset(kind) = magic_offset(kind) + 376`, confirmed corpus-wide
-## (4991/4993 walkable entries, the 05-02 write-up) and shown falsifiable (a
-## real 1- or 4-byte desync collapses every directory read to baddir). For
-## kind=64 this reconciles the pre-existing SECTION_OFF_MESH=1634
-## (1258+376); for kind=65 it resolves to 320+376=696. -1 when the entry has
-## no kind-scoped magic offset.
-##
-## Plan 05-05's wave_note: if a future plan's Models.section_offset() has a
-## different body, that is a rival spelling of this rule and must not exist.
+## The node section starts 376 bytes after the root: Gold meshes at 1634,
+## Armalion meshes at 1640, and motion at 696 in all three archives.
 const SECTION_OFF_DELTA := 376
 
 func section_offset(entry: int) -> int:
@@ -2100,12 +2130,7 @@ const ANIM_UNKNOWN_STRIDE := 40
 ## normalize the evaluated pose, not the controls (native finding 1251).
 const ANIM_QUAT_MIN := 0.5
 
-## Generalises _directory() to an arbitrary section offset. _directory()
-## itself stays hardcoded to SECTION_OFF_MESH (kind=64 geometry only) so
-## every existing mesh/skeleton/weight call site, and the pre-existing
-## `models`/`bones` fact-line md5s, are untouched by this plan. kind=65
-## clips need section_offset(entry) instead -- this is that rule applied to
-## the identical flat-directory shape _directory() already reads.
+## Shared flat directory for the archive's mesh section and individual clips.
 func _directory_sec(buf: PackedByteArray, sec: int) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	if sec < 0 or buf.size() < sec + DIR_OFF + NODE_STRIDE:
@@ -2124,8 +2149,7 @@ func _directory_sec(buf: PackedByteArray, sec: int) -> Array[Dictionary]:
 		out.append({"tag": tag, "rel": buf.decode_u32(o + 4), "children": buf.decode_u32(o + 8)})
 	return out
 
-## _span()'s twin for an arbitrary section offset, same rule: the gap to
-## the next node with a strictly larger rel, or to the end of the section.
+## Length of a node's data, deduplicating nodes that alias a payload offset.
 func _span_sec(dir: Array[Dictionary], j: int, buf_size: int, sec: int) -> int:
 	var r: int = dir[j]["rel"]
 	for k in range(j + 1, dir.size()):
@@ -2178,15 +2202,7 @@ func is_animation(entry: int) -> bool:
 ## own 64-byte name fields and never joined into a path or handed to
 ## FileAccess.
 func clip_index_of(name: String) -> int:
-	var want := name.strip_edges().to_upper()
-	if want == "":
-		return -1
-	if not want.ends_with(".GRN"):
-		want += ".GRN"
-	for i in _pak.count():
-		if kind_of(i) == KIND_MOTION and entry_name(i).to_upper() == want:
-			return i
-	return -1
+	return _find_named(name, true)
 
 ## The decode. Reaches TAG_ANIMATION_SECTION through the entry's own
 ## directory, then its direct child TAG_ANIMATION, then that node's direct
@@ -2546,12 +2562,9 @@ func clip_bytes(entry: int) -> PackedByteArray:
 
 # ---------------------------------------------------------------------
 # Clip-side bone chain (05-12 Task 1). Section-aware TWINS of
-# _node_u32()/strings()/object_names()/bone_names() above -- NOT
-# extensions of them. Those four are hardwired to SECTION_OFF_MESH
-# (confirmed by direct reading: every one of them opens with
-# `_directory(buf)`, never `_directory_sec(buf, sec)`), so a kind=65
-# clip entry's own section (section_offset(entry), not SECTION_OFF_MESH)
-# needs its own read path. The two-hop DataExtension chain itself
+# _node_u32()/strings()/object_names()/bone_names() above. These use the
+# archive's mesh section; clips use section_offset(entry) instead.
+# The two-hop DataExtension chain itself
 # (FormBoneChannels[bone_i]-1 -> TransformChannel -> first child
 # DataExtensionReference -> DataExtensionIndex-1 -> DataExtension.
 # __ObjectName) is UNCHANGED -- only the section anchor differs.
@@ -2970,7 +2983,7 @@ func _decode_material_textures(entry: int) -> PackedInt32Array:
 	for j in dir.size():
 		if dir[j]["tag"] != TAG_MATERIAL:
 			continue
-		var o := SECTION_OFF_MESH + int(dir[j]["rel"]) + MATERIAL_TEXTURE_OFF
+		var o := _mesh_section + int(dir[j]["rel"]) + MATERIAL_TEXTURE_OFF
 		if o + 4 > buf.size():
 			out.append(-1)
 			continue
@@ -3021,7 +3034,7 @@ func _decode_group_submesh(entry: int) -> PackedInt32Array:
 	var pay := PackedInt32Array()
 	for j in dir.size():
 		if dir[j]["tag"] == TAG_FORM_MESH:
-			var o := SECTION_OFF_MESH + int(dir[j]["rel"])
+			var o := _mesh_section + int(dir[j]["rel"])
 			if o + 4 > buf.size():
 				return out
 			pay.append(buf.decode_s32(o))
@@ -3068,7 +3081,7 @@ func _decode_material_groups(entry: int) -> Array[Dictionary]:
 	for j in dir.size():
 		if dir[j]["tag"] != TAG_MODEL_GROUP:
 			continue
-		var base := SECTION_OFF_MESH + int(dir[j]["rel"])
+		var base := _mesh_section + int(dir[j]["rel"])
 		if base + 8 > buf.size():
 			continue
 		var mesh := buf.decode_u32(base)
@@ -3079,7 +3092,7 @@ func _decode_material_groups(entry: int) -> Array[Dictionary]:
 		for k in range(j + 1, last):
 			if dir[k]["tag"] != TAG_MODEL_GROUP_COUNT:
 				continue
-			var o := SECTION_OFF_MESH + int(dir[k]["rel"]) + 4
+			var o := _mesh_section + int(dir[k]["rel"]) + 4
 			if o + 4 <= buf.size():
 				tris = buf.decode_u32(o)
 			break
@@ -3091,7 +3104,7 @@ func _decode_material_groups(entry: int) -> Array[Dictionary]:
 		for k2 in range(j + 1, last):
 			if dir[k2]["tag"] != TAG_MODEL_GROUP_TRIS:
 				continue
-			var q := SECTION_OFF_MESH + int(dir[k2]["rel"])
+			var q := _mesh_section + int(dir[k2]["rel"])
 			if q + 4 > buf.size():
 				break
 			var cnt := buf.decode_u32(q)

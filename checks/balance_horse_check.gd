@@ -16,6 +16,7 @@ func _init() -> void:
 		finish()
 		return
 	_boundaries()
+	_authored_selection()
 	_item_tables()
 	_quality_projection()
 	_unique_threshold_precedence()
@@ -24,6 +25,23 @@ func _init() -> void:
 	DirAccess.remove_absolute(_root.path_join("bin"))
 	DirAccess.remove_absolute(_root)
 	finish()
+
+func _authored_selection() -> void:
+	var install := Sacred.find_install()
+	if not expect(not install.is_empty(), "authored HorseData selection requires the owned corpus"):
+		return
+	var reader := Balance.new(install)
+	expect(ActorStats.authored_horse_movement(reader, []) == {"profile": 1, "movement": 140},
+		"an untagged authored horse resolves the mounted default baseline")
+	expect(ActorStats.authored_horse_movement(reader, [[0x90, 9]]) == {"profile": 9, "movement": 175},
+		"explicit CreateNPC tag144 resolves the Underworld horse baseline")
+	expect(ActorStats.authored_horse_movement(reader, [[0x90, 9], [0x90, 0]]) == {"profile": 1, "movement": 140},
+		"the last selector operand owns the effective HorseData row")
+	expect(ActorStats.authored_horse_movement(reader, [[0x90, 255]]).get("kind") == "absent_profile",
+		"an absent explicit key does not silently select the default")
+	expect(ActorStats.authored_horse_movement(reader, [[0x90, 256]]).has("error"),
+		"unsupported selector widths refuse rather than silently wrapping")
+
 
 func _boundaries() -> void:
 	# Independently authored framing: odd fixed lengths, nested nonempty rows,

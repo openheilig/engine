@@ -23,7 +23,31 @@ func _init() -> void:
 	_check_resolved_facing(walk, start)
 	_check_invalid_goal(walk, start)
 	_check_tick_entry_equivalence(walk, start)
+	_check_saved_near_ray(world, statics, install)
 	finish()
+
+func _check_saved_near_ray(world: Sacred.World, statics: Sacred.Statics, install: String) -> void:
+	var walk := Walkable.new(world)
+	walk.interior = Interior.new(world, statics, Interior.Triggers.new(install.path_join("world/triggers.pak")))
+	var path := PathWindow.new(walk)
+	var start := Vector2i(3199, 2490)
+	var goal := Vector2i(3199, 2485)
+	path.track(start, goal, Vector2i.ZERO)
+	var snapshot := path.snapshot()
+	if not expect(snapshot["path"] == [[start.x, start.y], [goal.x, goal.y]],
+			"installed riverbank route produces the two-endpoint near ray: " + str(snapshot["path"])): return
+	var state: Dictionary = JSON.parse_string(JSON.stringify(snapshot))
+	if expect(PathWindow.validate_snapshot(state).is_empty(), "a valid sparse ray must load"):
+		var loaded := PathWindow.new(walk)
+		loaded.restore_validated(state)
+		expect(loaded.current_path() == path.current_path(), "restore retains both endpoints for the next step")
+	var forged := state.duplicate(true)
+	forged["goal"] = [start.x + 26, start.y]
+	forged["path"][1] = forged["goal"]
+	expect(not PathWindow.validate_snapshot(forged).is_empty(), "two distant points are not a supported near ray")
+	forged = state.duplicate(true)
+	forged["path"].insert(1, [start.x + 2, start.y + 2])
+	expect(not PathWindow.validate_snapshot(forged).is_empty(), "a longer route still requires contiguous grid steps")
 
 func _new_sim(walk: Walkable, reg: ActorRegistry, position: Vector2) -> Sim:
 	var sim := Sim.new()

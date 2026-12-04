@@ -213,7 +213,10 @@ func _queued_and_restored_presentations(install: String, pak: Sacred.Pak) -> voi
 		"actual restored paused tooltip exposes its existing resume choice without reopening code")
 	if view.visible and resumed.get("choices", []).size() == 2:
 		var caption: Rect2 = view.native_layout["choices"][1]["rect"]
-		await _click(view.global_position + caption.get_center())
+		var point := view.global_position + caption.get_center()
+		if OS.get_environment("C0_CHECK_HELP_HIT") == "1":
+			point = Vector2(622, 487) # Delivered No more Tips click in the native route.
+		await _click(point)
 		expect(session.game_active and not view.visible, "restored caption resumes ordinary gameplay")
 	main.free()
 	view.queue_free()

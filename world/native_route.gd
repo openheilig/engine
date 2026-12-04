@@ -29,8 +29,11 @@ static func request(actor: ActorState, requested: Vector2i, walk: Walkable, forc
 
 func _request(actor: ActorState, requested: Vector2i, walk: Walkable, forced: bool) -> Dictionary:
 	var refused := {"result": 0, "ray_result": 0, "endpoint": requested, "points": []}
-	if walk == null or actor.native_type not in [1,313,308] or actor.native_movement.is_horse \
-			or actor.native_movement.linked_ref != 0: return refused
+	if walk == null or actor.native_movement.is_horse or actor.native_movement.linked_ref != 0:
+		return refused
+	# 8244E3C/824565C use the live actor's support and terrain admission, not corpse body IDs.
+	if actor.native_type not in [1, 313, 308] and (not admission.is_valid() or actor.native_motion == null):
+		return refused
 	var start := actor.native_movement.world_position
 	var from := Movement.native_cell(start)
 	var goal := Movement.native_cell(requested)

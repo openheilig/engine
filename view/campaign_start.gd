@@ -6,6 +6,16 @@ const CLASSES := {
 	"type_npc_elve": "Wood Elf", "type_npc_darkelve": "Dark Elf",
 	"type_npc_magician": "Battle Mage", "type_npc_vampirelady": "Vampiress",
 	"type_npc_zwerg": "Dwarf", "type_npc_daemonin": "Daemon"}
+const MODELS := {
+	"type_npc_daemonin": "DAEMONIA.GRN",
+	"type_npc_darkelve": "DUNKELELVE.GRN",
+	"type_npc_elve": "ELVE_SORCERESS.GRN",
+	"type_npc_gladiator": "GLADIATOR.GRN",
+	"type_npc_magician": "MAGICIAN.GRN",
+	"type_npc_seraphim": "SERAPHIM.GRN",
+	"type_npc_vampirelady": "VLADY_D.GRN",
+	"type_npc_zwerg": "DWARF.GRN",
+}
 const DIFFICULTIES := ["Bronze", "Silver", "Gold", "Platinum", "Niobium"]
 
 static func validate(selection: Dictionary, install: String) -> String:

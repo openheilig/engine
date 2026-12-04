@@ -14,6 +14,11 @@ const SIZE: int = 130
 const CLASS_MASK: int = 0xc0003f
 const PERCENT: float = 0.009999999776482582
 const EPSILON: float = 0.00000011920928955078125
+const EWT_NAMES := ["Schwert", "Dolch", "Degen", "Saebel", "2HSchwert", "Axt", "2HAxt",
+	"Schild", "Bogen", "Armbrust", "Klingenwaffe", "Kettenwaffe", "Peitsche", "Ruestung",
+	"Ring", "Amulett", "Helm", "Armschiene", "Beinschiene", "Guertel", "Schulter", "Speer",
+	"Keule", "Stab", "Magierstab", "Zaumzeug", "Schuhe", "Handschuhe", "Fluegel", "Item",
+	"Pistole", "Muskete", "Kanone"]
 const DIFFICULTY_FACTORS: Array[float] = [1.0, 1.34, 1.67, 2.0, 2.34]
 const DAMAGE_EXTRAS: Array[float] = [0.0, 0.34, 0.67, 1.0, 1.34]
 const INVERSE_FACTORS: Array[float] = [1.0, 0.75187969, 0.60240966, 0.5, 0.42918456]
@@ -214,7 +219,7 @@ class NativeRoll:
 		if not items.has_definition(stat_type) or not items.has_definition(descriptor.decode_u32(0)):
 			return "83711A6 missing stat/descriptor item definition"
 		category = items.category_of(stat_type)
-		if category not in [5,6,8,13,17,18,19,20,21,22,23,24,25,29]:
+		if category not in [5,6,8,13,17,18,19,20,21,22,23,24,25,29,33]:
 			return "83711A6 descriptor is outside weapon/armour/accessory realization lane"
 		if category in [5,13,8] or (descriptor.decode_u32(4) & CLASS_MASK) == 0:
 			if not readers.get("source_name") is String:
@@ -821,16 +826,31 @@ class NativeRoll:
 		return value
 
 	func finish_name_draws() -> void:
-		# UI/cache ownership is excluded, but internal naming draws precede the
-		# final flags and stat recalculation in 83711A6 and cannot be skipped.
+		# 8357534 names the realized payload before final flags and price.
+		var ewt := int(fixed[38])
+		var fallback := int(inline_data[5])
+		name_roll["fallback"] = "EWT_" + ("Rucksack" if fallback == 32 else EWT_NAMES[fallback if fallback < 32 else 0])
 		if fixed[38] == 24:
 			if name_reference == 0:
-				name_roll = {"resource_candidate": 2650 + draw(40)}
+				draw(40) # 83571F0 replaces the candidate but does not undo the draw.
+				name_roll["resource_candidate"] = _staff_name_reference()
 				return
 			if name_resolves:
+				name_roll["resource_candidate"] = name_reference
 				return
 		if fixed[38] == 27 and category == 5 and name_reference != 0 and name_resolves:
+			name_roll["resource_candidate"] = name_reference
 			return
+		if ewt == -1:
+			ewt = int({3:6, 4:23, 5:1, 7:8, 9:11, 10:10, 11:12, 12:9, 13:30, 14:31}.get(mode, -1))
+			if mode in [1,2]:
+				var axe := source_name.contains("AXT") or source_name.contains("AXE")
+				ewt = (6 if axe else 4) if mode == 2 else (5 if axe else 0)
+		if ewt >= 0 and ewt < EWT_NAMES.size():
+			var quality := (inline_data.decode_u32(4) >> 16) & 15
+			name_roll["generated_key"] = "Gen_%s_%s_%s" % [
+				["st", "kl", "mi", "gr"][mini(3, (maxi(quality, 1) - 1) >> 2)],
+				_name_element(), EWT_NAMES[ewt]]
 		var count: int = 0
 		for slot in 8:
 			var descriptor_id: int = inline_data.decode_u32(74 + slot * 4)
@@ -859,8 +879,43 @@ class NativeRoll:
 			if (inline_data.decode_u16(58 + slot * 2) & 0xff) >= 2:
 				value >>= 3
 			count = int(count + maxf(1.0, _f32(value * 0.039999999105930328 + 0.5)))
-		if count == 0:
-			name_roll = {"suffix_one": draw(2) != 0}
+		name_roll["suffix"] = mini(5, count) if count > 0 else draw(2)
+
+	func _staff_name_reference() -> int:
+		# 83571F0 selects a modifier family only when it wins outright.
+		var counts := [0, 0, 0, 0, 0]
+		for slot in 8:
+			match inline_data.decode_u16(74 + slot * 4):
+				4, 27, 34, 35, 615: counts[0] += 1
+				2, 16, 25, 26, 616: counts[1] += 1
+				1, 28, 29, 33, 617: counts[2] += 1
+				5, 11, 23, 24, 614: counts[3] += 1
+				7, 30, 31, 32, 618: counts[4] += 1
+		var maximum := int(counts.max())
+		if maximum == 0 or counts.count(maximum) != 1: return 0
+		return 2650 + 20 * ((inline_data.decode_u32(4) >> 18) & 3) \
+			+ 4 * counts.find(maximum) + clampi(maximum - 2, 0, 3)
+
+	func _name_element() -> String:
+		# 8356EC8 checks dominant damage, then resistance, then conversion bonuses.
+		for offset in [36, 50]:
+			var fire := inline_data.decode_s16(offset + 2)
+			var magic := inline_data.decode_s16(offset + 4)
+			var poison := inline_data.decode_s16(offset + 6)
+			var total := inline_data.decode_s16(offset) + fire + magic + poison
+			if fire > 0 and fire > magic and fire > poison:
+				return "fe" if total != 0 and 100.0 * fire / total >= 51.0 else "ph"
+			if magic > 0 and magic > fire and magic > poison:
+				return "ma" if total != 0 and 100.0 * magic / total >= 41.0 else "ph"
+			if poison > 0 and poison > fire and poison > magic:
+				return "gi" if total != 0 and 100.0 * poison / total >= 31.0 else "ph"
+		for slot in 8:
+			var id := inline_data.decode_u16(74 + slot * 4)
+			var amount := inline_data.decode_s16(106 + slot * 2) * 2
+			if id in [802,806]: return "fe" if (amount & 511) > 50 else "ph"
+			if id in [803,807]: return "ma" if (amount & 511) > 40 else "ph"
+			if id in [804,808]: return "gi" if (amount & 511) > 30 else "ph"
+		return "ph"
 
 	func recalculate_value() -> void:
 		# 836F004 equipment lane, newly constructed object has no inserted gems.

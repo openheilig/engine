@@ -7,10 +7,12 @@ const Pak := preload("res://formats/pak.gd")
 ## the interpreter's own `movsx eax, WORD PTR [ebx+0x2]` at 0x0826af24): u16
 ## opcode, u16 length counting those four bytes, then a tagged argument list.
 ##
-## THREE OPCODES ARE READ HERE, and the rest are skipped by their length field:
+## Selected opcodes are read here; the rest are skipped by their length:
 ##   23  declares a NAMED POSITION: tag 0x01 label, then two tag 0x0b ints.
 ##    1  CreateNPC (the handler names itself in its own debug strings).
 ##    8  CreateOBJ.
+##   45  StartPosition.
+##   94  authored BRUNNEN well interaction regions only.
 ##
 ## WHAT AN op1 RECORD SAYS, and how each field was pinned (rows 831-833, 835):
 ##
@@ -80,18 +82,18 @@ const NO_CELL := Vector2i(-1, -1)
 ## engine-derived table score worse than a fitted one (row 720).
 const WIDTH := {
 	0x01: STR, 0x02: 4, 0x03: 2, 0x04: VARIANT, 0x05: STR, 0x07: 0, 0x08: 0,
-	0x09: STR, 0x0a: 2, 0x0b: 4, 0x0c: VARIANT, 0x0e: 0, 0x11: 4, 0x12: 0,
-	0x13: 0, 0x14: 0, 0x15: 8, 0x1a: 0, 0x1b: 0, 0x1f: 4, 0x20: 12, 0x23: 0,
+	0x09: STR, 0x0a: 2, 0x0b: 4, 0x0c: VARIANT, 0x0d: VARIANT, 0x0e: 0, 0x10: 0, 0x11: 4, 0x12: 0,
+	0x13: 0, 0x14: 0, 0x15: 8, 0x1a: 0, 0x1b: 0, 0x1e: STR, 0x1f: 4, 0x20: 12, 0x23: 0,
 	0x24: 0, 0x25: 0, 0x29: STR, 0x2b: 0, 0x2e: 0, 0x2f: 0, 0x30: 0, 0x31: 0,
 	0x32: 0, 0x36: 4, 0x3c: VARIANT, 0x3f: 0, 0x41: STR, 0x42: 0, 0x43: 0,
 	0x44: 0, 0x45: 0, 0x46: 0, 0x4b: VARIANT, 0x4c: 0, 0x54: 4, 0x60: STR,
-	0x61: 0, 0x62: 0, 0x64: 0, 0x67: STR, 0x6b: 2, 0x72: 0, 0x73: 4, 0x74: 0,
+	0x61: 0, 0x62: 0, 0x64: 0, 0x66: 0, 0x67: STR, 0x6b: 2, 0x72: 0, 0x73: 4, 0x74: 0,
 	0x79: 8, 0x7e: 4, 0x83: STR, 0x85: 0, 0x8d: 0, 0x8e: 0, 0x90: 4, 0x9d: STR,
 	0x9e: 0,
 }
 
 ## The fixed payload each VARIANT tag takes when its u32 is NOT the sentinel.
-const VARIANT_WIDTH := {0x04: 12, 0x0c: 12, 0x3c: 12, 0x4b: 1}
+const VARIANT_WIDTH := {0x04: 12, 0x0c: 12, 0x0d: 12, 0x3c: 12, 0x4b: 1}
 
 ## An END tag stops the record; 0x00 is the only one these three opcodes hit.
 const END_TAGS := {0x00: true, 0x17: true, 0x18: true, 0x21: true, 0x22: true}
@@ -116,6 +118,8 @@ var npcs: Array[Dictionary] = []
 ## them name a .grn prop -- chests, barrels, doors. The FX handles that make up
 ## most of funkcode's op8 records are not here.
 var objects: Array[Dictionary] = []
+## Opcode-94 BRUNNEN regions are input hit boxes, not prop mesh instances.
+var wells: Array[Dictionary] = []
 
 ## Where a NEW CHARACTER of this class begins, from the tree's single opcode-45
 ## record. NO_CELL when the tree carries none. The nine base trees each declare
@@ -163,6 +167,10 @@ func _init(dir: String) -> void:
 				OP_PLACE: _read_place(args)
 				OP_START: _read_start(args)
 				_: pending.append({"op": opcode, "args": args, "offset": off})
+		elif opcode == 94 and length >= 22 and b[off + 4] == 0x1e \
+				and b.slice(off + 5, off + 21).get_string_from_ascii().nocasecmp_to("BRUNNENMOUSEOVER") == 0 \
+				and b[off + 21] == 0:
+			_read_well(_read_args(b, off + 4, off + length), off)
 		off += length
 	framed_complete = off == b.size()
 	for rec in pending:
@@ -170,6 +178,27 @@ func _init(dir: String) -> void:
 			npcs.append(_read_npc(rec["args"], int(rec["offset"])))
 		else:
 			objects.append(_read_obj(rec["args"], int(rec["offset"])))
+
+
+func _read_well(args: Array, offset: int) -> void:
+	if _first(args, 0x41).nocasecmp_to("BRUNNEN") != 0:
+		return
+	var vectors := {}
+	for arg: Array in args:
+		if int(arg[0]) in [0x04, 0x0c, 0x0d] and arg[1] is PackedByteArray:
+			var raw: PackedByteArray = arg[1]
+			vectors[arg[0]] = Vector3i(raw.decode_s32(0), raw.decode_s32(4), raw.decode_s32(8))
+	if not vectors.has_all([0x04, 0x0c, 0x0d]):
+		return
+	var at: Vector3i = vectors[0x04]
+	var lo: Vector3i = vectors[0x0c]
+	var hi: Vector3i = vectors[0x0d]
+	if at.x < 0 or at.y < 0 or at.z < 0 or lo.x >= hi.x or lo.y >= hi.y:
+		return
+	# 82BF110: tag102 sets use count 1 instead of the non-single-use sentinel.
+	var single_use := args.any(func(arg: Array) -> bool: return int(arg[0]) == 0x66)
+	wells.append({"trigger": "well:%d" % offset, "well": true, "single_use": single_use,
+		"cell": Vector2i(at.x, at.y), "layer": at.z, "offsets": Rect2i(lo.x, lo.y, hi.x - lo.x, hi.y - lo.y)})
 
 
 ## Number of created NPCs and objects whose named position is not declared in
@@ -310,6 +339,8 @@ func _read_obj(args: Array, source_offset: int) -> Dictionary:
 		if int(arg[0]) == 0x20:
 			var raw: PackedByteArray = arg[1]
 			raw_position = Vector3i(raw.decode_s32(0), raw.decode_s32(4), raw.decode_s32(8))
+	var callback := _first(args, 0x41)
+	var signpost := callback.to_lower().begins_with("wegweiserf_")
 	return {
 		"model": ids[0] if ids.size() > 0 else 0,
 		"handle": _first(args, 0x01),
@@ -319,8 +350,9 @@ func _read_obj(args: Array, source_offset: int) -> Dictionary:
 		"cell": pos[0],
 		"layer": pos[1],
 		"place": pos[2],
-		"trigger": _first(args, 0x29),
-		"kind": _first(args, 0x41),
+		"trigger": "signpost:%d" % source_offset if signpost else _first(args, 0x29),
+		"signpost": signpost,
+		"kind": callback,
 	}
 
 

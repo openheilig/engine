@@ -17,6 +17,7 @@ extends RefCounted
 ## HP power constant from 0x81F4FFA (and identical in ENG/RUS).
 const HP_EXP_STEP := 0.0039963233
 const HP_RATIO := 0.3225806451612903   ## 10/31 as a double
+const TRIPLED_BOSS_LIFE_TYPES := [53, 137, 701]
 
 
 ## Max HP from the combat block's base pair (b74/b80), the live pair
@@ -36,11 +37,10 @@ static func max_hp(b0: int, b1: int, live0: int, live1: int, level: int) -> int:
 	var value := (float(live0 + live1) / float(base)) * pow(float(base), exponent) * HP_RATIO
 	return int(value)
 
-## Recovered ordinary class-6 life under the caller's nonhostile/equipment-empty
-## birth admission. HP skill and class/bonus modifiers remain explicit refusals.
+## Ordinary equipment-empty ambient life; flags and innate modifiers are separate.
 ## LGP 81F4118/81F4FFA and ENG/RUS 5658F0/565BA0 are not rabbit-only.
 static func ambient_profile(creatures: RefCounted, type: int, level: int,
-		balance: RefCounted, difficulty: int) -> Dictionary:
+		balance: RefCounted, difficulty: int, pre_skill_life: bool = false) -> Dictionary:
 	if level < 0 or level > 65535 or creatures == null or not creatures.has(type) \
 			or creatures.class_of(type) <= 0:
 		return {"error": "ambient life requires a defined source creature class"}
@@ -48,8 +48,6 @@ static func ambient_profile(creatures: RefCounted, type: int, level: int,
 	var slots: PackedInt32Array = creatures.source_skill_slots(type)
 	if base.size() != 6 or slots.size() != 8:
 		return {"error": "ambient HP skill/base branch is unavailable"}
-	# provisional (parity-ledger): non-class-6 bodies, HP skill10 and creature bonus
-	# modifiers other than (2,5,0) take the class-6 life law without their extra terms.
 	var live := PackedInt32Array()
 	for attribute: int in base:
 		var growth := _signed16(attribute * (level - 1))
@@ -62,6 +60,12 @@ static func ambient_profile(creatures: RefCounted, type: int, level: int,
 	var maximum := max_hp(base[0], base[3], live[0], live[3], level)
 	if maximum <= 0:
 		return {"error": "ambient source base maximum life is degenerate"}
+	if not pre_skill_life:
+		var life_slot := slots.find(10)
+		if life_slot >= 0 and life_slot < enabled:
+			maximum = _life_with_skill(maximum, (level / 3) & 0xff, balance)
+			if maximum < 0:
+				return {"error": "ambient life requires owned skill10 HP triplet"}
 	var points: Array[Vector2] = []
 	for i in 5:
 		var threshold: float = balance.f32(740 + i * 8, NAN)
@@ -139,6 +143,23 @@ static func _signed16(value: int) -> int:
 
 static func _float32(value: float) -> float:
 	return PackedFloat32Array([value])[0]
+
+
+## CreateNPC tag 0x90 supplies the selector byte; cCreature query13 maps zero to key 1.
+static func authored_horse_movement(balance: RefCounted, tags: Array) -> Dictionary:
+	var selector := 0
+	for arg: Variant in tags:
+		if not arg is Array or arg.is_empty() or not arg[0] is int:
+			return {"error": "authored HorseData argument framing is malformed"}
+		if arg[0] == 0x90:
+			if arg.size() != 2 or not arg[1] is int or arg[1] < 0 or arg[1] > 255:
+				return {"error": "authored HorseData selector is not an unsigned byte"}
+			selector = int(arg[1])
+	var profile := maxi(selector, 1)
+	var row: Dictionary = balance.horse_profile(profile)
+	if row.has("error"):
+		return row
+	return {"profile": profile, "movement": _signed16(row["values"][0])}
 
 
 ## Native movement attenuation uses an actual instance's requirement and
@@ -234,10 +255,17 @@ static func movement_percentages(actor_type: int, attributes: PackedInt32Array,
 ## Native reference is creation-origin identity, NEVER an engine allocator id.
 ## Profile endpoints are 81F36D2..81F38FA getters; native_fields retain raw
 ## +118/+134 endpoints and +150/+166 multipliers for event construction.
+static func is_daemon_mirror(type: int, runtime: Dictionary) -> bool:
+	return type == 707 and runtime.get("source_offset") == 1700842 \
+		and runtime.get("handle") == "res:Daemonin01" and runtime.get("origin") == "authored" \
+		and runtime.get("class") == 0 and int(runtime.get("reference",0)) > 16
+
+
 static func native_profile(creatures: RefCounted, type: int, level: int,
 		balance: RefCounted, difficulty: int, equipped: Array[Dictionary],
-		runtime: Dictionary) -> Dictionary:
-	if creatures == null or balance == null or not creatures.has(type) \
+		runtime: Dictionary, pre_special_boss_life: bool = false) -> Dictionary:
+	var mirror := is_daemon_mirror(type,runtime)
+	if creatures == null or balance == null or (not creatures.has(type) and not mirror) \
 			or level < 1 or level > 65535 or difficulty < 0 or difficulty > 4:
 		return {"error": "native profile requires owned source inputs and a valid level"}
 	for key in ["reference", "class", "flags", "flags500", "flags696",
@@ -275,17 +303,18 @@ static func native_profile(creatures: RefCounted, type: int, level: int,
 	var art_runtime := runtime.duplicate()
 	art_runtime["combat_arts"] = arts
 	var hero := int(runtime["reference"]) >= 1 and int(runtime["reference"]) <= 16
-	if (hero and creatures.class_of(type) != 1) or int(runtime["reference"]) <= 0:
+	var source_class: int = creatures.class_of(type)
+	if (hero and source_class != 1) or int(runtime["reference"]) <= 0:
 		return {"error": "native profile does not admit this source actor identity"}
-	# provisional (parity-ledger): every nonhero class admitted on the ordinary path;
-	# only classes 3/6 and class14 types 308/313 are source-verified.
-	if not hero and creatures.class_of(type) <= 0:
+	# provisional (parity-ledger): admit defined nonhero classes on the ordinary path.
+	if not hero and source_class <= 0 and not mirror:
 		return {"error": "native profile requires a defined source creature class"}
 	if runtime["multiplayer"] or int(runtime["linked_ref"]) != 0 \
 			or not runtime["life_owner_matches"]:
 		return {"error": "native profile requires ordinary unlinked singleplayer life-owner branch"}
-	var base: PackedInt32Array = creatures.base_all(type)
-	var ids: PackedInt32Array = creatures.source_skill_slots(type)
+	# 822165A's null-CIF branch initializes these six attributes and no skills.
+	var base: PackedInt32Array = PackedInt32Array([25,15,20,20,10,5]) if mirror else creatures.base_all(type)
+	var ids: PackedInt32Array = PackedInt32Array([0,0,0,0,0,0,0,0]) if mirror else creatures.source_skill_slots(type)
 	var permanent := PackedInt32Array()
 	permanent.resize(8)
 	if hero:
@@ -306,6 +335,13 @@ static func native_profile(creatures: RefCounted, type: int, level: int,
 				return {"error": "hero permanent skill input is malformed"}
 			ids[i] = skill["id"]
 			permanent[i] = skill["level"]
+	elif runtime.has("script_physical_regeneration"):
+		var value: Variant = runtime["script_physical_regeneration"]
+		if base.size() != 6 or not value is int or value < 0 or value > 100 \
+				or runtime.get("origin") != "authored":
+			return {"error": "native physical regeneration override lacks its authored base attribute"}
+		base = base.duplicate()
+		base[3] = value
 	# 81F4118 enables zero nonhero permanent slots at levels1-2.
 	# provisional (parity-ledger): use the recovered ordinary skill-slot law above level two.
 	if not hero:
@@ -621,8 +657,9 @@ static func native_profile(creatures: RefCounted, type: int, level: int,
 	percentages.z = maxi(percentages.z, 100)
 	for offset: int in f:
 		f[offset] = maxf(0.0, float(f[offset]))
-	var hp := _native_life(base, live, level,
-		_native_skill(ids, permanent, temporary, 10), hero, runtime, balance, difficulty)
+	var hp := _native_life(base, live, level, _native_skill(ids, permanent, temporary, 10),
+		hero, runtime, balance, difficulty, 0 if pre_special_boss_life else type,
+		0 if pre_special_boss_life else source_class)
 	if hp.has("error"):
 		return hp
 	var proz := 1.0
@@ -641,6 +678,9 @@ static func native_profile(creatures: RefCounted, type: int, level: int,
 		lower.append(_float32(_float32(float(f[134 + channel * 4]) * (0.5 if half else 1.0)) * multiplier))
 		higher.append(_float32(_float32(float(f[118 + channel * 4]) * (0.5 if half else 1.0)) * multiplier))
 		armour.append(_float32(float(f[102 + channel * 4]) * float(f[214 + channel * 4])))
+		if mirror:
+			resistance.append(0)
+			continue
 		var damping: PackedInt32Array = creatures.damping(type, channel)
 		if damping.size() != 5 or damping[difficulty] < 0 or damping[difficulty] > 255:
 			return {"error": "native recipient lacks its current difficulty resistance byte"}
@@ -901,21 +941,32 @@ static func _native_conversion(f: Dictionary, effects: Array) -> Dictionary:
 	return {}
 
 
+static func _life_with_skill(maximum: int, rank: int, balance: RefCounted) -> int:
+	if rank == 0:
+		return maximum
+	var curve := _native_curve(balance, 416, rank)
+	return int(float(maximum) + curve * float(maximum) * 0.0099999998) if is_finite(curve) else -1
+
+
 static func _native_life(base: PackedInt32Array, live: PackedInt32Array, level: int,
 		hp_skill: int, hero: bool, runtime: Dictionary, balance: RefCounted,
-		difficulty: int) -> Dictionary:
+		difficulty: int, type: int, source_class: int) -> Dictionary:
 	var maximum := max_hp(base[0], base[3], live[0], live[3], level)
 	if maximum < 0:
 		return {"error": "native base life is degenerate"}
-	if hp_skill != 0:
-		var curve := _native_curve(balance, 416, hp_skill)
-		if not is_finite(curve):
-			return {"error": "native full life requires owned skill10 HP triplet"}
-		maximum = int(float(maximum) + curve * float(maximum) * 0.0099999998)
+	maximum = _life_with_skill(maximum, hp_skill, balance)
+	if maximum < 0:
+		return {"error": "native full life requires owned skill10 HP triplet"}
 	if (int(runtime["flags500"]) & 0x80000) != 0 or (int(runtime["flags696"]) & 0x40) != 0:
 		var factor: float = balance.f32(2244 if (int(runtime["flags500"]) & 0x80000) != 0 else 2248, NAN)
 		if not is_finite(factor):
 			return {"error": "native full life lacks owned boss/champion factor"}
+		# 81F4FFA checks 137/701 before the dragon class, and 53 after it.
+		# The composed special factor spills to float32 before multiplying HP.
+		if source_class == 10 and type != 137 and type != 701:
+			factor = _float32(factor * (1.8 if difficulty == 0 else (2.8 if difficulty == 1 else 4.0)))
+		elif type in TRIPLED_BOSS_LIFE_TYPES:
+			factor = _float32(factor * 3.0)
 		maximum = int(float(maximum) * factor)
 	if (int(runtime["block_flags"]) & 8) != 0:
 		maximum = 104 * maximum / 100

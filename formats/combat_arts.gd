@@ -95,13 +95,15 @@ func _init(install: String) -> void:
 			"elem": [bytes.decode_s32(at + O_ELEM),
 				bytes.decode_s32(at + O_ELEM + 4),
 				bytes.decode_s32(at + O_ELEM + 8)],
+			"learn_mask": bytes.decode_u32(at + 112),
 		})
 	if not _signature_holds(rows):
 		return
 	for r in rows:
 		_by_id[r["id"]] = r
 		_presentation[int(r["id"])] = r
-		_profile_definitions[int(r["id"])] = {"kind": 2, "base": r["base"], "step": r["step"]}
+		_profile_definitions[int(r["id"])] = {"kind": 2, "base": r["base"], "step": r["step"],
+			"learn_mask": r["learn_mask"]}
 	# Linux830740E: 70 spell rows, stride148;83077BE reads u16+62/+64.
 	for i in range(1, 71):
 		var at := _vaddr_to_off(bytes, 0x087969A0 + 148 * i)
@@ -111,7 +113,7 @@ func _init(install: String) -> void:
 		var id := bytes.decode_u16(at)
 		if id > 0:
 			_profile_definitions[id] = {"kind": 1, "base": float(bytes.decode_u16(at + 62)),
-				"step": float(bytes.decode_u16(at + 64))}
+				"step": float(bytes.decode_u16(at + 64)), "learn_mask": bytes.decode_u32(at + 140)}
 			_presentation[id] = {"name_key": bytes.decode_u32(at + 4),
 				"description_key": bytes.decode_u32(at + 8),
 				"icon": bytes.slice(at + 12, at + 48).get_string_from_ascii(),
@@ -142,6 +144,12 @@ func _init(install: String) -> void:
 
 func profile_definitions() -> Dictionary:
 	return _profile_definitions
+
+## 8306C9C/83076AC: class admission is separate from enemy spell use.
+func can_learn(id: int, hero_type: int) -> bool:
+	const BITS := [0, 1, 2, 4, 8, 16, 32, 32, 0x400000, 0x800000]
+	return found and hero_type > 0 and hero_type < BITS.size() \
+		and (int(_profile_definitions.get(id, {}).get("learn_mask", 0)) & int(BITS[hero_type])) != 0
 
 func skill_art_targets() -> Dictionary:
 	return _skill_targets

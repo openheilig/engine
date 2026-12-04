@@ -98,7 +98,7 @@ func _check_held_producers() -> void:
 		"followed ground input uses the native inverse and truncates before cell conversion")
 	var goals: Array[Vector2i] = []
 	var headings: Array[Vector2] = []
-	camera.move_click.connect(func(cell: Vector2i) -> void: goals.append(cell))
+	camera.move_click.connect(func(cell: Vector2i, _raw: Vector2i) -> void: goals.append(cell))
 	camera.move_steer.connect(func(heading: Vector2) -> void: headings.append(heading))
 	camera.set_input_clock(20.0)
 	var press := InputEventMouseButton.new()
@@ -171,6 +171,7 @@ func _check_held_producers() -> void:
 	Input.flush_buffered_events()
 	expect(accepted_press["press_clock"] == 40.0 and goals.size() == 2 and headings.is_empty(),
 		"press and release classify against the same sampled scene clock")
-	expect(not goals.is_empty() and goals[-1] == Vector2i(3232, 2511),
+	var release_cell := Movement.native_cell(Movement.cell_to_world(camera._viewport_cell_position(latest.position)))
+	expect(goals.size() == 2 and goals[0] != release_cell and goals[1] == release_cell,
 		"point reissue uses the release coordinates when no separate mouse move was delivered")
 	camera.queue_free()

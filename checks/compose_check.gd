@@ -329,23 +329,22 @@ func _init() -> void:
 		"only %d wearer sockets sit 90+ deg from their hand -- if the hand really does stand in, this refusal can be reconsidered" % spread["far"])
 	assert(spread["near"] > spread["far"],
 		"most sockets now disagree with their hand (%d near, %d far)" % [spread["near"], spread["far"]])
-	# main.gd's class -> body-mesh map must actually resolve. It is READ from
-	# main.gd rather than restated here, so a name edited there and nowhere
-	# else fails this gate instead of silently drawing PlayerView's fallback
+	# The campaign selector and world start share the class -> body-mesh map.
+	# A miss must fail here instead of silently drawing PlayerView's fallback
 	# Gladiator for a Seraphim run. Distinctness matters as much as existence:
 	# all classes mapping to one mesh satisfies every per-entry lookup and is
 	# exactly what a copy-paste slip produces.
 	var seen_models := {}
-	for cls in MainScript.CLASS_MODEL:
-		var mn: String = MainScript.CLASS_MODEL[cls]
+	for cls in MainScript.CampaignStart.MODELS:
+		var mn: String = MainScript.CampaignStart.MODELS[cls]
 		var mi := models.index_of(mn)
 		assert(mi >= 0, "main.gd maps %s to %s, which models.pak does not carry" % [cls, mn])
 		assert(models.kind_of(mi) == Sacred.Models.KIND_MESH,
 			"%s (%s) is not a mesh entry -- an animation clip cannot be a body" % [mn, cls])
 		seen_models[mn] = true
-	assert(seen_models.size() == MainScript.CLASS_MODEL.size(),
+	assert(seen_models.size() == MainScript.CampaignStart.MODELS.size(),
 		"class body meshes collapsed: %d distinct over %d classes" % [
-			seen_models.size(), MainScript.CLASS_MODEL.size()])
+			seen_models.size(), MainScript.CampaignStart.MODELS.size()])
 
 	# RESOLVING IS NOT BUILDING, and the first version of this block asserted
 	# only the former -- which passed a map containing two names that produce no
@@ -356,8 +355,8 @@ func _init() -> void:
 	# point this number should be raised deliberately, not silently).
 	var built := 0
 	var unbuilt: Array[String] = []
-	for cls in MainScript.CLASS_MODEL:
-		var mn: String = MainScript.CLASS_MODEL[cls]
+	for cls in MainScript.CampaignStart.MODELS:
+		var mn: String = MainScript.CampaignStart.MODELS[cls]
 		var bv := PlayerView.new(models, mn, tp)
 		if bv.node != null:
 			built += 1
@@ -374,13 +373,11 @@ func _init() -> void:
 	# START_CLASS's own body must be one that works, or the default run draws
 	# nothing. This is the assertion that would have caught pointing START_CLASS
 	# at the magician.
-	assert(not unbuilt.has(MainScript.CLASS_MODEL[MainScript.START_CLASS]),
+	assert(not unbuilt.has(MainScript.CampaignStart.MODELS[MainScript.START_CLASS]),
 		"START_CLASS %s maps to %s, which does not build" % [
-			MainScript.START_CLASS, MainScript.CLASS_MODEL[MainScript.START_CLASS]])
+			MainScript.START_CLASS, MainScript.CampaignStart.MODELS[MainScript.START_CLASS]])
 
-	# The explicit set diagnostic uses real descriptor payloads too. Only
-	# slot-classified worn members go through wear; picker-only wings are not
-	# a garment merely because their model happens to declare skin weights.
+	# The explicit outfit diagnostic exercises exact descriptor payloads.
 	var sets := Sacred.Sets.new(install)
 	assert(sets.found, "bin/sets.bin did not decode -- the outfit chain cannot be tested")
 	var uriel: Array[int] = []
@@ -401,16 +398,14 @@ func _init() -> void:
 			"native set garment %d did not bind to its eligible body" % rec)
 	var hand := 1
 	for rec in blades:
-		dressed.equip(models, items.name_of(rec), hand, items.texture_of(rec))
+		dressed.equip_item(models, items, rec, hand)
 		hand += 1
 	assert(dressed.worn() == uriel.size() and dressed.worn_refused() == 0,
 		"the native set garment chain dropped an admitted member")
 	dressed.node.free()
 
-	# SERAPHIM carries Bone_weapon_01 and NOT _02, which is the ordinary case:
-	# only 192 of 1571 entries carry the off-hand socket at all. Its main hand
-	# docks and its off hand is refused. It is also START_CLASS's body, so this
-	# block is now testing the rig the default run actually draws.
+	# Shields use the retail forearm socket; generic off-hand weapons still
+	# require the named weapon socket, which this Seraphim body lacks.
 	var sv := PlayerView.new(models, "SERAPHIM.GRN", tp)
 	assert(sv.node != null, "SERAPHIM.GRN did not build")
 	var sskel: Skeleton3D = sv.node.get_node("Skeleton")
@@ -418,11 +413,107 @@ func _init() -> void:
 		and sskel.find_bone(ModelView.SOCKET_OFF) < 0,
 		"SERAPHIM no longer has exactly one of the two sockets -- pick another subject")
 	assert(sv.equip(models, "SWORD.GRN", 1), "SERAPHIM could not carry a sword")
-	assert(not sv.equip(models, "SHIELD_KITE.GRN", 2),
-		"SERAPHIM took a shield in an off hand it names no socket for")
-	assert(sv.equipped() == 1 and sv.equipped_refused() == 1,
-		"SERAPHIM docked %d and refused %d, expected 1 and 1" % [
-			sv.equipped(), sv.equipped_refused()])
+	assert(sv.equip_item(models, items, 4087, 2),
+		"Astrala's shield did not attach to the Seraphim left forearm")
+	var shield_entry := models.index_of(items.name_of(4087))
+	var forearm := sskel.find_bone("Bip01 L Forearm")
+	if forearm < 0: forearm = sskel.find_bone("Bip01 L ForeArm")
+	assert(forearm >= 0, "Seraphim rig lacks the native shield forearm")
+	var shield_mount: BoneAttachment3D = sskel.get_node("Socket_%s_%d" % [sskel.get_bone_name(forearm), shield_entry])
+	assert(shield_mount.bone_idx == forearm, "shield must follow the animated forearm")
+	var shield_piece: ModelView = shield_mount.get_child(0)
+	var shield_grip: Transform3D = shield_piece.socket_rest(ModelView.SOCKET_OFF)
+	assert((shield_piece.transform * shield_grip.origin).length() < DOCK_EPS,
+		"shield placement displaced the authored grip from the forearm")
+	var shield_mesh := shield_piece.find_child("Mesh", true, false) as MeshInstance3D
+	var shield_fx := shield_mesh.get_surface_override_material(0) as ShaderMaterial
+	assert(shield_fx != null and shield_fx.get_shader_parameter(&"gear_mode") == 1,
+		"Astrala's shield lost its authored double scroll")
+	var shield_tiles := shield_fx.get_shader_parameter(&"gear_texture") as Texture2D
+	var shield_glow := shield_fx.get_shader_parameter(&"gear_glow") as Texture2D
+	var cached_textures: Dictionary = tp.get_meta(&"model_textures")
+	var glow_id := Sacred.TextureFormat.find_model_texture(tp, "FX_MULTITEXGLOW01.TGA")
+	assert(shield_tiles != null and shield_tiles == cached_textures.get(198), "wrong shield effect atlas")
+	assert(shield_glow != null and shield_glow == cached_textures.get(glow_id), "wrong shield glow atlas")
+	assert(not sv.equip(models, "SWORD.GRN", 2), "missing generic off-hand socket was bypassed")
+	assert(sv.equipped() == 2 and sv.equipped_refused() == 1)
+	var wings := weapons.native_payload(items.weapon_row_of(4086))
+	assert(sv.wear(models, items, armour, 4086, wings, 1),
+		"Astrala's wings did not dock to the Seraphim spine")
+	var wing_entry := models.index_of(items.name_of(4086))
+	var spine := sskel.find_bone("Bip01 Spine2")
+	var wing_mount: BoneAttachment3D = sskel.get_node("Socket_Bip01 Spine2_%d" % wing_entry)
+	assert(wing_mount.bone_idx == spine, "wings must follow the animated upper spine")
+	var wing: ModelView = wing_mount.get_child(0)
+	var wing_grip: Transform3D = wing.socket_rest("Bone_spine")
+	assert((wing.transform * wing_grip.origin).length() < DOCK_EPS
+		and wing.get_node_or_null("Skeleton/Mesh") != null
+		and not wing.bound_bones().is_empty(), "docking must retain the wing's own weighted mesh and authored anchor")
+	var astrala_mesh: MeshInstance3D = wing.get_node("Skeleton/Mesh")
+	for surface in astrala_mesh.get_surface_override_material_count():
+		var material := astrala_mesh.get_surface_override_material(surface) as ShaderMaterial
+		assert(material != null and material.get_shader_parameter(&"gear_mode") == 1,
+			"Astrala's wings lost the equipped item's moving material")
+	var boots := weapons.native_payload(items.weapon_row_of(4083))
+	assert(sv.wear(models, items, armour, 4083, boots, 1), "Astrala's boots did not bind")
+	var boots_mesh: MeshInstance3D = sskel.get_node("Worn_%d" % models.index_of(items.name_of(4083)))
+	var boots_fx := boots_mesh.get_surface_override_material(0) as ShaderMaterial
+	assert(boots_fx != null and boots_fx.get_shader_parameter(&"gear_texture") == shield_tiles,
+		"rebound skinned gear did not retain its authored effect texture")
+	for sample in [Vector3i(4017, 2, 7350), Vector3i(4018, 3, 7356), Vector3i(7061, 4, 7184)]:
+		assert(items.material_fx_of(sample.x) == Vector2i(sample.y, sample.z),
+			"missing retail animation for item %d" % sample.x)
+		var ground := preload("res://view/ground_loot_view.gd").new(models, items, sample.x, tp)
+		assert(ground.place_object(Vector2.ZERO, Vector2.RIGHT, 0.0, items.category_of(sample.x)),
+			"animated ground item %d could not be placed" % sample.x)
+		var ground_fx := ground._mesh.get_surface_override_material(0) as ShaderMaterial
+		assert(ground_fx != null, "animated ground item %d was drawn static" % sample.x)
+		var tiles := ground_fx.get_shader_parameter(&"gear_texture") as Texture2D
+		assert(ground_fx.get_shader_parameter(&"gear_mode") == sample.y
+			and tiles != null and tiles == cached_textures.get(sample.z),
+			"ground item %d lost its definition's FX mode or texture" % sample.x)
+		if sample.x == 4017:
+			# session_items_check covers flight timing and terrain; the view follows the supplied poses.
+			ground.update_pose(Vector3(0, 0, 25), Vector3.ZERO, 0, 0)
+			var born: Transform3D = ground.node.transform
+			ground.update_pose(Vector3(3, 1, 72.5), Vector3(0.5, -0.75, 0.25), 0, 0)
+			var airborne: Transform3D = ground.node.transform
+			assert(not airborne.origin.is_equal_approx(born.origin) and not airborne.basis.is_equal_approx(born.basis),
+				"emitted gear must translate and spin during its toss")
+			var rest := Vector3(11, 5, 0)
+			var angles := Vector3(1, -1.5, 0.5)
+			ground.update_pose(rest, angles, 0, 0)
+			var landed: Transform3D = ground.node.transform
+			assert(not landed.origin.is_equal_approx(airborne.origin), "landed gear must move to its settled position")
+			ground.update_pose(rest, angles, 0, 0)
+			assert(ground.node.transform.is_equal_approx(landed), "landed gear must sit still on the ground")
+		ground.node.free()
+	assert(items.material_fx_of(4089) == Vector2i.ZERO, "static helmet inherited neighbouring FX")
+	var fx_record := 3111
+	var fx_payload := weapons.native_payload(items.weapon_row_of(fx_record))
+	assert(sv.wear(models, items, armour, fx_record, fx_payload, 1), "lightning wings did not dock")
+	var fx_entry := models.index_of(items.name_of(fx_record))
+	var fx_mount: BoneAttachment3D = sskel.get_node("Socket_Bip01 Spine2_%d" % fx_entry)
+	var fx_mesh := fx_mount.find_child("Mesh", true, false) as MeshInstance3D
+	assert(fx_mesh != null, "the docked lightning wing lost its mesh")
+	var lightning_count := 0
+	for surface in fx_mesh.get_surface_override_material_count():
+		var fx: Material = fx_mesh.get_surface_override_material(surface)
+		if fx is ShaderMaterial and fx.shader == preload("res://shaders/wing_lightning.gdshader"):
+			lightning_count += 1
+			var strip := fx.get_shader_parameter(&"skin") as Texture2D
+			assert(strip != null and strip.get_size() == Vector2(256, 256),
+				"the body skin override replaced the authored lightning strip")
+	assert(lightning_count == 1, "only Granny batch zero should scroll additively")
+	for marker in 4:
+		var name := "sera03_fx%d" % marker
+		var glint := fx_mount.get_child(0).get_node_or_null("Glint_" + name) as MeshInstance3D
+		assert(glint != null, "mode-nine wing is missing its glint at " + name)
+		var material := glint.material_override as ShaderMaterial
+		assert(material != null and material.get_shader_parameter(&"sprite") == cached_textures.get(14910),
+			"the Sereish glint must sample PARTICLE_SERA03.TGA")
+	assert(wing.find_children("Glint_*", "MeshInstance3D", true, false).is_empty(),
+		"Astrala's scroll mode must not acquire Sereish glints")
 
 	# THE LIVE WIRING, on the real cast. This is main.gd's _build_npcs minus the
 	# scene tree: the same Startcode -> Items -> PlayerView -> equip chain over
@@ -448,10 +539,10 @@ func _init() -> void:
 			continue
 		roster_built += 1
 		for slot in [1, 2]:
-			var held := items.name_of(rec["main" if slot == 1 else "off"])
-			if held == "":
+			var held: int = rec["main" if slot == 1 else "off"]
+			if held == 0:
 				continue
-			if npc.equip(models, held, slot):
+			if npc.equip_item(models, items, held, slot):
 				roster_hands += 1
 			else:
 				roster_refused += 1

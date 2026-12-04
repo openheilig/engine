@@ -34,6 +34,7 @@ var _easing := false
 var _clock := -1.0
 var _drawn_width := -1
 var _drawn_text := ""
+var _previous_mouse_mode := Input.MOUSE_MODE_VISIBLE
 
 
 func _init(install: String) -> void:
@@ -93,6 +94,9 @@ func open(image_name: String) -> void:
 	_easing = false
 	_clock = Time.get_ticks_usec() / 1000000.0
 	_drawn_width = -1
+	if not visible and DisplayServer.get_name() != "headless":
+		_previous_mouse_mode = Input.mouse_mode
+		Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
 	visible = true
 	_present(_value, _text)
 
@@ -148,9 +152,19 @@ func direct(value: float, text: String) -> void:
 
 
 func close() -> void:
+	_restore_pointer()
 	visible = false
 	_easing = false
 	_image = null
+
+
+func _exit_tree() -> void:
+	_restore_pointer()
+
+
+func _restore_pointer() -> void:
+	if visible and DisplayServer.get_name() != "headless" and Input.mouse_mode == Input.MOUSE_MODE_HIDDEN:
+		Input.mouse_mode = _previous_mouse_mode
 
 
 func _present(value: float, text: String) -> void:

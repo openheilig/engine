@@ -64,15 +64,16 @@ static func native_to_lattice(point: Vector3) -> Vector2:
 		(screen.y * LATTICE_X.x - screen.x * LATTICE_X.y) * inverse_det)
 
 
-## Native item angle -> actor+112/+116, 0x081654CE and 0x080D624E.
-static func heading_from_degrees(degrees: float) -> Vector2:
-	if not is_finite(degrees):
-		return Vector2(NAN, NAN)
-	var angle := degrees * 0.017453292
-	var screen := Vector2(cos(angle), sin(angle))
-	var inverse_det := Vector2(1.0 / (LATTICE_Y.y * LATTICE_X.x - LATTICE_Y.x * LATTICE_X.y), 0).x
-	return Vector2((screen.x * LATTICE_Y.y - screen.y * LATTICE_Y.x) * inverse_det,
-		(screen.y * LATTICE_X.x - screen.x * LATTICE_X.y) * inverse_det)
+## 82E276C's named-anchor dismount branch. The caller admits the rider type,
+## samples the horse's live start_bone and supplies the release-pose decision.
+static func anchored_dismount_position(start_bone: Vector3, horse_position: Vector2i,
+		release_pose: bool) -> Vector2:
+	if not start_bone.is_finite():
+		return Vector2.INF
+	if release_pose:
+		return Vector2(horse_position)
+	return Vector2(Vector2i(native_to_lattice(start_bone))) # Native truncates toward zero.
+
 
 
 ## The native setter converts two absolute points then subtracts, so preserve
@@ -103,10 +104,14 @@ static func support_height_native(point: Vector2i, grid: PackedByteArray, offset
 		base_height: float) -> float:
 	if offset < 0 or offset + Sacred.CELL > grid.size():
 		return NAN
-	var local := Vector2(fmod(float(point.x), CELL_UNITS), fmod(float(point.y), CELL_UNITS))
-	var p := LATTICE_X * local.x + LATTICE_Y * local.y - Vector2(0, 24)
 	var heights := Vector4(grid.decode_s8(offset + 24), grid.decode_s8(offset + 25),
 		grid.decode_s8(offset + 26), grid.decode_s8(offset + 27)) * 2.5
+	return fan_height(point, heights, base_height)
+
+
+static func fan_height(point: Vector2i, heights: Vector4, base_height: float = 0.0) -> float:
+	var local := Vector2(fmod(float(point.x), CELL_UNITS), fmod(float(point.y), CELL_UNITS))
+	var p := LATTICE_X * local.x + LATTICE_Y * local.y - Vector2(0, 24)
 	var center := (heights.x + heights.y + heights.z + heights.w) * 0.25
 	var a: int
 	var b: int

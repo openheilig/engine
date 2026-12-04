@@ -158,12 +158,14 @@ func worn_record(definition: int, native_inline: PackedByteArray, wearer_record:
 	if not found or not WEARER_FLAGS.has(wearer_record) or native_inline.size() != 130:
 		return -1
 	var payload_type := _items.native_payload_type(definition)
-	if payload_type < 1 or native_inline.decode_u32(0) != payload_type:
-		return -1
+	var stat_type := native_inline.decode_u32(0)
+	var base := _items.base_definition_of(definition)
 	var flags := native_inline.decode_u32(4)
+	# 83711A6 peels the stat type for generated equipment, not its world model.
+	if payload_type < 1 or (stat_type != payload_type and not ((flags & 0x10000000) != 0 and stat_type == base)):
+		return -1
 	if (flags & 0x40) != 0:
 		return -1
-	var base := _items.base_definition_of(definition)
 	if base < 1 or _ambiguous_record_keys.has(base):
 		return -1
 	if _group_of_record.has(base):

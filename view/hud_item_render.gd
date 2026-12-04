@@ -1,8 +1,9 @@
 extends SubViewport
 ## The taskbar weapon slot's item picture, transcribed from sub_85E5CA0 ->
 ## sub_8109CF8: the equipped weapon's own model drawn orthographically at one
-## unit per pixel, looking straight down -Y with +Z up the screen, posed by
-## its weapon.pak row (sub_814D4E8): v' = v * S(row+0) * Rx(row+4) * Ry(row+8)
+## unit per pixel, looking straight down -Y with +Z up the screen, posed after
+## the model loader's signed scale by its weapon.pak row (sub_814D4E8):
+## v' = v * S(row+0) * Rx(row+4) * Ry(row+8)
 ## * Rz(row+12) + (row+16, 0, row+24), and its origin placed at the slot
 ## corner plus (16*row[28] - (row[20]-2), 16*row[29] - (row[21]-5))
 ## (sub_814D708).
@@ -80,7 +81,11 @@ func show_item(models: Sacred.Models, tex_pak: Sacred.Pak, items: Sacred.Items,
 	if definition <= 0 or models == null or items == null or weapons == null:
 		return
 	var row := weapons.raw_row(items.weapon_row_of(definition))
-	var view := PlayerView.new(models, items.name_of(definition), tex_pak, items.texture_of(definition))
+	var effect := items.material_fx_of(definition)
+	# 810A7C0 scrolls modes 1–4 only. The opaque Sereish icon has no sweep.
+	if effect.x not in [1, 2, 3, 4]:
+		effect = Vector2i.ZERO
+	var view := PlayerView.new(models, items.name_of(definition), tex_pak, items.texture_of(definition), effect)
 	if view.node == null:
 		return
 	_holder.add_child(view.node)
@@ -91,8 +96,11 @@ func show_item(models: Sacred.Models, tex_pak: Sacred.Pak, items: Sacred.Items,
 	for surface in view._mesh.get_surface_override_material_count():
 		var material := view._mesh.get_surface_override_material(surface) as ShaderMaterial
 		material.set_shader_parameter(&"ambient_value", 1.0)
-	# Native pose, then the LH->RH mirror (y -> -y) under a camera below.
-	view.node.transform = Transform3D(Basis.from_scale(Vector3(1, -1, 1)), Vector3.ZERO) * pose(row)
+	# 810DBBC converts the GRN before the weapon pose.
+	var scale := view._native_model_scale
+	var model_basis := Basis.from_scale(Vector3(scale.x, -scale.y, scale.z))
+	view.node.transform = Transform3D(Basis.from_scale(Vector3(1, -1, 1)), Vector3.ZERO) \
+		* pose(row) * Transform3D(model_basis, Vector3.ZERO)
 	var offset: Vector2 = origin_offset(row) if anchor_offset == null else anchor_offset
 	# The native item draw is not scissored to its slot. Derive the target
 	# from the posed model rather than clipping long blades/hilts at 63px.
@@ -106,4 +114,4 @@ func show_item(models: Sacred.Models, tex_pak: Sacred.Pak, items: Sacred.Items,
 	var center := Vector2(draw_origin) + Vector2(size) * 0.5
 	_camera.transform = Transform3D(Basis(Vector3(1, 0, 0), Vector3(0, 0, 1), Vector3(0, -1, 0)),
 		Vector3(center.x - offset.x, -2000.0, offset.y - center.y))
-	render_target_update_mode = SubViewport.UPDATE_ONCE
+	render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE if effect.x != 0 else SubViewport.UPDATE_ONCE

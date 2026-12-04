@@ -193,10 +193,11 @@ func advance(real_delta: float, simulation_delta: float, gameplay_admitted: bool
 	queue_redraw()
 
 func _draw() -> void:
+	var screen := get_global_transform_with_canvas().affine_inverse() * get_viewport_rect()
 	if _cinematic_branch:
 		if _bar_height > 0.0:
-			draw_rect(Rect2(0, 0, 1024, _bar_height), Color.BLACK)
-			draw_rect(Rect2(0, 768 - _bar_height, 1024, _bar_height), Color.BLACK)
+			draw_rect(Rect2(screen.position, Vector2(screen.size.x, _bar_height)), Color.BLACK)
+			draw_rect(Rect2(screen.position.x, screen.end.y - _bar_height, screen.size.x, _bar_height), Color.BLACK)
 	elif _gameplay_admitted and _mount_error.is_empty():
 		var y := HEADLINE_RECT.position.y
 		for record: Dictionary in _headlines:
@@ -213,7 +214,7 @@ func _draw() -> void:
 						_draw_headline(record, Vector2(x_offset, y + y_offset), glow)
 			y += _font.height
 	if _fade_active:
-		draw_rect(Rect2(0, 0, 1024, 768), Color(0, 0, 0, float(_fade_alpha) / 255.0))
+		draw_rect(screen, Color(0, 0, 0, float(_fade_alpha) / 255.0))
 
 func _headline_layout(text: String) -> Dictionary:
 	# Flags1 does not word-wrap/justify or collapse presentation-text spaces.

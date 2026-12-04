@@ -22,7 +22,7 @@ legitimately owns a `_process`, so it is not a `view/` file.
 | `native_actor_shadow.gd` | Actor type/branch, native model/heading transforms, and authored support-height sampling. Projected/stencil shadows and final raster parity remain incomplete. |
 | `hud.gd` | Retail's taskbar and the player-portrait frame, blitted from retail's own sheets at retail's own coordinates on a fixed 1024×768 canvas. Slot and rail counts derive from the number of ASSIGNED arts, not a constant. |
 | `liquid.gd` | The cached canvas liquid materials — the 14-record table, its frame sets and fixed 2048 ms cadence — supplied to FloorView in authored cell order. |
-| `cursor.gd` | Sacred's own mouse pointer, read from the install at runtime. |
+| `cursor.gd` | Retail-data software cursors: world actions, equipment-specific attacks, NPC services/dialogue, carried-item replacement, map directions/pin and admission glow. |
 | `rig_placement.gd` | A `SkeletonModifier3D` that places a rig. Deliberately has **no** `class_name`: a newly added global class is not in Godot's script-class cache for a `--path` run until the project is reimported. |
 
 Ordinary models and liquids now share the native pass order; this is not full

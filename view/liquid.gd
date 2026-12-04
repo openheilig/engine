@@ -68,14 +68,14 @@ const REFLECTIVE := [true, true, true, true, false, false, false, false,
 ## not terminate cannot spin here.
 const FRAME_MAX := 64
 
-## The original 80E3EB2 chooses prebuilt 4×4 water and 2×2 reflection tiles
-## by the low bits of the sector-local cell coordinates.
+## Native 80E3EB2 indexes quarter tiles for water and half tiles for
+## reflection with the low bits of the cell coordinates.
 var _water_uvs := _build_uvs(4)
 var _reflection_uvs := _build_uvs(2)
 
 var _pak: Pak
 var _cache: Dictionary = {}   ## material id -> ShaderMaterial (null when unbuildable)
-var _reflections: Dictionary[int, ShaderMaterial] = {}
+var _reflection_cache: Dictionary[int, ShaderMaterial] = {}
 
 
 func _init(texture_pak: Pak) -> void:
@@ -91,7 +91,7 @@ func uv_for(x: int, y: int, reflection: bool) -> PackedVector2Array:
 static func _build_uvs(period: int) -> Array[PackedVector2Array]:
 	var tiles: Array[PackedVector2Array] = []
 	tiles.resize(period * period)
-	var step := 1.0 / float(period)
+	var step := 1.0 / period
 	for y in period:
 		for x in period:
 			var u := x * step
@@ -101,36 +101,33 @@ static func _build_uvs(period: int) -> Array[PackedVector2Array]:
 				Vector2(u + step, v + step), Vector2(u, v + step)])
 	return tiles
 
+
+static func set_frame_clock(clock_ms: int) -> void:
+	RenderingServer.global_shader_parameter_set(&"native_liquid_tick", (clock_ms >> 1) & 1023)
+
+
 ## The animated material for liquid id `id`, or null when its frames will not
 ## load. Cached, including the failure: a material that cannot be built will not
 ## build on the next sector either, and retrying it per sector would re-decode
 ## up to 50 images each time.
-func material_for(id: int, checkpoint: Callable = Callable()) -> ShaderMaterial:
-	if _cache.has(id):
-		return _cache[id]
-	var mat := await _build(id, checkpoint)
-	# Cancellation is not a decode failure. A later sector must be able to
-	# request this material again rather than inherit a cached null.
-	if checkpoint.is_valid() and not await checkpoint.call():
-		return null
-	_cache[id] = mat
-	return mat
-
-
-func reflection_for(id: int, checkpoint: Callable) -> ShaderMaterial:
-	if _reflections.has(id):
-		return _reflections[id]
-	var surface := await material_for(id, checkpoint)
-	if surface == null:
-		return null
-	# Retain the existing texture selection until the native binding is
-	# verified. Share the decoded layers; only the blend equation changes.
-	var material := ShaderMaterial.new()
-	material.shader = REFLECTION_SHADER
-	material.set_shader_parameter(&"frames", surface.get_shader_parameter(&"frames"))
-	material.set_shader_parameter(&"frame_count", surface.get_shader_parameter(&"frame_count"))
-	_reflections[id] = material
-	return material
+func material_for(id: int, checkpoint: Callable = Callable(), reflection: bool = false) -> ShaderMaterial:
+	if not _cache.has(id):
+		var built := await _build(id, checkpoint)
+		# Cancellation is not a decode failure.
+		if checkpoint.is_valid() and not await checkpoint.call():
+			return null
+		_cache[id] = built
+	var surface: ShaderMaterial = _cache[id]
+	if surface == null or not reflection:
+		return surface
+	if not _reflection_cache.has(id):
+		var material := ShaderMaterial.new()
+		material.shader = REFLECTION_SHADER
+		# Preserve the current texture selection; native reflection binding is separate.
+		material.set_shader_parameter(&"frames", surface.get_shader_parameter(&"frames"))
+		material.set_shader_parameter(&"frame_count", surface.get_shader_parameter(&"frame_count"))
+		_reflection_cache[id] = material
+	return _reflection_cache[id]
 
 
 func _build(id: int, checkpoint: Callable) -> ShaderMaterial:

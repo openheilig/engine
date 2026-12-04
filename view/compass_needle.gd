@@ -16,10 +16,16 @@ var _angle := 0.0
 var _shown := false
 var _marker_angle := 0.0
 var _marker_alpha := 0.0
-## Slot2: user waypoint, UI_COMPASS_RED at the outer58x29 orbit.
-const RED := Rect2(133,121,16,15)
+## Slot 2 (waypoint): UI_COMPASS_RED orbiting at (58, 29).
+const RED := Rect2(133, 121, 16, 15)
+const RED_ORBIT := Vector2(58.0, 29.0)
 var _waypoint_angle := 0.0
 var _waypoint_shown := false
+## The temporary slot shares either atlas batch without owning either slot.
+var _temporary_angle := 0.0
+var _temporary_shown := false
+var _temporary_inner := false
+
 
 func set_waypoint(delta: Variant) -> void:
 	var shown := delta is Vector2
@@ -37,6 +43,40 @@ func _init(sheet_texture: Texture2D) -> void:
 	sheet = sheet_texture
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	size = Vector2(1024, 768)
+
+
+func _ready() -> void:
+	set_process(_temporary_shown)
+
+
+func _process(_delta: float) -> void:
+	_update_temporary_phase(Time.get_ticks_msec())
+
+
+func set_temporary(delta: Variant) -> void:
+	var shown := delta is Vector2
+	var angle := _temporary_angle
+	if shown:
+		var v := compass_vector(delta)
+		angle = atan2(v.x, v.y) + 1.5707964
+	if shown == _temporary_shown and is_equal_approx(angle, _temporary_angle):
+		return
+	if shown != _temporary_shown:
+		_temporary_shown = shown
+		set_process(shown)
+		if shown:
+			_update_temporary_phase(Time.get_ticks_msec())
+	_temporary_angle = angle
+	queue_redraw()
+
+
+func _update_temporary_phase(milliseconds: int) -> void:
+	# sub_85E7556 uses the global stopwatch's uint32 milliseconds: switch
+	# batches every ~300ms, rather than fading one sprite into the other.
+	var inner := ((458129845 * (milliseconds & 0xffffffff)) & 0x2000000000) != 0
+	if inner != _temporary_inner:
+		_temporary_inner = inner
+		queue_redraw()
 
 
 ## `delta` = target - hero in native world units (x east, y south).
@@ -73,12 +113,12 @@ func set_marker(delta: Variant, alpha: float) -> void:
 		queue_redraw()
 
 
-func marker_quad(angle: float) -> PackedVector2Array:
+func marker_quad(angle: float, orbit: Vector2) -> PackedVector2Array:
 	var points := PackedVector2Array()
 	for corner: Vector2 in [Vector2(-1, -1), Vector2(1, -1), Vector2(-1, 1), Vector2(1, 1)]:
 		var p := corner * BLUE.size * 0.5
-		points.append(Vector2(sin(angle) * BLUE_ORBIT.x + CENTER.x + cos(angle) * p.x - sin(angle) * p.y,
-			CENTER.y - cos(angle) * BLUE_ORBIT.y + sin(angle) * p.x + cos(angle) * p.y))
+		points.append(Vector2(sin(angle) * orbit.x + CENTER.x + cos(angle) * p.x - sin(angle) * p.y,
+			CENTER.y - cos(angle) * orbit.y + sin(angle) * p.x + cos(angle) * p.y))
 	return points
 
 
@@ -106,10 +146,11 @@ func _draw() -> void:
 		return
 	if _shown:
 		_draw_rect_quad(quad(_angle), ARROW, Color.WHITE)
+	if _temporary_shown:
+		var orbit := BLUE_ORBIT if _temporary_inner else RED_ORBIT
+		var region := BLUE if _temporary_inner else RED
+		_draw_rect_quad(marker_quad(_temporary_angle, orbit), region, Color.WHITE)
 	if _marker_alpha > 0.0:
-		_draw_rect_quad(marker_quad(_marker_angle), BLUE, Color(1, 1, 1, _marker_alpha))
+		_draw_rect_quad(marker_quad(_marker_angle, BLUE_ORBIT), BLUE, Color(1, 1, 1, _marker_alpha))
 	if _waypoint_shown:
-		var points := marker_quad(_waypoint_angle)
-		var offset := Vector2(sin(_waypoint_angle)*28.0,-cos(_waypoint_angle)*14.0)
-		for i in points.size(): points[i] += offset
-		_draw_rect_quad(points,RED,Color.WHITE)
+		_draw_rect_quad(marker_quad(_waypoint_angle, RED_ORBIT), RED, Color.WHITE)

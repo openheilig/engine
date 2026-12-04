@@ -154,6 +154,8 @@ var _scene_actors: Dictionary[int, Dictionary] = {}
 var _scene_native_corpse_fx: Dictionary[String, Dictionary] = {}
 var _native_corpse_environment: Dictionary = {}
 var _native_corpse_to_source_screen: Callable
+var _liquid_exterior_day := false
+var _liquid_reflection_light := 255
 ## Main's authored model queue participates in complete-scene readiness.
 var pending_scripted_objects := 0
 var _placement_serial := 0
@@ -202,6 +204,7 @@ func setup(cam: IsoCamera, tex_pak: Sacred.Pak, tiles: Sacred.Tiles, world: Sacr
 		push_error("SectorView: exact static admission requires shared Interior/Triggers")
 	if _interior != null:
 		_interior.state_changed.connect(_on_trigger_state_changed)
+	refresh_material_13()
 	_stats = opts.get("stats", false)
 	_markers = opts.get("markers", false)
 	_objects = opts.get("objects", true)
@@ -234,20 +237,27 @@ func stream(_delta: float) -> void:
 	if DisplayServer.get_name() == "headless":
 		_floor_view.sync()
 
-## Returns model IDs in published view order, not frontmost-alpha order.
+var _pick_revision := -1
+var _pick_boxes: Array[Dictionary] = []
+
+
+## Read-only snapshot in published view order, not frontmost-alpha order.
 func actor_pick_boxes() -> Array[Dictionary]:
-	var boxes: Array[Dictionary] = []
+	if _pick_revision == _floor_view.pick_revision:
+		return _pick_boxes
+	_pick_revision = _floor_view.pick_revision
+	_pick_boxes = []
 	for entry: Dictionary in _floor_view._actor_commands:
 		if entry.get("kind", "") == "native_corpse_fx":
 			continue
 		var actor: Dictionary = entry["actor"]
 		var model: Node3D = actor["model"]
-		if not is_instance_valid(model) or actor["phases"].is_empty():
+		if not is_instance_valid(model) or model.has_meta(&"native_additive_crop") or actor["phases"].is_empty():
 			continue
 		var rect: Rect2i = actor["capture"].pick_bounds()
 		if rect.has_area():
-			boxes.append({"model_id": model.get_instance_id(), "rect": rect})
-	return boxes
+			_pick_boxes.append({"model_id": model.get_instance_id(), "rect": rect})
+	return _pick_boxes
 
 ## Keep one crop target per live model, but preserve every native grid-phase
 ## occurrence. Ownership stays with the original parent (including sectors).
@@ -334,9 +344,11 @@ func register_native_corpse_fx(effect: Dictionary, draw: Callable, to_port: Call
 			or not draw.is_valid() or not to_port.is_valid():
 		return {"error": "native corpse FX lacks the actual SectorView floor/interior/items/painter owners"}
 	if not effect.get("id") is String or effect["id"].is_empty() \
-			or effect.get("type") not in [774, 775, 780, 781, 823, 907, 908] \
+			or effect.get("type") not in [774, 775, 780, 781, 791, 802, 823, 853, 854, 856, 866,
+				887, 907, 908, 918, 1160, 1161, 1172, 1180, 1181] \
 			or not effect.get("raw_position") is Vector2i or not effect.get("support_ref") is int \
-			or not effect.get("layer") is int or not effect.get("phase_flags20") is int:
+			or not effect.get("layer") is int or not effect.get("phase_flags20") is int \
+			or (effect.get("type") == 1172 and not effect.get("position") is Vector3):
 		return {"error": "native corpse FX source spatial/phase packet differs"}
 	if _items.native_definition_kind(int(effect["type"])) != 12:
 		return {"error": "native corpse FX factory definition is not the actual mounted kind12"}
@@ -392,13 +404,20 @@ func _apply_native_corpse_fx_admission(state: Dictionary) -> Dictionary:
 		# This is the source cFX's own20 mask, not victim ActorState flags
 		# or Items flags. The initialized effects here have neither 4 nor 800000.
 		var flags: int = effect["phase_flags20"]
-		for support_order: int in _interior.dynamic_support_orders(cell, int(effect["support_ref"])):
-			var pass_id := 3
-			if (flags & 0x800000) != 0:
-				pass_id = 4
-			elif (flags & 4) != 0 and (support_order < 0 or effect["layer"] == 0):
-				pass_id = 0
-			phases.append(Vector3i(pass_id, support_order, 1))
+		if type_id == 1172:
+			# FX_GUNFIRE has no placement record: exactly ONE base pass-3
+			# phase (00020.c LABEL_88 stores it at the event position). The
+			# dynamic support fan-out would additively redraw the same
+			# world-space flash once per support grid of the ordering cell.
+			phases.append(Vector3i(3, -1, 1))
+		else:
+			for support_order: int in _interior.dynamic_support_orders(cell, int(effect["support_ref"])):
+				var pass_id := 3
+				if (flags & 0x800000) != 0:
+					pass_id = 4
+				elif (flags & 4) != 0 and (support_order < 0 or effect["layer"] == 0):
+					pass_id = 0
+				phases.append(Vector3i(pass_id, support_order, 1))
 	return _floor_view.set_native_corpse_fx(effect, (cell.x + cell.y) * 6400 + cell.x,
 		int(state["sequence"]), phases, state["draw"], state["to_port"])
 
@@ -419,6 +438,14 @@ func configure_native_corpse_environment(profile: Dictionary, to_screen: Callabl
 			(int(profile["flags16"]) & 0x20) == 0 and not bool(profile["interior40252"]))
 	_native_corpse_environment = profile.duplicate(true)
 	_native_corpse_to_source_screen = to_screen
+	var exterior_day := (int(profile["flags16"]) & 0x20) == 0 and not bool(profile["interior40252"])
+	if _liquid_exterior_day != exterior_day:
+		_liquid_exterior_day = exterior_day
+		RenderingServer.global_shader_parameter_set(&"native_liquid_exterior_day", exterior_day)
+	var reflection_light := 255 - int(profile["transparency77188"])
+	if _liquid_reflection_light != reflection_light:
+		_liquid_reflection_light = reflection_light
+		RenderingServer.global_shader_parameter_set(&"native_liquid_reflection_light", reflection_light)
 	return {"ok": true}
 
 
@@ -571,6 +598,12 @@ func _exit_tree() -> void:
 	_slice_frame = -1
 	_last_view = Vector3(NAN, NAN, NAN)
 	_in_sync = false
+	if _liquid_exterior_day:
+		_liquid_exterior_day = false
+		RenderingServer.global_shader_parameter_set(&"native_liquid_exterior_day", false)
+	if _liquid_reflection_light != 255:
+		_liquid_reflection_light = 255
+		RenderingServer.global_shader_parameter_set(&"native_liquid_reflection_light", 255)
 
 
 func _sector_dist(key: int, here: Vector2) -> float:
@@ -751,7 +784,7 @@ func _build_sector(gx: int, gy: int, job: Dictionary) -> MeshInstance3D:
 				Vector3(px + HW, py, pz),    # E
 				Vector3(px, py - HH, pz),    # S
 				Vector3(px - HW, py, pz)])   # W
-			var uv_liquid: PackedVector2Array = _liquid.uv_for(x, y, false)
+			var uv_liquid: PackedVector2Array = _liquid.uv_for(int(x), int(y), false)
 			var id := lid10 if second else lid9
 			# RGB is the cell's per-corner light, as everywhere. ALPHA is
 			# retail's depth fade (row 1011): the material's +0xD0 multiplier
@@ -768,24 +801,23 @@ func _build_sector(gx: int, gy: int, job: Dictionary) -> MeshInstance3D:
 				var depth := d8 - 256 if d8 > 127 else d8
 				var la := clampi(lmult * depth, 0, 255) / 255.0
 				col_liquid.append(Color(ls, ls, ls, la))
-				# Reflection: grey tint, fixed factor-8 depth fade (row 1012),
-				# independent of the record's alpha multiplier.
+				# Reflection uses this depth byte with 83AD576's live solar factor.
 				if refl:
 					var ra := clampi(-8 * depth, 0, 255) / 255.0
-					col_refl.append(Color(ls, ls, ls, ra))
+					col_refl.append(Color(1.0, 1.0, 1.0, ra))
 			var idx_liquid := PackedInt32Array([lv, lv + 1, lv + 2, lv, lv + 2, lv + 3])
 			if refl:
 				var rlv := rpos2.size() if second else rpos.size()
 				var idx_refl := PackedInt32Array([rlv, rlv + 1, rlv + 2, rlv, rlv + 2, rlv + 3])
-				var uv_reflection: PackedVector2Array = _liquid.uv_for(x, y, true)
+				var uv_refl: PackedVector2Array = _liquid.uv_for(int(x), int(y), true)
 				if second:
 					rpos2.append_array(quad_liquid)
-					ruv2.append_array(uv_reflection)
+					ruv2.append_array(uv_refl)
 					rcol2.append_array(col_refl)
 					ridx2.append_array(idx_refl)
 				else:
 					rpos.append_array(quad_liquid)
-					ruv.append_array(uv_reflection)
+					ruv.append_array(uv_refl)
 					rcol.append_array(col_refl)
 					ridx.append_array(idx_refl)
 			if second:
@@ -931,12 +963,8 @@ func _build_sector(gx: int, gy: int, job: Dictionary) -> MeshInstance3D:
 				return null
 			if (set[4] as PackedInt32Array).is_empty():
 				continue
-			var checkpoint := _build_checkpoint.bind(job)
-			var material: ShaderMaterial
-			if reflection:
-				material = await _liquid.reflection_for(set[0], checkpoint)
-			else:
-				material = await _liquid.material_for(set[0], checkpoint)
+			var material: ShaderMaterial = await _liquid.material_for(
+				set[0], _build_checkpoint.bind(job), reflection)
 			if not await _build_checkpoint(job):
 				return null
 			if material == null:
@@ -948,7 +976,7 @@ func _build_sector(gx: int, gy: int, job: Dictionary) -> MeshInstance3D:
 			arrays[Mesh.ARRAY_COLOR] = set[3]
 			arrays[Mesh.ARRAY_INDEX] = set[4]
 			liquids.append({"material": material, "arrays": arrays,
-				"metadata": set[5], "reflection": reflection})
+				"metadata": set[5], "reflection": reflection, "material_id": set[0]})
 			quads += (set[4] as PackedInt32Array).size() / 6
 			lids.append(set[0])
 		if quads > 0:
@@ -1199,6 +1227,11 @@ func _build_objects(cells: PackedByteArray, gx: int, gy: int, job: Dictionary) -
 				"trigger": trigger_id, "mask": obj["mask"], "static": obj["id"],
 				"order": Vector3i(obj["draw_pass"], obj["cell_order"], obj["chain_order"]),
 				"shadow": obj["shadow"]})
+			if _items.light_radii.has(obj["type"]):
+				var center := Vector2(p.x, -p.y)
+				if (obj["flags"] & 0x20) != 0: center += size * 0.5
+				run["spans"].back()["light"] = {"x": int(center.x), "y": int(center.y),
+					"radius": _items.light_radii[obj["type"]]}
 			if trigger_id >= 0:
 				run["trigger_ids"][trigger_id] = true
 		if _obj_trace == Vector2i(gx, gy):
@@ -1297,9 +1330,16 @@ func _miniature_sprite(obj: Dictionary) -> Dictionary:
 
 
 
+func refresh_material_13() -> void:
+	var trigger_id := _interior.material_13_trigger() if _interior != null else -1
+	_floor_view.set_material_13_hidden(trigger_id >= 0 and _interior.state(trigger_id) == 2)
+
+
 ## Update only runs containing the changed trigger, across every resident sector.
 ## Vertices/UVs/animation and original index order survive every state change.
 func _on_trigger_state_changed(trigger_id: int, _previous: int, _state: int) -> void:
+	if (_previous == 2) != (_state == 2) and trigger_id == _interior.material_13_trigger():
+		refresh_material_13()
 	_admission_revision += 1
 	for run: Dictionary in _object_data.values():
 		if run["trigger_ids"].has(trigger_id):

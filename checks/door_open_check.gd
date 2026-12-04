@@ -33,6 +33,23 @@ func _init() -> void:
 	# Unknown trigger: refusal, not a crash.
 	expect(not triggers.open_door(99999), "unknown trigger refuses")
 
+	# The sector-created inn door binds a different trigger namespace from its
+	# building parent. UseEvent33 cannot turn another object's bit on.
+	var inn: int = triggers.create_script_trigger("740", 0x81, 0)
+	expect(triggers.patch_script_trigger("740", [Vector3i(3256, 2578, 0)]), "mount inn's authored patch")
+	expect(triggers.bind_bellevue_door(inn, 123), "bind the actual door reference")
+	expect(not triggers.toggle_bellevue_door(inn, 124) and triggers.state(inn) == 0,
+		"a foreign object cannot open the inn door")
+	expect(triggers.replace_state(inn, 0x8000) and not triggers.toggle_bellevue_door(inn, 123)
+		and triggers.state(inn) == 0x8000, "the bound locked door refuses without changing state")
+	expect(triggers.replace_state(inn, 0) and triggers.toggle_bellevue_door(inn, 123)
+		and triggers.state(inn) == 1 and triggers.state(t) == 0, "open touches the authored trigger only")
+	var fresh: Object = preload("res://formats/triggers.gd").new(install.path_join("world/triggers.pak"))
+	expect(fresh.restore_script_triggers(triggers.snapshot_script_triggers())
+		and not fresh.bind_bellevue_door(inn, 124) and fresh.state(inn) == 1
+		and fresh.toggle_bellevue_door(inn, 123) and fresh.state(inn) == 0,
+		"restore retains owner and state so the same door can close without a new birth")
+
 	print("door_open_check\tOK")
 	finish(1 if fails > 0 else 0)
 

@@ -17,6 +17,9 @@ func _init() -> void:
 	var boxes := view.actor_pick_boxes()
 	expect(boxes == [{"model_id": model.get_instance_id(), "rect": rect}],
 		"shared native FX must not truncate or fabricate the real actor picking surface")
+	expect(is_same(boxes, view.actor_pick_boxes()), "HUD and cursor share the same published pick boxes")
+	floor.remove_actor(model.get_instance_id())
+	expect(view.actor_pick_boxes().is_empty(), "retirement immediately invalidates the pick snapshot")
 	capture.free()
 	model.free()
 	view.free()

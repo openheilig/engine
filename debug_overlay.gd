@@ -22,6 +22,9 @@ var _view: SectorView
 var _sim: Sim
 var _registry: ActorRegistry
 var _label: Label
+var _panel := PanelContainer.new()
+var _compact := false
+var _enabled_preference := false
 var _accum := REFRESH
 
 
@@ -30,19 +33,51 @@ var _accum := REFRESH
 ## running does not get its _ready until the first frame, which is exactly the
 ## window checks/overlay_check.gd exercises it in.
 func _init() -> void:
-	layer = 128   # above the taskbar
+	layer = 2 # Above the taskbar, below interactive windows.
 	visible = false
 	var settings := LabelSettings.new()
-	settings.font_size = 14
-	settings.outline_size = 4
-	settings.outline_color = Color.BLACK
+	settings.font_size = 18
 	_label = Label.new()
 	_label.label_settings = settings
-	_label.position = Vector2(8, 8)
+	_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.0, 0.0, 0.0, 0.68)
+	for side in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
+		style.set_content_margin(side, 10.0)
+	_panel.add_theme_stylebox_override(&"panel", style)
+	_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_panel.add_child(_label)
+	add_child(_panel)
 
 
 func _ready() -> void:
-	add_child(_label)
+	get_viewport().size_changed.connect(_layout)
+	_layout()
+
+
+func preferences(enabled: bool, compact: bool) -> void:
+	if enabled != _enabled_preference:
+		_enabled_preference = enabled
+		visible = enabled
+		_accum = REFRESH
+	_compact = compact
+	if is_node_ready():
+		_layout()
+
+
+func _layout() -> void:
+	var safe := get_viewport().get_visible_rect()
+	if OS.get_name() == "Android":
+		var screen := get_viewport().get_screen_transform()
+		if not is_zero_approx(screen.determinant()):
+			var bounds := safe.intersection(screen.affine_inverse() * Rect2(DisplayServer.get_display_safe_area()))
+			if bounds.has_area(): safe = bounds
+	var width := minf(560.0, maxf(1.0, safe.size.x - 24.0))
+	_label.custom_minimum_size.x = width - 20.0 if width > 20.0 else 0.0
+	_panel.reset_size()
+	_panel.position = safe.position + (Vector2((safe.size.x - width) * 0.5, safe.size.y * 0.32) \
+		if _compact else Vector2(12, 12))
 
 
 func setup(cam: IsoCamera, view: SectorView, sim: Sim, registry: ActorRegistry) -> void:

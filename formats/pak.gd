@@ -34,6 +34,7 @@ var _lazy := false
 var _lazy_count := 0
 var _index_end := 0
 var _length := 0
+var _base := 0
 ## Index record's first u32 (kind/flags). Added for models.pak, whose 4993
 ## entries split 1572/3421 between two structurally different payload
 ## kinds (64 mesh, 65 motion) sharing one index -- every other pak has one
@@ -80,11 +81,12 @@ static func validate_archive(archive_path: String, extra_magic: String = "") -> 
 	file.close()
 	return "" if problem == "" else "%s: %s" % [archive_path, problem]
 
-static func _validate_index(file: FileAccess, extra_magic: String, parsed: Dictionary) -> String:
-	var length := file.get_length()
-	if length < Common.PAK_HDR:
-		return "truncated PAK header"
-	file.seek(0)
+static func _validate_index(file: FileAccess, extra_magic: String, parsed: Dictionary,
+		base: int = 0, member_length: int = -1) -> String:
+	var length := file.get_length() if member_length == -1 else member_length
+	if base < 0 or length < Common.PAK_HDR or base > file.get_length() - length:
+		return "PAK member exceeds backing file bounds or has a truncated header"
+	file.seek(base)
 	var magic := file.get_buffer(4).get_string_from_ascii().substr(0, 3)
 	if not ALLOWED_MAGIC.has(magic) and (extra_magic == "" or magic != extra_magic):
 		return "non-PAK magic %s -- use the dedicated reader" % magic
@@ -92,7 +94,7 @@ static func _validate_index(file: FileAccess, extra_magic: String, parsed: Dicti
 	var index_bytes := count * Common.PAK_IDX
 	if index_bytes > MAX_INDEX_BYTES or index_bytes > length - Common.PAK_HDR:
 		return "PAK index exceeds file/resource bounds"
-	file.seek(Common.PAK_HDR)
+	file.seek(base + Common.PAK_HDR)
 	var index_end := Common.PAK_HDR + index_bytes
 	var offsets_out := PackedInt64Array()
 	var sizes_out := PackedInt64Array()
@@ -103,7 +105,6 @@ static func _validate_index(file: FileAccess, extra_magic: String, parsed: Dicti
 		parsed["lazy"] = true
 		parsed["count"] = count
 		parsed["index_end"] = index_end
-		parsed["length"] = length
 		parsed["magic"] = magic
 		parsed["offsets"] = PackedInt64Array()
 		parsed["sizes"] = PackedInt64Array()
@@ -196,17 +197,18 @@ func is_mod() -> bool:
 	return from_mod
 
 
-func _init(archive_path: String) -> void:
+## Explicit members are already resolved and must not use the Gold mod overlay.
+func _init(archive_path: String, member_offset: int = 0, member_length: int = -1) -> void:
 	requested_path = archive_path
-	var open_path := resolve(archive_path)
-	from_mod = _profile != null and _profile.is_mod_archive(archive_path)
-	path = open_path
+	var bounded := member_length != -1 or member_offset != 0
+	path = archive_path if bounded else resolve(archive_path)
+	from_mod = not bounded and _profile != null and _profile.is_mod_archive(archive_path)
 	_f = FileAccess.open(path, FileAccess.READ)
 	if _f == null:
 		push_error("Pak: cannot open %s (%s)" % [path, error_string(FileAccess.get_open_error())])
 		return
 	var parsed: Dictionary = {}
-	var problem := _validate_index(_f, "", parsed)
+	var problem := _validate_index(_f, "", parsed, member_offset, member_length)
 	if problem != "":
 		push_error("Pak: %s: %s" % [path, problem])
 		_f = null
@@ -219,7 +221,8 @@ func _init(archive_path: String) -> void:
 	_lazy = bool(parsed.get("lazy", false))
 	_lazy_count = int(parsed.get("count", 0))
 	_index_end = int(parsed.get("index_end", 0))
-	_length = int(parsed.get("length", 0))
+	_base = member_offset
+	_length = _f.get_length() if member_length == -1 else member_length
 
 func is_open() -> bool:
 	return _f != null
@@ -243,7 +246,7 @@ func _entry(i: int) -> Dictionary:
 		return {}
 	if not _lazy:
 		return {"kind": kinds[i], "offset": offsets[i], "size": sizes[i]}
-	_f.seek(Common.PAK_HDR + i * Common.PAK_IDX)
+	_f.seek(_base + Common.PAK_HDR + i * Common.PAK_IDX)
 	var raw := _f.get_buffer(Common.PAK_IDX)
 	if raw.size() != Common.PAK_IDX:
 		push_error("Pak: truncated lazy record %d in %s" % [i, path])
@@ -285,7 +288,7 @@ func blob(i: int, extra: int = 0) -> PackedByteArray:
 			push_error("Pak: lazy read exceeds the archive in %s: %d + %d"
 				% [path, i, extra])
 			return PackedByteArray()
-		_f.seek(int(lazy["offset"]))
+		_f.seek(_base + int(lazy["offset"]))
 		var _lt := Time.get_ticks_usec()
 		var _lout := _f.get_buffer(lazy_length)
 		read_usec += Time.get_ticks_usec() - _lt
@@ -296,19 +299,49 @@ func blob(i: int, extra: int = 0) -> PackedByteArray:
 	if length > _physical_sizes[i]:
 		push_error("Pak: record read exceeds physical entry in %s: %d + %d" % [path, i, extra])
 		return PackedByteArray()
-	_f.seek(offsets[i])
+	_f.seek(_base + offsets[i])
 	var _t := Time.get_ticks_usec()
 	var _out := _f.get_buffer(length)
 	read_usec += Time.get_ticks_usec() - _t
 	read_bytes += _out.size()
 	return _out
 
+## Optional bounded fast path for adjacent ordinary records. Empty means
+## use blob() in index order, preserving scalar validation and refusal order.
+func packed_records(first: int, n: int, stride: int) -> PackedByteArray:
+	if _f == null or first < 0 or n <= 0 or n > 4096 or n > count() - first \
+			or stride <= 0 or stride > 262144 / n or _magic in ["TEX", "MDL"]:
+		return PackedByteArray()
+	var index := PackedByteArray()
+	var start: int
+	if _lazy:
+		var at := Common.PAK_HDR + first * Common.PAK_IDX
+		var length := n * Common.PAK_IDX
+		if at + length > file_size():
+			return PackedByteArray()
+		index = read_at(at, length)
+		if index.size() != length:
+			return PackedByteArray()
+		start = index.decode_u32(4)
+	else:
+		start = offsets[first]
+	var bytes := n * stride
+	if start < Common.PAK_HDR + count() * Common.PAK_IDX or start + bytes > file_size() \
+			or (_lazy and start + bytes > _length):
+		return PackedByteArray()
+	for j in n:
+		var offset := index.decode_u32(j * Common.PAK_IDX + 4) if _lazy else offsets[first + j]
+		var size := index.decode_u32(j * Common.PAK_IDX + 8) if _lazy else sizes[first + j]
+		if size != stride or offset != start + j * stride:
+			return PackedByteArray()
+	var payload := read_at(start, bytes)
+	return payload if payload.size() == bytes else PackedByteArray()
+
 func read_at(off: int, n: int) -> PackedByteArray:
-	if _f == null or off < 0 or n < 0 or off > _f.get_length() \
-			or n > _f.get_length() - off:
+	if _f == null or off < 0 or n < 0 or off > _length or n > _length - off:
 		push_error("Pak: invalid byte range in %s: %d + %d" % [path, off, n])
 		return PackedByteArray()
-	_f.seek(off)
+	_f.seek(_base + off)
 	var _t := Time.get_ticks_usec()
 	var _out := _f.get_buffer(n)
 	read_usec += Time.get_ticks_usec() - _t
@@ -334,4 +367,4 @@ func physical_size(i: int) -> int:
 ## Sacred.Models.true_length() for the last entry, which has no successor
 ## offset to subtract against.
 func file_size() -> int:
-	return _f.get_length() if _f != null else 0
+	return _length if _f != null else 0

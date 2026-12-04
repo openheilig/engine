@@ -5,7 +5,8 @@ const Floor := preload("res://view/floor_view.gd")
 const Capture := preload("res://view/model_canvas.gd")
 const Model := preload("res://view/model_view.gd")
 const LiquidShader := preload("res://shaders/liquid.gdshader")
-const ReflectionShader := preload("res://shaders/liquid_reflection.gdshader")
+const Liquid := preload("res://view/liquid.gd")
+const Preferences := preload("res://view/player_settings.gd")
 var floor_view: Node3D
 var camera: Camera3D
 
@@ -26,8 +27,8 @@ func _run() -> void:
 	floor_view = Floor.new()
 	root.add_child(floor_view)
 	floor_view.configure(camera, null)
-	_set_sector(0, 0, Color.BLUE)
-	_set_sector(1, 1, Color.GREEN)
+	await _set_sector(0, 0, Color.BLUE)
+	await _set_sector(1, 1, Color.GREEN)
 	# The early static pass0 still follows ALL water, not only later sprites.
 	floor_view.set_objects(0, _object(Vector3i(0, 0, 0), Vector2(-24, 0), Color.YELLOW))
 	floor_view.set_objects(1, _object(Vector3i(3, 2, 0), Vector2(24, 0), Color.BLUE))
@@ -48,39 +49,95 @@ func _run() -> void:
 	var phases: Array[Vector3i] = [Vector3i(0, -1, 0)]
 	floor_view.set_actor(actor, capture, 1, 1, phases)
 	await _frames()
-	_check_scene(Color(0.175, 0.525, 0.35), "cross-sector additive reflection/water FIFO")
+	_check_scene(Color(0.25, 0.5625, 0.3125), "cross-sector additive reflection/water FIFO")
 	for x: float in [20.0, -20.0, 270.0, 0.0]:
 		camera.position.x = x
 		await _frames()
 		if x != 270.0:
-			_check_scene(Color(0.175, 0.525, 0.35), "cached/rebuilt pan %s" % x)
+			_check_scene(Color(0.25, 0.5625, 0.3125), "cached/rebuilt pan %s" % x)
 	floor_view.remove_sector(1)
 	await _frames()
-	_check_scene(Color(0.225, 0.05, 0.7), "sector retirement retains first material")
-	_set_sector(1, 1, Color.GREEN)
+	_check_scene(Color(0.375, 0.125, 0.625), "sector retirement retains first material")
+	await _set_sector(1, 1, Color.GREEN)
 	floor_view.set_objects(1, _object(Vector3i(3, 2, 0), Vector2(24, 0), Color.BLUE))
 	await _frames()
-	_check_scene(Color(0.175, 0.525, 0.35), "sector reload restores global water order")
-	# Native timer buckets change the retained water draw, not its geometry.
+	_check_scene(Color(0.25, 0.5625, 0.3125), "sector reload restores global water order")
+	# The same floor commands sample the clock before, at and after a layer change.
 	var animation := ShaderMaterial.new()
 	animation.shader = LiquidShader
 	animation.set_shader_parameter(&"frames", _textures([Color.BLUE, Color.CYAN]))
 	animation.set_shader_parameter(&"frame_count", 2.0)
-	RenderingServer.global_shader_parameter_set(&"native_liquid_tick", 511)
 	var payload: Array[Dictionary] = [_liquid(animation, false, 0, 1.0)]
 	floor_view.set_sector(0, _textures([Color.WHITE]), _quad(512, Vector2.ZERO, -10), [],
 		PackedInt32Array([0, 0, 0]), PackedInt32Array(), payload)
 	floor_view.remove_sector(1)
+	Liquid.set_frame_clock(1023)
 	await _frames()
-	expect(_near(_pixel(Vector3(0, 24, 0)), Color.BLUE), "water stays in the first frame before the half cycle")
-	RenderingServer.global_shader_parameter_set(&"native_liquid_tick", 512)
+	expect(_near(_pixel(Vector3(0, 24, 0)), Color.BLUE),
+		"water stays on the first image before the half-cycle")
+	Liquid.set_frame_clock(1024)
 	await _frames()
-	expect(_near(_pixel(Vector3(0, 24, 0)), Color.CYAN), "water selects the second frame at the half-cycle boundary")
-	RenderingServer.global_shader_parameter_set(&"native_liquid_tick", 0)
+	expect(_near(_pixel(Vector3(0, 24, 0)), Color.CYAN),
+		"water selects the second image at the half-cycle")
+	var display := Preferences.current()
+	display["detail"] = 0
+	Preferences.apply(display)
 	await _frames()
-	expect(_near(_pixel(Vector3(0, 24, 0)), Color.BLUE), "water wraps to the first frame without rebuilding the scene")
+	expect(_near(_pixel(Vector3(0, 24, 0)), Color.BLUE), "detail 0 freezes water on layer 0")
+	display["detail"] = 1
+	Preferences.apply(display)
+	await _frames()
+	expect(_near(_pixel(Vector3(0, 24, 0)), Color.CYAN), "detail 1 animates the water surface")
+	display["detail"] = 2
+	Preferences.apply(display)
+	Liquid.set_frame_clock(2048)
+	await _frames()
+	expect(_near(_pixel(Vector3(0, 24, 0)), Color.BLUE),
+		"water wraps to the first image without rebuilding the floor")
 	expect(_near(_pixel(Vector3.ZERO), Color.RED), "animated opaque water cannot overwrite early-pass actor")
 	expect(_near(_pixel(Vector3(-24, 0, 0)), Color.YELLOW), "animated opaque water cannot overwrite early-pass deck/static")
+	# 80E3EB2's exterior daylight branch uses white RGB; depth alpha still
+	# belongs to the cell. An indoor profile must not take the white branch.
+	var profile_owner := SectorView.new()
+	var to_screen := func(point: Vector2i) -> Vector2: return Vector2(point)
+	var daylight := {"flags16": 0, "interior40252": false, "transparency77188": 0}
+	var themed := ShaderMaterial.new()
+	themed.shader = LiquidShader
+	themed.set_shader_parameter(&"frames", _textures([Color(0.8, 0.2, 0.0)]))
+	var body := _liquid(themed, false, 0, 0.5)
+	body["arrays"][Mesh.ARRAY_COLOR] = PackedColorArray([
+		Color(0.5, 0.5, 0.5, 0.5), Color(0.5, 0.5, 0.5, 0.5),
+		Color(0.5, 0.5, 0.5, 0.5), Color(0.5, 0.5, 0.5, 0.5)])
+	var daylight_payload: Array[Dictionary] = [body]
+	floor_view.set_sector(0, _textures([Color(1, 0.0, 0.0, 0.4)]),
+		_quad(512, Vector2.ZERO, -10), [], PackedInt32Array([0, 0, 0]), PackedInt32Array(), daylight_payload)
+	profile_owner.configure_native_corpse_environment(daylight, to_screen)
+	await _frames()
+	expect(_near(_pixel(Vector3(0, 24, 0)), Color(0.4, 0.1, 0.2)),
+		"exterior daylight uses white water tint but still blends authored depth alpha")
+	daylight["interior40252"] = true
+	profile_owner.configure_native_corpse_environment(daylight, to_screen)
+	await _frames()
+	expect(_near(_pixel(Vector3(0, 24, 0)), Color(0.2, 0.05, 0.2)),
+		"indoor water does not inherit the daylight-white override")
+	await _set_sector(0, 0, Color.BLUE)
+	daylight["transparency77188"] = 255
+	profile_owner.configure_native_corpse_environment(daylight, to_screen)
+	await _frames()
+	_check_scene(Color(0.125, 0.125, 0.625), "full solar transparency removes only the reflection")
+	daylight["transparency77188"] = 0
+	profile_owner.configure_native_corpse_environment(daylight, to_screen)
+	await _frames()
+	_check_scene(Color(0.375, 0.125, 0.625), "solar intensity restores reflection without rebuilding")
+	display["detail"] = 1
+	Preferences.apply(display)
+	await _frames()
+	_check_scene(Color(0.125, 0.125, 0.625), "detail 1 suppresses the reflection with full sunlight")
+	display["detail"] = 2
+	Preferences.apply(display)
+	await _frames()
+	_check_scene(Color(0.375, 0.125, 0.625), "detail 2 restores the reflection")
+	profile_owner.free()
 	floor_view.remove_actor(actor.get_instance_id())
 	capture.free()
 	floor_view.free()
@@ -110,17 +167,20 @@ func _frames() -> void:
 	expect(false, "liquid compositor publishes a complete generation before timeout")
 
 func _set_sector(key: int, cell_x: int, color: Color) -> void:
-	var reflected := ShaderMaterial.new()
-	reflected.shader = ReflectionShader
-	# A native ONE/ONE pass adds source RGB even with zero source alpha.
-	reflected.set_shader_parameter(&"frames", _textures([Color(1, 0, 0, 0)]))
-	reflected.set_shader_parameter(&"frame_count", 1.0)
+	var fixture := Liquid.new(null)
+	var authored := ShaderMaterial.new()
+	authored.shader = LiquidShader
+	authored.set_shader_parameter(&"frames", _textures([Color(1, 0, 0, 0.25)]))
+	authored.set_shader_parameter(&"frame_count", 1.0)
+	fixture._cache[0] = authored
+	var reflected := await fixture.material_for(0, Callable(), true)
 	var water := ShaderMaterial.new()
 	water.shader = LiquidShader
 	water.set_shader_parameter(&"frames", _textures([color]))
 	water.set_shader_parameter(&"frame_count", 1.0)
-	var payload: Array[Dictionary] = [_liquid(reflected, true, cell_x, 0.25), _liquid(water, false, cell_x, 0.5)]
-	floor_view.set_sector(key, _textures([Color(1.0, 0.2, 0.1, 0.4)]), _quad(512, Vector2.ZERO, -10), [],
+	var payload: Array[Dictionary] = [_liquid(reflected, true, cell_x, 0.5), _liquid(water, false, cell_x, 0.5)]
+	# Terrain textures carry A,R,G,B; liquid arrays use ordinary RGBA.
+	floor_view.set_sector(key, _textures([Color(1, 0.25, 0.25, 0.25)]), _quad(512, Vector2.ZERO, -10), [],
 		PackedInt32Array([cell_x, 0, 0]), PackedInt32Array(), payload)
 
 func _liquid(material: ShaderMaterial, reflection: bool, cell_x: int, alpha: float) -> Dictionary:

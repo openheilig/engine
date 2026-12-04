@@ -64,7 +64,6 @@ func _mounted_caster_packets(install: String) -> void:
 		if not expect(admission["ok"] and dialogue.vm.run_prepared(admission["records"], cast),
 				"the source actor declaration must publish: " + cast.fill_error): return
 		var actor := session.registry.get_actor(cast.entry(fixture[2])["actor_id"])
-		session.observe_authored_listener(actor)
 		var before := actor.native_movement.world_position
 		var target: Vector2i = fixture[4]
 		var raw := Vector2i(int((target.x + 0.5) * 53.66563), int((target.y + 0.5) * 53.66563))
@@ -72,13 +71,17 @@ func _mounted_caster_packets(install: String) -> void:
 				"caster_id": actor.id, "caster_ref": actor.native_reference, "art": fixture[5], "raw": raw, "layer": 0}
 				and actor.native_movement.world_position == before,
 				"the mounted packet keeps the real authored caster and signed native destination without teleporting")
-		if fixture[5] == 26:
-			expect(session.positioned_source_rank(actor, 26) == 9, "the mounted level-41 caster uses rank nine")
+		expect(session.positioned_source_rank(actor, fixture[5]) == (1 if fixture[5] == 1 else 9),
+			"level41 uses rank9; linked level1 Mirko truncates the mounted 1.4 boss coefficient")
 		var initial := session.snapshot()
 		if fixture[5] == 1:
 			await _active_teleport(session, dialogue.vm, caller, actor, raw.abs())
 			var reset := session.restore(initial)
 			if not expect(reset.is_empty(), "restore the attached caster before testing detached transport: " + reset): return
+			actor = session.registry.get_actor(actor.id)
+			_signed_talk_teleport(session, actor)
+			reset = session.restore(initial)
+			if not expect(reset.is_empty(), "restore original state after the throne transfer: " + reset): return
 			actor = session.registry.get_actor(actor.id)
 		else:
 			await _active_meteor(session, dialogue.vm, caller, actor, raw)
@@ -143,6 +146,9 @@ func _active_meteor(session: GameSession, vm: ScriptVM, caller: Array, actor: Ac
 	if not expect(flights.size() == 7 and not actor.native_runtime.has(Meteor.ACTION)
 			and hero.hp == start_hp, "the long retained idle releases seven delayed Meteor drops without early damage"):
 		return
+	# The impact control observes only the drops, not ordinary boss pursuit
+	# or weapon swings after Meteor released.
+	session.sim.actor_admission = func(id: int) -> bool: return id != actor_id
 	for i in flights.size():
 		var drop: Dictionary = flights[i]
 		expect(drop.id == first + i and drop.source_ref == actor.native_reference and drop.phase == 0 \
@@ -161,6 +167,7 @@ func _active_meteor(session: GameSession, vm: ScriptVM, caller: Array, actor: Ac
 	for i in 60:
 		session.sim.tick_once(session.registry, hero.cell, 1.0 / 60.0)
 	var warm_hp := hero.hp
+	var warm_drops: Array = session.native_source_context[Meteor.FLIGHTS]
 	var expected_sounds := sounds.slice(during)
 	var first_cue: Dictionary = sounds.front() if not sounds.is_empty() else {}
 	var cue_refs := {}
@@ -173,11 +180,13 @@ func _active_meteor(session: GameSession, vm: ScriptVM, caller: Array, actor: Ac
 	var cold := session.restore(airborne)
 	if not expect(cold.is_empty(), "restore seven independent Meteor drops in flight: " + cold): return
 	hero = session.registry.get_actor(session.player_id)
+	session.sim.actor_admission = func(id: int) -> bool: return id != actor_id
 	for i in 60:
 		session.sim.tick_once(session.registry, hero.cell, 1.0 / 60.0)
 	expect(sounds == expected_sounds, "cold restore does not replay the sounds of rocks already falling")
 	expect(hero.hp == warm_hp and hero.hp < start_hp and session.ambient.rng_state == warm_draw \
-		and session.native_source_context[Meteor.FLIGHTS].all(func(drop: Dictionary) -> bool: return drop.phase == 2),
+		and session.native_source_context[Meteor.FLIGHTS] == warm_drops \
+		and warm_drops.all(func(drop: Dictionary) -> bool: return drop.phase >= 2),
 		"the authored boss's impact changes hero life only once per rock, with identical cold damage and draws (%d → %d → %d), %s" \
 			% [start_hp, warm_hp, hero.hp, session.error])
 	print("meteor impact HP ", start_hp, " → ", warm_hp, " → ", hero.hp)
@@ -221,6 +230,9 @@ func _capture_meteor(session: GameSession, falling: Dictionary, crater: Dictiona
 		var key := "meteor:%d" % drop.id
 		var receipt: Dictionary = view._floor_view._native_corpse_fx.get(key, {})
 		expect(not receipt.get("phases", []).is_empty(), "the real %s occupies an admitted native floor slot" % name)
+		if drop.phase <= 2:
+			expect(view._scene_native_corpse_fx.has(key + ":light") and drop.smoke.size() > GameSession.PositionedMeteor.Drop.Smoke.HEADER,
+				"the %s retains its actual smoke lanes and native additive floor insertion" % name)
 		await process_frame
 		await RenderingServer.frame_post_draw
 		var visible := root.get_texture().get_image()
@@ -301,6 +313,48 @@ func _active_teleport(session: GameSession, vm: ScriptVM, caller: Array, actor: 
 	var output := OS.get_environment("CHECK_OUTPUT_ROOT")
 	if DisplayServer.get_name() != "headless" and not output.is_empty():
 		await _capture_teleport(session, actor, output)
+
+
+func _signed_talk_teleport(session: GameSession, actor: ActorState) -> void:
+	const Teleport := GameSession.PositionedTeleport
+	const THRONE := Vector2i(2319, 1941)
+	var focus := actor.cell
+	var source := actor.native_movement.world_position
+	session._begin_talk_control(actor)
+	var refused := session.snapshot()
+	expect(not Teleport.begin(session, actor, {"raw": Vector2i(-999999, -999999), "layer": 0}, false)
+			and session.snapshot() == refused, "a signed destination with no mounted cell cannot interrupt talk")
+	expect(not session.sim.walk.is_open_at_support(THRONE.x, THRONE.y, 0, 0),
+			"the owned throne parent is not walkable from layer zero")
+	var packet := {"raw": Vector2i(-124477, -104191), "layer": 0}
+	if not expect(Teleport.begin(session, actor, packet, false) and session.snapshot() == refused,
+			"signed event261 can preflight an actual throne insertion while the NPC is talking"): return
+	if not expect(Teleport.begin(session, actor, packet, true)
+			and actor.native_movement.world_position == source and actor.native_runtime["secondary"] == 4,
+			"the accepted spell replaces talk but does not insert immediately"): return
+	for _tick in 240:
+		session.sim.tick_once(session.registry, focus, 1.0 / 60.0)
+		if actor.native_movement.world_position != source: break
+	expect(actor.native_movement.world_position == Vector2i(124477, 104191)
+			and actor.native_runtime["occupancy_cell"] == THRONE
+			and actor.support_ref == 519840 and actor.support_layer == 0,
+			"the source emitter inserts exactly at the authored throne and retains the first child relation")
+	var landed := session.snapshot()
+	var id := actor.id
+	var reason := session.restore(JSON.parse_string(JSON.stringify(landed)))
+	if not expect(reason.is_empty() and session.registry.get_actor(id).support_ref == 519840,
+			"the landed child relation survives cold restore without changing the layer byte: " + reason): return
+	var valid := session.snapshot()
+	var forged := landed.duplicate(true)
+	for row: Dictionary in forged["actors"]:
+		if row["id"] == id:
+			row["support_ref"] = 519839 # A real parent, but not the owned child.
+			var runtime: Dictionary = ActorState.decode_source_data(row["native_source"]["runtime"])
+			runtime["occupancy_support"] = 519839
+			row["native_source"]["runtime"] = var_to_bytes(runtime).hex_encode()
+			break
+	expect(not session.restore(JSON.parse_string(JSON.stringify(forged))).is_empty() and session.snapshot() == valid,
+			"a forged relation refuses before replacing the admitted world")
 
 
 func _capture_teleport(session: GameSession, actor: ActorState, output: String) -> void:

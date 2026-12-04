@@ -42,9 +42,9 @@ var _cam_valid := false
 @export var pan_speed := 900.0        ## world units/second at the widest zoom
 
 ## Sacred has THREE discrete zoom steps, not a continuous zoom, and the wheel
-## steps between them. Values are scale factors: 1.0 draws one world unit per
-## screen pixel, which is the engine's native size since world units here ARE
-## retail screen pixels.
+## steps between them. Scale is relative to the captured 1024x768 game view:
+## at the middle stop its vertical span is 768 world units, not one world
+## unit per physical pixel on every monitor.
 ##
 ## MEASURED from the retail game, 2026-08-07, not guessed. Method: added mouse
 ## wheel support to install/shim/autopilot.c (SDL 1.2 buttons 4/5), loaded the
@@ -56,12 +56,13 @@ var _cam_valid := false
 ## reference screenshots -- 48 px, i.e. the 96x48 cell -- so the MIDDLE step is
 ## 1:1, the closest upscales 2x and the widest halves.
 const ZOOM_SCALES: Array[float] = [2.0, 1.0, 0.5]
+const RETAIL_VIEW_HEIGHT := 768.0
 
 ## Bounding the zoom bounds the number of streamed sectors, which is what
 ## stopped the texture cache thrashing at the old 12000 free-zoom.
 var zoom_index := 0
 
-signal move_click(cell: Vector2i)
+signal move_click(cell: Vector2i, raw: Vector2i)
 signal move_steer(heading: Vector2)
 signal steer_released()
 
@@ -72,6 +73,8 @@ const DIRECT_PRESS_SECONDS := 0.5
 const MOVING_POLL_SECONDS := 0.4
 const POINTER_POLL_SECONDS := 0.1
 var movement_active := false
+## Android's emulated primary input issues a single destination, not a held drag.
+var tap_only_emulated := false
 ## Composition resolves object interaction before a ground gesture is armed.
 var primary_interaction: Callable
 var world_input_blocked: Callable
@@ -127,19 +130,14 @@ func _ready() -> void:
 		if not InputMap.has_action(action):
 			push_error("IsoCamera: action '%s' missing from the Input Map "
 				% action + "(project.godot [input]). Panning will not work.")
-	# `size` is DERIVED from viewport height (see set_zoom_index), so a resize
-	# invalidates it. Without this the camera keeps snapping to a grid that is
-	# no longer the pixel grid -- follow_cell's whole reason to exist -- and it
-	# does so silently, which is the one failure mode this class is written to
-	# refuse. Guarded because _ready runs again on re-parent and a second
-	# connect to the same callable is an error.
+	# A change in whole-game magnification resizes the logical viewport.
 	var vp := get_viewport()
 	if vp != null and not vp.size_changed.is_connected(_on_viewport_resized):
 		vp.size_changed.connect(_on_viewport_resized)
 	set_zoom_index(zoom_index)
 
 
-## Re-derives `size` from the new viewport height, keeping the current step.
+## Reapply magnification without resetting the player's wheel stop.
 func _on_viewport_resized() -> void:
 	set_zoom_index(zoom_index)
 
@@ -176,10 +174,8 @@ func _process(delta: float) -> void:
 			_steer_pointer()
 
 
-## The cell the current left-drag last re-targeted, so holding the button still
-## while the pointer jitters inside one cell does not re-path every motion
-## event. Reset on release so the next drag always re-targets at least once.
-var _drag_cell := Vector2i(-1, -1)
+## Coalesce identical raw requests, not distinct positions in one cell.
+var _drag_goal := PathWindow.NO_GOAL
 var _drag_active := false
 var _drag_pointer := Vector2.ZERO
 var _drag_direct := false
@@ -206,8 +202,18 @@ func _unhandled_input(e: InputEvent) -> void:
 		_dispatch_pointer()
 		get_viewport().set_input_as_handled()
 	elif e is InputEventMouseButton:
+		if tap_only_emulated and e.device == InputEvent.DEVICE_ID_EMULATION \
+				and e.button_index == MOUSE_BUTTON_LEFT:
+			if e.pressed:
+				_release_pointer(true)
+				if not primary_interaction.is_valid() or not primary_interaction.call(e.position):
+					_retarget_walk(e.position)
+					_drag_goal = PathWindow.NO_GOAL
+			get_viewport().set_input_as_handled()
+			return
 		if not e.pressed:
 			if e.button_index == MOUSE_BUTTON_LEFT:
+				# Retail resolves the current cursor when it dispatches mouse-up.
 				_drag_pointer = e.position
 				_release_pointer()
 			return
@@ -232,10 +238,10 @@ func _unhandled_input(e: InputEvent) -> void:
 
 
 func _retarget_walk(pointer: Vector2) -> void:
-	var cell := viewport_to_cell(pointer)
-	if cell != _drag_cell:
-		_drag_cell = cell
-		move_click.emit(cell)
+	var raw := Movement.cell_to_world(_viewport_cell_position(pointer))
+	if raw != _drag_goal:
+		_drag_goal = raw
+		move_click.emit(Movement.native_cell(raw), raw)
 
 
 func _dispatch_pointer() -> void:
@@ -248,7 +254,6 @@ func _dispatch_pointer() -> void:
 
 func _steer_pointer() -> void:
 	_drag_direct = true
-	_drag_cell = Vector2i(-1, -1)
 	move_steer.emit(native_steering_heading(
 		_drag_pointer, get_viewport().get_visible_rect().size, Vector2.ZERO))
 
@@ -264,11 +269,11 @@ func _release_pointer(suppress_destination: bool = false) -> void:
 		if _drag_direct:
 			steer_released.emit()
 		if not suppress_destination:
-			_drag_cell = Vector2i(-1, -1)
+			_drag_goal = PathWindow.NO_GOAL
 			_retarget_walk(_drag_pointer)
 	_drag_active = false
 	_drag_direct = false
-	_drag_cell = Vector2i(-1, -1)
+	_drag_goal = PathWindow.NO_GOAL
 
 ## EiMove direct helper LGP0x08249872, ENG0x004FB7E0/RUS0x004FBBF0.
 ## Native x/y world deltas are dx+dy and dy-trunc(dx/2), not inverse-isometric
@@ -342,6 +347,11 @@ func viewport_to_cell(viewport_position: Vector2) -> Vector2i:
 	var cell := world_to_cell(world)
 	return Vector2i(floori(cell.x), floori(cell.y))
 
+func _viewport_cell_position(viewport_position: Vector2) -> Vector2:
+	var viewport_size := get_viewport().get_visible_rect().size
+	return world_to_cell(viewport_to_world(viewport_position, viewport_size,
+		Vector2(position.x, position.y), size))
+
 
 ## Pure form used by the deterministic click-equivalent check as well as the
 ## node method above. `camera_world` is the camera XY position and `camera_size`
@@ -386,12 +396,13 @@ func _move(screen_delta: Vector2) -> void:
 	position = Vector3(w.x, w.y, position.z)
 
 
-## Snap to one of Sacred's three zoom steps. Orthographic `size` is the world
-## height the viewport covers, so at scale 1.0 that is the viewport's pixel
-## height and one world unit lands on one pixel.
+## Keep the retail vertical framing at every resolution. Widescreen adds
+## horizontal coverage; the separate whole-game magnification still zooms in.
 func set_zoom_index(i: int) -> void:
 	zoom_index = clampi(i, 0, ZOOM_SCALES.size() - 1)
-	size = get_viewport().get_visible_rect().size.y / ZOOM_SCALES[zoom_index]
+	var window := get_viewport() as Window
+	var magnification := window.content_scale_factor if window != null else 1.0
+	size = RETAIL_VIEW_HEIGHT / (zoom_scale() * magnification)
 
 
 func zoom_scale() -> float:

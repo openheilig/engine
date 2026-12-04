@@ -61,11 +61,12 @@ func sprite(i: int) -> Dictionary:
 	var tiles: Array[Dictionary] = []
 	for j in n:
 		var o := 16 + j * 64
+		var left := r.decode_s16(o + 0x28)
+		var top := r.decode_s16(o + 0x2a)
 		tiles.append({
 			"tex": r.decode_u32(o + 0x20),
-			"dst": Rect2i(r.decode_u16(o + 0x28), r.decode_u16(o + 0x2a),
-				r.decode_u16(o + 0x24) - r.decode_u16(o + 0x28),
-				r.decode_u16(o + 0x26) - r.decode_u16(o + 0x2a)),
+			"dst": Rect2i(left, top,
+				r.decode_u16(o + 0x24) - left, r.decode_u16(o + 0x26) - top),
 			"src": Rect2(r.decode_float(o + 0x30), r.decode_float(o + 0x34),
 				r.decode_float(o + 0x38) - r.decode_float(o + 0x30),
 				r.decode_float(o + 0x3c) - r.decode_float(o + 0x34)),

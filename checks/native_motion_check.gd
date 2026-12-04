@@ -9,6 +9,28 @@ func _init() -> void:
 	var models := Sacred.Models.new(Sacred.Pak.new(Sacred.find_install().path_join("pak/models.pak")))
 	var motion: RefCounted = motion_script.new()
 	var body := models.index_of("SERAPHIM.GRN")
+	for row: Array in [[114, 2984, 0.7362629771232605], [139, 2982, 0.5601699948310852]]:
+		var descriptor := models.native_motion_metadata(body, int(row[0]))
+		_expect(descriptor.get("entry") == row[1] and descriptor.get("release_property", -1.0) == row[2],
+			"the mounted ranged clip resolves its exact overlaid property 8")
+	for row: Array in [[28, Vector4(0.6314669847488403, 0.05882500112056732, 0, 0)],
+			[41, Vector4(0.5, 9.999999974752427e-07, 0, 0)], [114, Vector4.ZERO]]:
+		var descriptor := models.native_motion_metadata(body, int(row[0]))
+		_expect(descriptor.get("footfall_phases") == row[1],
+			"mounted motion %d keeps its exact four authored footfall phases" % row[0])
+	var steps := ActorMotion.new()
+	steps.configure(models, body, 1, 2, 1.25, 1.0)
+	steps.step(1, true, 0.0, 125, 1.0, 2)
+	_expect(steps.footfalls(0.1) == 0, "a queued run cannot sound over active idle")
+	steps.advance(0.2)
+	var run_duration: float = steps.descriptor(41)["duration"]
+	steps.active_time = run_duration * 0.49
+	var interval := run_duration / steps.active_rate
+	_expect(steps.footfalls(interval * 0.02) == 1, "crossing the run midpoint produces one step")
+	steps.active_time = run_duration * 0.99
+	_expect(steps.footfalls(interval * 0.02) == 1, "wrapping to the early run marker produces one step")
+	steps.active_time = run_duration * 0.51
+	_expect(steps.footfalls(interval * 0.02) == 0, "a passed marker does not repeat")
 	_expect(motion.configure(models, body, 1, 2, 1.25, 1.0) == "", "real authored motion headers must configure")
 	var initial: int = motion.active
 	motion.step(1, true, 0.0, 125, 1.0, 2)
@@ -94,6 +116,63 @@ func _init() -> void:
 	var novice: RefCounted = motion_script.new()
 	_expect(novice.configure(models, models.index_of("NOVIZIN02.GRN"), 1, 1, 1.25, 1.0) == "", "novice must use native availability fallbacks")
 	_expect(novice.select(1) == 27 and novice.mode == 1, "absent armed WALK must resolve through the authored unarmed WALK, not geometry matching")
+	# Gold mode13 pistol column, 00015.c dword_87938E0[20*row+13]: idle235,
+	# walk237, run238 and real attack241, mounted on DWARF.GRN entry722.
+	var dwarf: int = models.index_of("DWARF.GRN")
+	_expect(dwarf == 722, "the Dwarf stays the mounted DWARF.GRN entry722")
+	_expect(models.native_motion_metadata(dwarf, 237)["footfall_phases"] == Vector4.ZERO
+		and models.native_motion_metadata(dwarf, 238)["footfall_phases"] == Vector4.ZERO,
+		"Dwarf mode13 walk237/run238 keep their authored zero contact phases")
+	var pistol: ActorMotion = motion_script.new()
+	_expect(pistol.configure(models, dwarf, 13, 2, 1.25, 1.0) == "" and pistol.active == 235,
+		"configure13 lands the exact table idle235, not arithmetic slot14")
+	_expect(pistol.select(0) == 235 and pistol.select(1) == 237 and pistol.select(2) == 238,
+		"mode13 selects the exact table walk237 and run238 through the existing API")
+	pistol.step(1, true, 0.0, 125, 1.0, 2)
+	_expect(pistol.queued == 238, "direct mode13 start queues the authored run238")
+	pistol.advance(0.3)
+	_expect(pistol.active == 238, "mode13 run238 promotes within its blend deadline")
+	pistol.advance(0.05)
+	_expect(pistol.action_name() == "RUN" and pistol.footfalls(0.05) == 0,
+		"promoted mode13 run names RUN and admits only its authored zero contacts")
+	pistol.step(2, true, 0.0, 125, 1.0, 1)
+	_expect(pistol.active == 237, "direct mode change replaces with the exact walk237")
+	pistol.advance(0.02)
+	_expect(pistol.action_name() == "WALK" and pistol.footfalls(0.01) == 0,
+		"the composed walk237 names WALK and counts only its authored zero contacts")
+	var attack241: Dictionary = pistol.descriptor(241)
+	_expect(not attack241.is_empty() and float(attack241["duration"]) > 0.0,
+		"the real attack241 descriptor is present without entering melee")
+	var refusal_state: Dictionary = pistol.snapshot()
+	var draw_calls: Array[int] = []
+	var ambient_draw := func() -> int:
+		draw_calls.append(1)
+		return 0
+	_expect(pistol.select_attack(1, 0, 0, 0x40, ambient_draw) == 0 and draw_calls.is_empty()
+		and not pistol.error.is_empty() and pistol.snapshot() == refusal_state,
+		"mode13 ordinary attack refusal consumes no draws or mutation")
+	_expect(SaveState._validate_motion_fields(pistol.snapshot()) == "",
+		"the structural fragment admits the normalized saved mode13")
+	var refused14: Dictionary = pistol.snapshot().duplicate(true)
+	refused14["weapon_mode"] = 14
+	_expect(SaveState._validate_motion_fields(refused14) != "",
+		"the structural fragment still refuses weapon_mode14")
+	var pistol_restored: ActorMotion = motion_script.new()
+	_expect(pistol_restored.configure(models, dwarf, 13, 2, 1.25, 1.0) == "",
+		"mode13 actor configures for restore")
+	var path13 := "user://_native_motion_check/save13.json"
+	_expect(SaveStore.save(path13, {"schema": SaveState.SCHEMA, "motion": pistol.snapshot()}) == "",
+		"mode13 control writes to disk")
+	var stored13 := SaveStore.load(path13)
+	_expect(pistol_restored.restore(stored13["motion"]) == ""
+		and pistol_restored.snapshot() == pistol.snapshot(),
+		"mode13 control round-trips bit-exactly including its sampled identity")
+	var foreign13: ActorMotion = motion_script.new()
+	_expect(foreign13.configure(models, body, 13, 2, 1.25, 1.0) != "" and foreign13.active == 0,
+		"a body without authored mode13 slots refuses configure rather than falling back")
+	var refused_mode14: ActorMotion = motion_script.new()
+	_expect(refused_mode14.configure(models, dwarf, 14, 2, 1.25, 1.0) != ""
+		and refused_mode14.active == 0, "configure still refuses weapon_mode14")
 	print("native_motion_check\tfails=%d" % fails)
 	finish(1 if fails else 0)
 

@@ -31,24 +31,39 @@ static func approximate_distance(delta: Vector2i) -> int:
 ## playSFX stores both per-channel gain lanes as1 and calls spatial(a3=1).
 ## The constructor's random request.volume is NOT multiplied into this branch.
 ## Linux17625..17630 and updater24445/24457 prove this otherwise surprising rule.
+## Fresh play calls spatial with a3=1 (17587/17531); only the periodic updater
+## re-reads the record's stored scale as a3 (24445/24457 via record+188). a3
+## widens range and knee/far gains (.5*a3/.1*a3, 1485/1487/1626/1628) but
+## never the near-origin gain, which stays the unscaled relative volume.
 static func evaluate(emitter_raw: Vector2i, camera_raw: Vector2i, source_zoom: float,
-		quality: int, sfx_volume: float, emitter_reference: int) -> Dictionary:
-	if quality not in [0, 1, 2] or not is_finite(source_zoom) or source_zoom <= 0.0 or not is_finite(sfx_volume):
+		quality: int, sfx_volume: float, emitter_reference: int, scale: float = 1.0) -> Dictionary:
+	if quality not in [0, 1, 2] or not is_finite(source_zoom) or source_zoom <= 0.0 or not is_finite(sfx_volume) \
+			or not is_finite(scale) or scale <= 0.0:
 		return {"error": "native SFX spatial evaluation lacks actual quality/zoom/SFX volume"}
 	var relative := relative_volume(source_zoom)
 	var listener := listener_position(camera_raw, relative, quality)
 	var delta := Vector2i(emitter_raw.x - listener.x, listener.y - emitter_raw.y)
-	var limit := (1.5 - relative) * RANGE
+	var limit: float
+	if scale == 1.0 or quality <= 1:
+		#84C93D6:1462 range=(1.5-relative)*1200*a3.
+		limit = (1.5 - relative) * RANGE * scale
+	else:
+		#84C96FE:1589 range=.75*1200-(relative-.75)*1200*a3; at a3=1 both
+		#formulas are the same unscaled expression, so the default path keeps
+		#its exact previous lanes.
+		limit = 0.75 * RANGE - (relative - 0.75) * RANGE * scale
 	var distance := minf(float(approximate_distance(delta)), limit)
 	var gain: float
+	var knee_gain := 0.5 * scale
+	var far_gain := FAR_GAIN * scale
 	var near_knee := limit * 0.5
 	var far_knee := limit * FAR_KNEE
 	if distance < near_knee:
-		gain = relative - (relative - 0.5) / near_knee * distance
+		gain = relative - (relative - knee_gain) / near_knee * distance
 	elif distance < far_knee:
-		gain = 0.5 - (0.5 - FAR_GAIN) / (far_knee - near_knee) * (distance - near_knee)
+		gain = knee_gain - (knee_gain - far_gain) / (far_knee - near_knee) * (distance - near_knee)
 	elif distance < limit:
-		gain = FAR_GAIN - FAR_GAIN / (limit - far_knee) * (distance - far_knee)
+		gain = far_gain - far_gain / (limit - far_knee) * (distance - far_knee)
 	else:
 		gain = 0.0
 	gain = _f32(gain)

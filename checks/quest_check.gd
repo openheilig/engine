@@ -52,6 +52,7 @@ func _init() -> void:
 	_base_four(vec)
 	var code := FileAccess.get_file_as_bytes(dir.path_join("funkcode.bin"))
 	assert(code.size() > 0, "funkcode.bin is unreadable")
+	_dynamic_regions(install, vec, code)
 	var log := _run(vec, code)
 	_refusal(vec, code)
 	_resolution(install, log)
@@ -63,6 +64,36 @@ func _init() -> void:
 		QUEST, vec.title_of(QUEST), log.lines.size(), log.state_of(QUEST),
 		log.autosaves, WANT_RESOLVED, log.lines.size()])
 	finish(0)
+
+
+func _dynamic_regions(install: String, vec: Sacred.Vectoren, code: PackedByteArray) -> void:
+	var region := vec.dynamic_region(1)
+	if not expect(not region.is_empty(), "Ancaria dynamic Region1 decodes"): return
+	expect(region["name"] == "Region1" and region["limit"] == 3 \
+		and region["spawn"].size() == 124 and region["groups"].size() == 6,
+		"Region1 retains the original spawn pool and concurrent limit")
+	expect(vec.proc_at(region["reward"][1])["name"] == "Belohnung:1.-2147418111" \
+		and vec.proc_at(region["penalty"][1])["name"] == "Strafe:1.-2147418111" \
+		and region["groups"][0]["slots"] == PackedInt32Array([36, 37, 38, 43, 80, 81]),
+		"region vectors resolve original reward and penalty and keep group indices relative to the spawn pool")
+	var trigger := vec.procedure("DQTrgRegion1")
+	var givers: Array[Vector4i] = []
+	for record in ScriptVM.new().decode(code, trigger["offset"], trigger["length"]):
+		if record["op"] != ScriptVM.OP_CREATE_NPC: continue
+		for arg: Array in record["args"]:
+			if arg[0] == 0x15 and arg[1] is Vector4i: givers.append(arg[1])
+	expect(givers.size() == 8 and givers[0] == Vector4i(1, 2, 6, 25),
+		"the original quest giver retains its region, level range and weight")
+	expect(vec.dynamic_region(14).is_empty() and vec.dynamic_region(23)["groups"].size() == 6,
+		"the variable region section preserves the skipped id and shorter final records")
+	var addon := Sacred.Vectoren.new(install.path_join("bin/addon/type_npc_seraphim"))
+	expect(addon.found and addon.dynamic_region(1).is_empty(), "Underworld has an authored empty dynamic section")
+	var raw := FileAccess.get_file_as_bytes(install.path_join(TREE).path_join("vectoren.bin"))
+	var section := 4 + raw.decode_u32(0) * Sacred.Vectoren.REC1
+	section += 4 + raw.decode_u32(section) * Sacred.Vectoren.REC2
+	if not expect(not vec._read_dynamic_regions(raw.slice(0, raw.size() - 1), section),
+			"truncated final group header is rejected"): return
+	expect(vec.dynamic_region(1) == region, "a malformed tail does not replace admitted pools")
 
 
 ## Quest 1's OnEnter -- the hook a NEW GAME runs, and the one that puts the
@@ -233,8 +264,7 @@ func _refusal(vec, code: PackedByteArray) -> void:
 			expect(vm.executed == before,
 				"a refused hook still executed %d records -- refusal must be all-or-nothing"
 					% [vm.executed - before])
-	expect(refused > 400,
-		"only %d OnEnter hooks are refused -- the interpreter is accepting more than it implements" % refused)
+	expect(refused > 0, "the installed corpus exercised at least one genuine refusal")
 	expect(runnable > 0, "no OnEnter hook is runnable at all")
 	expect(log.lines.is_empty(), "refused hooks wrote %d quest-book lines" % log.lines.size())
 

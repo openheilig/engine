@@ -54,7 +54,49 @@ func _init() -> void:
 	_check_local_admission(walk)
 	_check_departed_cell_avoidance(walk)
 	_check_cached_rate(walk)
+	_check_ring_clock(walk)
 	finish()
+
+
+func _check_ring_clock(walk: GridAdmission) -> void:
+	var registry := ActorRegistry.new()
+	var id := registry.spawn(1, Vector2.ZERO, 1, 1)
+	var actor := registry.get_actor(id)
+	var sim := Sim.new()
+	sim.walk = walk
+	actor.native_ring_time = 1.0
+	sim.native_ring_alt_pressed = true
+	# The exact original float32 threshold is not itself a service opportunity.
+	sim.tick_once(registry, Vector2.ZERO, 0.10000000149011612)
+	expect(actor.native_ring_time == 1.0, "render ticks do not debit a ring at the 100 ms service boundary")
+	expect(not sim.native_ring_alt_latched, "Alt is not published before the retail service pass")
+	var newcomer := registry.get_actor(registry.spawn(1, Vector2.ZERO, 1, 1))
+	newcomer.native_ring_time = 1.0
+	sim.tick_once(registry, Vector2.ZERO, 0.02499999850988388)
+	expect(actor.native_ring_time == 0.875, "first due service debits the entire elapsed interval")
+	expect(newcomer.native_ring_time == 1.0, "a just-registered creature is not due at the shared service pass")
+	expect(sim.native_ring_alt_latched, "the service pass publishes Alt")
+	sim.native_ring_alt_pressed = false
+	sim.tick_once(registry, Vector2.ZERO, 0.0625)
+	expect(actor.native_ring_time == 0.875, "a render between service opportunities leaves the fade still")
+	expect(sim.native_ring_alt_latched, "Alt release between service passes does not prematurely clear the latch")
+	sim.tick_once(registry, Vector2.ZERO, 0.0625)
+	expect(actor.native_ring_time == 0.75, "service resets the batch, not a periodic catch-up counter")
+	expect(is_equal_approx(newcomer.native_ring_time, 0.85), "the newcomer spends elapsed time since its own registration")
+	expect(not sim.native_ring_alt_latched, "the next service pass publishes Alt release")
+	sim.actor_admission = func(_id: int) -> bool: return false
+	sim.tick_once(registry, Vector2.ZERO, 0.125)
+	expect(actor.native_ring_time == 0.75, "a refused record does not consume timer or update its timestamp")
+	sim.actor_admission = Callable()
+	sim.tick_once(registry, Vector2.ZERO, 0.125)
+	expect(actor.native_ring_time == 0.5, "the next admitted update spends elapsed time since the last dispatch")
+	for _step_index in 2:
+		sim.tick_once(registry, Vector2.ZERO, 0.25)
+	expect(actor.native_ring_time == 0.0, "ring expiration clamps to zero")
+	actor.native_ring_time = 1.0
+	sim.tick_once(registry, Vector2.ZERO, 1.0)
+	expect(actor.native_ring_time == 0.699999988079071,
+		"a long actor update spends only retail's capped float32 0.3 seconds")
 
 func _actor() -> ActorState:
 	var actor := ActorState.new()

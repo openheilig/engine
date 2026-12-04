@@ -34,10 +34,12 @@ func _run() -> void:
 	settings._mute.button_pressed = true
 	settings._fullscreen.button_pressed = false
 	settings._resolution.select(0)
+	settings._controls["diagnostics"].button_pressed = true
 	settings._save()
 	await process_frame
 	assert(not settings.visible)
 	assert(Preferences.read_saved()["volume"] == 0.37)
+	assert(Preferences.read_saved()["diagnostics"], "Display options persist the diagnostics preference")
 	assert(is_equal_approx(AudioServer.get_bus_volume_linear(0), 0.37))
 	assert(AudioServer.is_bus_mute(0))
 	await click(menu._settings_button)

@@ -1059,6 +1059,15 @@ class ScenarioGateTests(unittest.TestCase):
         bad["session"]["actors"][1]["native_source"]["profile_revision"] = 1
         self.assertEqual(gate.validate_state(bad), "")
 
+        source["runtime"] = variant_hex(dict(runtime, weapon_mode=13))
+        source["profile"] = variant_hex(dict(born_profile(), weapon_mode=13))
+        self.assertEqual(gate.validate_state(valid), "")
+        source["profile"] = variant_hex(dict(born_profile(), weapon_mode=8))
+        self.assertIn("runtime/reference/profile join", gate.validate_state(valid))
+        source["runtime"] = variant_hex(dict(runtime, weapon_mode=14))
+        source["profile"] = variant_hex(dict(born_profile(), weapon_mode=14))
+        self.assertIn("runtime/reference/profile join", gate.validate_state(valid))
+
     def test_source_hero_permanent_inputs_must_join_the_saved_runtime(self):
         valid = state()
         runtime = born_runtime(1)
@@ -1080,6 +1089,27 @@ class ScenarioGateTests(unittest.TestCase):
             bad["session"]["actors"][0]["native_source"]["runtime"] = variant_hex(changed)
             with self.subTest(field=field, value=value):
                 self.assertTrue(gate.compare_state(bad, copy.deepcopy(bad)))
+
+    def test_source_fill_group_requires_the_witness_and_bounded_birth_cell(self):
+        session = state_with_dialogue()["session"]
+        session["sector_lifecycle"] = {"current": [12, 13], "visited": [[12, 13]]}
+        actor = session["actors"][1]
+        actor["native_type"] = 207
+        actor["native_source"] = born_source()
+        runtime = dict(born_runtime(), origin="ambient", group=5000, group_fill=2093690,
+                       group_cell=VariantSequence(6, [790, 840]),
+                       group_anchor=VariantSequence(6, [788, 842]))
+        actor["native_source"]["runtime"] = variant_hex(runtime)
+        world = native_world()
+        world["next_reference"] = 18
+        world["context"].update(cell_entry_serial=1, groups29968={5000: [17]})
+        self.assertEqual(gate.source_world_error(session, world), "")
+        actor["native_type"] = 7
+        self.assertIn("mounted fill provenance", gate.source_world_error(session, world))
+        actor["native_type"] = 207
+        actor["native_source"]["runtime"] = variant_hex(
+            dict(runtime, group_cell=VariantSequence(6, [789, 845])))
+        self.assertIn("birth cells disagree", gate.source_world_error(session, world))
 
     def test_source_world_pending_packet_retains_actual_reference_and_hand(self):
         valid = state_with_dialogue()
@@ -1349,9 +1379,11 @@ class ScenarioGateTests(unittest.TestCase):
         valid["session"]["items"] = [item]
         valid["session"]["next_item_id"] = 2
         self.assertEqual(gate.validate_state(valid), "")
+        motion["weapon_mode"] = 13
+        self.assertEqual(gate.validate_state(valid), "")
         for field, value in (("queued", 0), ("blend_left", struct.pack("<d", 0.2).hex()),
                              ("active_rate", struct.pack("<d", 0.0).hex()), ("game_speed", None),
-                             ("weapon_mode", 13), ("queued_identity", 3),
+                             ("weapon_mode", 14), ("queued_identity", 3),
                              ("active_repetitions", 0), ("request_identity", 1)):
             bad = copy.deepcopy(valid)
             bad["session"]["actors"][0]["native_motion"][field] = value
@@ -1785,6 +1817,17 @@ class ScenarioGateTests(unittest.TestCase):
             bad["session"]["sim"]["last_elapsed"] = value
             with self.subTest(value=value):
                 self.assertTrue(gate.validate_state(bad))
+
+    def test_pending_point_destination_must_belong_to_its_route_cell(self):
+        valid = state()
+        sim = valid["session"]["sim"]
+        sim.update(focus_actor_id=1, pending_goal_actor_id=1, pending_goal=[3253, 2489],
+                   point_destination_raw=[174607, 133591])
+        self.assertEqual(gate.validate_state(valid), "")
+        for raw in (None, [174661, 133591], [174607.5, 133591]):
+            with self.subTest(raw=raw):
+                sim["point_destination_raw"] = raw
+                self.assertIn("point destination", gate.validate_state(valid))
 
     def test_talk_approach_preserves_raw_endpoint_and_support_on_restore(self):
         valid = state_with_dialogue()

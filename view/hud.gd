@@ -3,7 +3,7 @@ extends CanvasLayer
 ## RETAIL'S OWN TASKBAR, drawn from retail's own art at retail's own
 ## coordinates (findings log row 962).
 ##
-## Every number in this file was transcribed, not chosen. The HUD is
+## Every coordinate in the Classic layout was transcribed, not chosen. The HUD is
 ## TABLE-DRIVEN in the executable: a static array of 1887 texture sub-rects at
 ## 0x880DC68, stride 84, each `{char name[32]; float u0,v0,u1,v1; int hx0..hy1;
 ## int W,H; int id; int type}`, and `cUI_Taskbar2::createControls`
@@ -13,7 +13,7 @@ extends CanvasLayer
 ## hard-codes every window rect, and `UI_WND_TASKBAR` is {0, 676, 1024, 92}.
 ## There is no division against a screen-width global anywhere on the HUD path,
 ## so the interface is authored in a fixed virtual space and scaled -- which is
-## why this class scales rather than re-anchoring.
+## why the Classic layout scales rather than re-anchoring.
 ##
 ## THE VERTICAL CONVENTION is `y = 80 - hy0` inside the window (transcribed at
 ## 0x85E8627, `mov $0x50,%eax; sub <hy0>,%eax`), i.e. every piece hangs from an
@@ -45,9 +45,15 @@ extends CanvasLayer
 signal action_requested(action: String)
 signal potion_requested(index: int)
 signal art_requested
+signal layout_changed
+
+var compact_hud := false
 var _potion_rects: Array[TextureRect] = []
 var _potion_buttons: Array[Button] = []
 var _action_buttons: Array[Button] = []
+var _select_button: Button
+var _dial_help: Array[Button] = []
+var _classic_decoration: Array[TextureRect] = []
 var _cast_button: Button
 var _hero_button: Button
 
@@ -59,6 +65,13 @@ const CANVAS := Vector2i(1024, 768)
 const TASKBAR := Rect2i(0, 676, 1024, 92)
 ## Every sheet in the gfx table is 256x256.
 const SHEET := 256.0
+
+const COMPACT_MARGIN := 14.0
+const COMPACT_MIN_EXTENT := Vector2(560.0, 520.0)
+const COMPACT_MAP_SIZE := 144.0
+const COMPACT_DIAL_SCALE := 0.72
+const COMPACT_SLOT_SCALE := 1.25
+const COMPACT_BANK_STEP := 39.0
 
 ## One piece: which sheet, its texel rect there, and where it lands on the
 ## 1024x768 canvas.
@@ -245,13 +258,26 @@ var _levelup_button: Button = null
 var _mini_button: Button = null
 var _hovered: Control = null
 var _hover_time := 0.0
+var hints_blocked := false
+var _notice_left := 0.0
 var _glow_clock := 0.0
 var _hp := 0
 var _hp_max := 0
+var _level_xp := Vector2i.ZERO
+var _hover_controls: Array[Control] = []
 var _effects_text := ""
 const HudItemRender := preload("res://view/hud_item_render.gd")
 var _weapon_render: HudItemRender = null
 var _weapon_rect: TextureRect = null
+var _shield_render: HudItemRender
+var _shield_rect: TextureRect
+var _weapon_backing: TextureRect
+var _weapon_at := Vector2i(SKILL_X0, SLOT_Y)
+var _spell_at := Vector2i(SPELL_X0, SLOT_Y)
+var _slot_scale := 1.0
+var _weapon_badges: Array[TextureRect] = []
+var _weapon_damage := Vector4i.ZERO
+var _weapon_damage_visible := true
 const RetailHelp := preload("res://view/retail_help.gd")
 var _help_layer: CanvasLayer
 var _help_screen: RetailHelp
@@ -261,6 +287,7 @@ var drawn := 0                  ## pieces that resolved and were placed
 var missing := PackedStringArray()
 
 var _root: Control
+var _compact_map_bounds := Rect2()
 var _text: Label
 ## Kept so element-table draws can share the sheets _init already decoded.
 var _tex_pak
@@ -299,6 +326,8 @@ func _init(tex_pak) -> void:
 	_disc(tex_pak)
 	for p in PIECES:
 		_piece_rects[int(p["id"])] = _blit(tex_pak, cache, p["sheet"], p["rect"], p["at"])
+	for id in [12, 40, 41]:
+		_classic_decoration.append(_piece_rects[id])
 	for w in PORTRAIT:
 		_ring_full = _blit(tex_pak, cache, w["sheet"], w["rect"], w["at"])
 	# The grey top slice is not counted among taskbar art.
@@ -311,7 +340,8 @@ func _init(tex_pak) -> void:
 	# The weapon (left) slot's backing disc: retail's spawn frame matches
 	# UI_SPELL_GR_X (id 516) there at mean error 7.6 with the blade masked out.
 	# The equipped weapon's model is drawn over it (view/hud_item_render.gd).
-	_blit(tex_pak, cache, "GUI_SPELL03", Rect2i(192, 192, 63, 63), Vector2i(SKILL_X0, SLOT_Y), false)
+	_weapon_backing = _blit(tex_pak, cache, "GUI_SPELL03", Rect2i(192, 192, 63, 63),
+		Vector2i(SKILL_X0, SLOT_Y), false)
 	_weapon_render = HudItemRender.new()
 	_root.add_child(_weapon_render)
 	_weapon_rect = TextureRect.new()
@@ -319,12 +349,24 @@ func _init(tex_pak) -> void:
 	_weapon_rect.position = Vector2(SKILL_X0, SLOT_Y)
 	_weapon_rect.size = Vector2(HudItemRender.SIZE, HudItemRender.SIZE)
 	_weapon_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# 85E5CA0 draws the model and damage glyphs after the slot frame.
+	_weapon_rect.z_index = 1
 	_root.add_child(_weapon_rect)
 	for i in SLOTS:
 		_slot_frames.append(_blit(tex_pak, cache, SLOT_READY["sheet"], SLOT_READY["rect"],
 			Vector2i(SKILL_X0 + SLOT_STEP * i, SLOT_Y)))
 		_slot_frames.append(_blit(tex_pak, cache, SLOT_READY["sheet"], SLOT_READY["rect"],
 			Vector2i(SPELL_X0 + SLOT_STEP * i, SLOT_Y)))
+	# UI_STATIC_SHIELD, FLAME, PENTA, POISON (206–209), in damage order.
+	for channel in 4:
+		var badge := _blit(tex_pak, cache, "GUI_MAIN_06",
+			Rect2i(192 + 16 * channel, 240, 15 if channel == 3 else 16, 15),
+			Vector2i(SKILL_X0 + 4, SLOT_Y + 57), false)
+		_weapon_badges.append(badge)
+		if badge != null:
+			badge.z_index = 1
+			badge.modulate.a = 0.0
+			badge.hide()
 	_mini_plus = _blit(tex_pak, cache, "GUI_MAIN_01", Rect2i(240, 0, 15, 15),
 		PORTRAIT[0]["at"] + MINI_PLUS_AT, false)
 	# Needle after the taskbar art (sub_85E7556 runs after sub_85FB6D2).
@@ -398,40 +440,103 @@ func set_day_minutes(minutes: int) -> void:
 	if _dial != null:
 		_dial.set_day_minutes(minutes)
 
-## Compass slots from GameSession.compass_slots(): main-quest needle and
-## side-quest marker.
+## Compass slots from GameSession.compass_slots(); the temporary quest marker
+## flashes independently of the normal waypoint.
 func set_compass(slots: Dictionary) -> void:
 	if _needle != null:
 		_needle.set_target(slots.get("main"))
 		_needle.set_marker(slots.get("side"), float(slots.get("side_alpha", 0.0)))
 		_needle.set_waypoint(slots.get("waypoint"))
+		_needle.set_temporary(slots.get("temporary"))
+func weapon_slot_bounds() -> Rect2:
+	return _root.get_global_transform_with_canvas() * Rect2(Vector2(_weapon_at), Vector2.ONE * HudItemRender.SIZE * _slot_scale)
 
-## The weapon slot's item: equipped weapon definition (<= 0 clears).
+
+
+## The native weapon disc draws both the primary weapon and its equipped shield.
 func set_weapon(models: Sacred.Models, tex_pak: Sacred.Pak, items: Sacred.Items,
-		weapons: Sacred.Weapons, definition: int) -> void:
-	if _weapon_render != null:
+		weapons: Sacred.Weapons, definition: int, shield: int, damage: Vector4i) -> void:
+	if shield > 0 and _shield_render == null:
+		_shield_render = HudItemRender.new()
+		_root.add_child(_shield_render)
+		_shield_rect = TextureRect.new()
+		_shield_rect.texture = _shield_render.get_texture()
+		_shield_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		_shield_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_shield_rect.z_index = _weapon_rect.z_index
+		_root.add_child(_shield_rect)
+		_root.move_child(_shield_rect, _weapon_rect.get_index())
+	if _shield_render != null and shield != _shield_render._definition:
+		_shield_render.show_item(models, tex_pak, items, weapons, shield)
+		_shield_rect.visible = shield > 0
+		_shield_rect.size = Vector2(_shield_render.size)
+		_place_hand_render(_shield_rect, _shield_render)
+	if _weapon_render != null and (definition != _weapon_render._definition \
+			or _weapon_rect.visible != (definition > 0)):
 		_weapon_render.show_item(models, tex_pak, items, weapons, definition)
 		_weapon_rect.visible = definition > 0
 		_weapon_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		_weapon_rect.position = Vector2(Vector2i(SKILL_X0, SLOT_Y) + _weapon_render.draw_origin)
+		_place_weapon_render()
 		_weapon_rect.size = Vector2(_weapon_render.size)
+	if _weapon_badges.is_empty() or damage == _weapon_damage:
+		return
+	_weapon_damage = damage
+	var total := damage.x + damage.y + damage.z + damage.w
+	for channel in 4:
+		var badge := _weapon_badges[channel]
+		if badge == null:
+			continue
+		# 8360506 supplies alpha bytes, with zero channels omitted by 85E5B8E.
+		var alpha := int(255.0 * damage[channel] / total) if total > 0 else 0
+		badge.modulate.a = float(alpha) / 255.0
+		badge.visible = _weapon_damage_visible and alpha > 0
+	_place_weapon_badges()
 
 
-## The console's text area. Retail's `UI_WND_CONSOLE` is {256, 640, 512, 128};
-## this uses the same rect so quest-log lines land where retail puts them.
+func _place_weapon_render() -> void:
+	_place_hand_render(_weapon_rect, _weapon_render)
+	_place_hand_render(_shield_rect, _shield_render)
+
+
+func _place_hand_render(rect: TextureRect, render: HudItemRender) -> void:
+	if rect == null:
+		return
+	var origin := Vector2(render.draw_origin)
+	var extent := Vector2(render.size)
+	var fit := 1.0
+	if compact_hud:
+		# Retail lets long blades overhang; keep them inside the smaller bank here.
+		var inside := float(HudItemRender.SIZE - 4)
+		fit = minf(1.0, inside / maxf(extent.x, extent.y))
+		origin = origin.clamp(Vector2(2, 2), Vector2.ONE * (inside + 2.0) - extent * fit)
+	rect.position = Vector2(_weapon_at) + origin * _slot_scale
+	rect.scale = Vector2.ONE * _slot_scale * fit
+
+
+func _place_weapon_badges() -> void:
+	var at := Vector2(4, 57)
+	for badge in _weapon_badges:
+		if badge == null or badge.modulate.a <= 0.0:
+			continue
+		badge.position = Vector2(_weapon_at) + at * _slot_scale
+		badge.scale = Vector2.ONE * _slot_scale
+		at.x += badge.size.x - 4.0
+
+
+func set_weapon_damage_visible(show_badges: bool) -> void:
+	_weapon_damage_visible = show_badges
+	for badge in _weapon_badges:
+		if badge != null:
+			badge.visible = show_badges and badge.modulate.a > 0.0
+
+
+## Port command refusals occupy the strip above the retail taskbar, not a desktop popup.
 func _build_text() -> void:
 	_text = Label.new()
 	_text.position = Vector2(256, 596)
 	_text.size = Vector2(512, 80)
 	_text.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 	_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	# ponytail: THE ONE CHOSEN NUMBER IN THIS FILE, and it is chosen against the
-	# wrong typeface -- Godot's bundled default, not retail's. Every other
-	# constant here carries an address in the binary; this one carries nothing.
-	# It also decides where AUTOWRAP_WORD_SMART breaks, so the console will wrap
-	# in different places than retail until both the font and this are
-	# recovered from the same cUI_ code that gave up the rects.
-	_text.add_theme_font_size_override(&"font_size", 13)
 	_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(_text)
 
@@ -440,32 +545,183 @@ func _build_text() -> void:
 func show_line(text: String) -> void:
 	if _text != null:
 		_text.text = text.replace("<n>", "\n")
+		_notice_left = 4.0
+		_text.visible = not text.is_empty()
 
-
-## Scales the fixed 1024x768 canvas to the window, letterboxing rather than
-## stretching -- the HUD's own arithmetic assumes that aspect and nothing in
-## the recovered layout re-anchors to a screen edge.
-func _rescale() -> void:
-	var win := Vector2(get_viewport().get_visible_rect().size)
-	if win.x <= 0.0 or win.y <= 0.0:
+func set_compact_hud(enabled: bool) -> void:
+	if enabled == compact_hud:
 		return
+	compact_hud = enabled
+	_hovered = null
+	_hover_time = 0.0
+	if _tooltip != null:
+		_tooltip.hide()
+	if is_inside_tree():
+		_rescale()
+
+
+## Local to Taskbar, not to the canvas or window.
+func compact_map_rect() -> Rect2:
+	return _compact_map_bounds if compact_hud else Rect2()
+
+
+func compact_touch_bank() -> Rect2:
+	if not compact_hud:
+		return Rect2()
+	var bank := Rect2(Vector2(_weapon_at), Vector2(_spell_at - _weapon_at) + Vector2.ONE * HudItemRender.SIZE * _slot_scale)
+	return _root.get_global_transform() * bank
+
+
+func compact_touch_columns() -> Array[Rect2]:
+	if not compact_hud:
+		return []
+	return [_touch_column(_potion_buttons), _touch_column(_action_buttons)]
+
+
+func _touch_column(buttons: Array[Button]) -> Rect2:
+	var bounds := buttons[0].get_rect()
+	for i in range(1, buttons.size()):
+		bounds = bounds.merge(buttons[i].get_rect())
+	return _root.get_global_transform() * bounds
+
+
+func compact_touch_portrait() -> Rect2:
+	return _root.get_global_transform() * _hero_button.get_rect() if _hero_button != null else Rect2()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_RESUMED and compact_hud and is_node_ready():
+		_rescale.call_deferred()
+
+
+func _rescale() -> void:
+	var viewport := get_viewport()
+	var view := viewport.get_visible_rect()
+	if not view.has_area():
+		return
+	var win := view.size
 	var magnification := get_window().content_scale_factor
-	var s := minf(win.x / float(CANVAS.x), win.y / float(CANVAS.y)) * magnification
+	var canvas := RetailChrome.reference_canvas(win)
+	var s := canvas.get_scale().x * magnification
+	var safe := view
+	var android := compact_hud and OS.get_name() == "Android"
+	if android:
+		var pixels := DisplayServer.get_display_safe_area()
+		var to_screen := viewport.get_screen_transform()
+		if pixels.has_area() and not is_zero_approx(to_screen.determinant()):
+			var usable := view.intersection(to_screen.affine_inverse() * Rect2(pixels))
+			if usable.has_area():
+				safe = usable
+	if compact_hud:
+		var fit := safe.size / COMPACT_MIN_EXTENT
+		s = minf(s * 1.35, minf(fit.x, fit.y))
 	_root.scale = Vector2(s, s)
-	_root.position = Vector2((win.x - float(CANVAS.x) * s) * 0.5,
-		(win.y - float(CANVAS.y) * s) * 0.5 if magnification == 1.0 else win.y - float(CANVAS.y) * s)
-	# The portrait column hugs the window's top-right corner (at 4:3 this is
-	# exactly the measured 932,15); the bank stays bottom-centred.
-	var right := 92.0 if magnification == 1.0 else 96.0
-	var ring_at := Vector2((win.x - _root.position.x) / s - right, 15.0 - _root.position.y / s)
-	_ring_anchor = Vector2i(ring_at.round())
+	_root.position = Vector2((win.x - CANVAS.x * s) * 0.5, win.y - CANVAS.y * s)
+	# In Compact, world-space quest signs must not cover the edge controls.
+	_root.z_index = 1 if compact_hud else 0
+	var local_safe_at := (safe.position - _root.position) / s
+	if compact_hud or _compact_map_bounds.has_area():
+		_layout_taskbar(Rect2(local_safe_at, safe.size / s))
+	if compact_hud:
+		_ring_anchor = Vector2i(Vector2(local_safe_at.x + safe.size.x / s - COMPACT_MARGIN - 95.0,
+			local_safe_at.y + COMPACT_MARGIN).round())
+	else:
+		# Classic keeps its measured top-right portrait and bottom-centred bank.
+		var right := 92.0 if magnification == 1.0 else 96.0
+		var ring_at := Vector2((win.x - _root.position.x) / s - right, 15.0 - _root.position.y / s)
+		_ring_anchor = Vector2i(ring_at.round())
 	if _hero_button != null:
 		_hero_button.position = Vector2(_ring_anchor)
 	set_health(_health_fraction)
 	_layout_portrait_column()
-	if _help_screen != null:
-		_help_screen.scale = _root.scale
-		_help_screen.position = _root.position
+	if _help_layer != null:
+		_help_layer.transform = canvas
+	layout_changed.emit()
+
+
+func _layout_taskbar(bounds: Rect2) -> void:
+	var center := bounds.get_center().x
+	var bottom := bounds.end.y - COMPACT_MARGIN
+	var edge_left := bounds.position.x + COMPACT_MARGIN
+	var edge_right := bounds.end.x - COMPACT_MARGIN
+	_slot_scale = COMPACT_SLOT_SCALE if compact_hud else 1.0
+	var extent := HudItemRender.SIZE * _slot_scale
+	var slot_y := bottom - extent - 10.0
+	_weapon_at = Vector2i(roundi(center - extent - 7.0), roundi(slot_y)) if compact_hud else Vector2i(SKILL_X0, SLOT_Y)
+	_spell_at = Vector2i(roundi(center + 7.0), roundi(slot_y)) if compact_hud else Vector2i(SPELL_X0, SLOT_Y)
+	for art in _classic_decoration:
+		if art != null:
+			art.visible = not compact_hud
+
+	for i in _potion_buttons.size():
+		var at := Vector2(ART_SLOTS[i]["at"])
+		if compact_hud:
+			at = Vector2(edge_left, bottom - 31.0 - (_potion_buttons.size() - 1 - i) * COMPACT_BANK_STEP)
+		_potion_buttons[i].position = at.round()
+		if _potion_rects[i] != null:
+			_potion_rects[i].position = _potion_buttons[i].position
+	for i in _action_buttons.size():
+		var hit: Rect2i = TASKBAR_BUTTONS[i][2]
+		var at := Vector2(hit.position)
+		if compact_hud:
+			at = Vector2(edge_right - hit.size.x, bottom - hit.size.y - (_action_buttons.size() - 1 - i) * COMPACT_BANK_STEP)
+		_action_buttons[i].position = at.round()
+		var art: TextureRect = _piece_rects.get(int(TASKBAR_BUTTONS[i][1]))
+		if art != null:
+			art.position = _action_buttons[i].position
+
+	_place_slot_piece(_weapon_backing, _weapon_at)
+	_place_slot_piece(_select_button, _weapon_at)
+	_place_slot_piece(_cast_button, _spell_at)
+	_place_slot_piece(_art_clip, _spell_at if compact_hud else _weapon_at)
+	_place_weapon_render()
+	_place_weapon_badges()
+	if _slot_frames.size() >= 2:
+		_place_slot_piece(_slot_frames[0], _weapon_at)
+		_place_slot_piece(_slot_frames[1], _spell_at)
+		_set_slot_frame(0, compact_hud or _classic_frame_ready[0])
+		_set_slot_frame(1, _art_fraction >= 1.0 if compact_hud else _classic_frame_ready[1])
+	if not _art_elements.is_empty():
+		_draw_art_slot(_art_fraction)
+	_update_art_visibility()
+
+	_compact_map_bounds = Rect2(edge_left, bounds.position.y + COMPACT_MARGIN,
+		COMPACT_MAP_SIZE, COMPACT_MAP_SIZE) if compact_hud else Rect2()
+	var dial_scale := COMPACT_DIAL_SCALE if compact_hud else 1.0
+	var dial_offset := Vector2.ZERO
+	if compact_hud:
+		var dial_center := Vector2(edge_right - 47.5, bounds.position.y + COMPACT_MARGIN + 151.0)
+		dial_offset = dial_center - DayNightDial.CENTER * dial_scale
+	for dial: Control in [_dial, _needle]:
+		if dial != null:
+			dial.position = dial_offset
+			dial.scale = Vector2.ONE * dial_scale
+	for i in _dial_help.size():
+		var hit: Rect2i = HELP_STATICS[i][0]
+		_dial_help[i].position = dial_offset + Vector2(hit.position) * dial_scale
+		_dial_help[i].scale = Vector2.ONE * dial_scale
+
+	if _text == null:
+		return
+	_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER if compact_hud else HORIZONTAL_ALIGNMENT_LEFT
+	_text.grow_vertical = Control.GROW_DIRECTION_BEGIN if compact_hud else Control.GROW_DIRECTION_END
+	if compact_hud:
+		_text.add_theme_color_override(&"font_outline_color", Color.BLACK)
+		_text.add_theme_constant_override(&"outline_size", 3)
+		_text.size = Vector2(minf(512.0, bounds.size.x - 112.0), 80.0)
+		var notice_bottom := slot_y - 14.0
+		_text.position = Vector2(center - _text.size.x * 0.5, notice_bottom - _text.size.y)
+	else:
+		_text.remove_theme_color_override(&"font_outline_color")
+		_text.remove_theme_constant_override(&"outline_size")
+		_text.size = Vector2(512, 80)
+		_text.position = Vector2(256, 596)
+
+
+func _place_slot_piece(control: Control, at: Vector2i) -> void:
+	if control != null:
+		control.position = Vector2(at)
+		control.scale = Vector2.ONE * _slot_scale
 
 
 ## The two ornamental rails, tiled from their anchors outward. See WING_LEFT.
@@ -473,11 +729,11 @@ func _wings(tex_pak, cache: Dictionary) -> void:
 	for i in SLOTS:
 		var p: Dictionary = WING_LEFT[0] if i == 0 else WING_LEFT[1 + (i % 2)]
 		var pw: int = (p["rect"] as Rect2i).size.x
-		_blit(tex_pak, cache, WING_SHEET, p["rect"],
-			Vector2i(CONSOLE_LEFT - pw - SLOT_STEP * i, int(p["y"])))
+		_classic_decoration.append(_blit(tex_pak, cache, WING_SHEET, p["rect"],
+			Vector2i(CONSOLE_LEFT - pw - SLOT_STEP * i, int(p["y"]))))
 		var q: Dictionary = WING_RIGHT[0] if i == 0 else WING_RIGHT[1 + (i % 2)]
-		_blit(tex_pak, cache, WING_SHEET, q["rect"],
-			Vector2i(CONSOLE_RIGHT + SLOT_STEP * i, int(q["y"])))
+		_classic_decoration.append(_blit(tex_pak, cache, WING_SHEET, q["rect"],
+			Vector2i(CONSOLE_RIGHT + SLOT_STEP * i, int(q["y"]))))
 
 
 ## Push the hero's life fraction in, 0.0..1.0. THE CALLER SUPPLIES IT: nothing
@@ -497,6 +753,11 @@ var _art_clip: Control = null
 var _art_icon_rect: TextureRect = null
 var _ui: UiElements = null
 var _art_elements: Array = []
+var _art_spell := false
+var _art_fraction := 1.0
+var _art_has_slot := false
+var _art_live := true
+var _classic_frame_ready: Array[bool] = [true, true]
 var _art_selected := false
 var _slot_rects: Array[TextureRect] = []
 var _slot_frames: Array[TextureRect] = []
@@ -510,7 +771,12 @@ func ui_elements(install: String, tex_pak) -> UiElements:
 	return _ui
 
 func set_art_slot(ui: UiElements, elements: Array, fraction: float) -> void:
-	if _root == null or ui == null or not ui.found() or elements.is_empty():
+	if _root == null or ui == null or not ui.found():
+		return
+	_art_has_slot = elements.size() >= 2
+	_art_live = true
+	if elements.is_empty():
+		_update_art_visibility()
 		return
 	if _art_clip != null:
 		_art_clip.queue_free()
@@ -519,20 +785,21 @@ func set_art_slot(ui: UiElements, elements: Array, fraction: float) -> void:
 	_slot_rects.clear()
 	# The side is retail's own naming, not a choice: any UI_SPELL_ element
 	# marks the spell column.
-	var spell := false
+	_art_spell = false
 	for e in elements:
 		if ui.name(int(e)).begins_with("UI_SPELL"):
-			spell = true
+			_art_spell = true
 			break
-	var x0 := SPELL_X0 if spell else SKILL_X0
 	_art_elements = elements
 	_ui = ui
 	# One assigned art IS the selected slot (there is nothing else to select);
 	# sub_85E676A draws element[2] whole only for the selected one.
 	_art_selected = true
-	_draw_art_slot(Vector2i(x0, SLOT_Y), clampf(fraction, 0.0, 1.0))
+	set_art_fraction(fraction)
+	_update_art_visibility()
 
-func _draw_art_slot(at: Vector2i, f: float) -> void:
+func _draw_art_slot(f: float) -> void:
+	var at := _spell_at if compact_hud or _art_spell else _weapon_at
 	var ready := f >= 1.0 and _art_selected
 	var wanted: Array = []
 	if ready and _art_elements.size() >= 3:
@@ -556,24 +823,54 @@ func _draw_art_slot(at: Vector2i, f: float) -> void:
 			var tr := _blit_element(_ui, piece[0], at + piece[2])
 			if tr != null:
 				_slot_rects.append(tr)
+		_update_art_visibility()
 	for i in mini(_slot_rects.size(), wanted.size()):
 		var tr: TextureRect = _slot_rects[i]
-		_slice(tr, Rect2i(ui_element_rect(wanted[i][0]).position + (wanted[i][1] as Rect2i).position, (wanted[i][1] as Rect2i).size), at + (wanted[i][2] as Vector2i))
-	var frame: TextureRect = null
-	if _slot_frames.size() >= 2:
-		frame = _slot_frames[1] if at.x == SPELL_X0 else _slot_frames[0]
-	if frame != null:
-		var state: Dictionary = SLOT_READY if f >= 1.0 else SLOT_GRAYED
-		var sheet: Texture2D = _tex_cache.get(state["sheet"])
-		if sheet == null and _tex_pak != null:
-			var probe := _blit(_tex_pak, _tex_cache, state["sheet"], state["rect"], at, false)
-			if probe != null:
-				probe.queue_free()
-			sheet = _tex_cache.get(state["sheet"])
-		if sheet != null:
-			(frame.texture as AtlasTexture).atlas = sheet
-			(frame.texture as AtlasTexture).region = Rect2(state["rect"])
-		_root.move_child(frame, -1)
+		var dst: Vector2i = wanted[i][2]
+		_slice(tr, Rect2i(ui_element_rect(wanted[i][0]).position + (wanted[i][1] as Rect2i).position,
+			(wanted[i][1] as Rect2i).size), at)
+		tr.position += Vector2(dst) * _slot_scale
+		tr.scale = Vector2.ONE * _slot_scale
+	var classic_index := 1 if _art_spell else 0
+	_classic_frame_ready[classic_index] = f >= 1.0
+	var index := 1 if compact_hud else classic_index
+	_set_slot_frame(index, f >= 1.0)
+	if index < _slot_frames.size():
+		var frame := _slot_frames[index]
+		if frame != null and frame.get_index() != _root.get_child_count() - 1:
+			_root.move_child(frame, -1)
+
+
+func _set_slot_frame(index: int, ready: bool) -> void:
+	if index >= _slot_frames.size() or _slot_frames[index] == null:
+		return
+	var frame := _slot_frames[index]
+	var state: Dictionary = SLOT_READY if ready else SLOT_GRAYED
+	var atlas := frame.texture as AtlasTexture
+	var region := Rect2(state["rect"])
+	if atlas.region == region:
+		return
+	var sheet: Texture2D = _tex_cache.get(state["sheet"])
+	if sheet == null and _tex_pak != null:
+		var probe := _blit(_tex_pak, _tex_cache, state["sheet"], state["rect"], Vector2i(frame.position), false)
+		if probe != null:
+			probe.queue_free()
+		sheet = _tex_cache.get(state["sheet"])
+	if sheet != null:
+		atlas.atlas = sheet
+		atlas.region = region
+
+
+func _update_art_visibility() -> void:
+	var show_art := not compact_hud or (_art_has_slot and (_art_clip != null or (_art_live and not _slot_rects.is_empty())))
+	if _slot_frames.size() >= 2 and _slot_frames[1] != null:
+		_slot_frames[1].visible = show_art
+	if _cast_button != null:
+		_cast_button.visible = show_art
+	if _art_clip != null:
+		_art_clip.visible = show_art
+	for rect in _slot_rects:
+		rect.visible = show_art
 
 func ui_element_rect(id: int) -> Rect2i:
 	return _ui.rect(id)
@@ -621,7 +918,7 @@ func set_art_icon(tex: Texture2D) -> void:
 	_art_clip = Control.new()
 	_art_clip.clip_contents = true
 	_art_clip.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_art_clip.position = Vector2(SKILL_X0, SLOT_Y)
+	_place_slot_piece(_art_clip, _spell_at if compact_hud else _weapon_at)
 	_art_clip.size = Vector2(63, 63)
 	_root.add_child(_art_clip)
 	_art_icon_rect = TextureRect.new()
@@ -631,6 +928,8 @@ func set_art_icon(tex: Texture2D) -> void:
 	_art_icon_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_art_clip.add_child(_art_icon_rect)
 	_art_icon_rect.position = Vector2.ZERO
+	_art_has_slot = true
+	_update_art_visibility()
 	print("articon\tclip at ", _art_clip.position, " size ", _art_clip.size)
 
 ## The regenerated fraction, 0..1: the slot refills bottom-up. At 1.0 the
@@ -638,13 +937,8 @@ func set_art_icon(tex: Texture2D) -> void:
 func set_art_fraction(f: float) -> void:
 	if _ui == null or _art_elements.is_empty():
 		return
-	var spell := false
-	for e in _art_elements:
-		if _ui.name(int(e)).begins_with("UI_SPELL"):
-			spell = true
-			break
-	_draw_art_slot(Vector2i(SPELL_X0 if spell else SKILL_X0, SLOT_Y),
-		clampf(f, 0.0, 1.0))
+	_art_fraction = clampf(f, 0.0, 1.0)
+	_draw_art_slot(_art_fraction)
 
 
 func set_health(frac: float) -> void:
@@ -700,9 +994,9 @@ const TASKBAR_BUTTONS := [
 ]
 ## Help-only statics: UI_TB_COMPASS / UI_TB_DAYNIGHT (absolute rects).
 const HELP_STATICS := [[Rect2i(477, 700, 76, 35), 9916], [Rect2i(477, 680, 76, 20), 9915]]
-## The level-up button (taskbar+356): UI_BUTT_GPLUS at window (898,10),
-## screen (898,686); it glows ((sin(6t)+1)*0.3, sub_850DECA) while flag 0x40.
-const LEVELUP_AT := Vector2i(898, 686)
+## The Gold and Linux manuals place this control beside the hero portrait.
+## Keep 85E85EE's x=898/y=10 alignment against the reference portrait at (932,15).
+const LEVELUP_OFFSET := Vector2i(-34, -5)
 const LEVELUP_UP := Rect2i(0, 0, 33, 33)
 const LEVELUP_DW := Rect2i(0, 34, 33, 33)
 
@@ -723,28 +1017,35 @@ func _build_actions() -> void:
 		var button := _button(Vector2(ART_SLOTS[i]["at"]), Vector2(31, 31), "")
 		button.pressed.connect(func() -> void: potion_requested.emit(i))
 		_potion_buttons.append(button)
-	var select := _button(Vector2(SKILL_X0, SLOT_Y), Vector2(63, 63), "")
-	select.pressed.connect(func() -> void: action_requested.emit("arts"))
-	_help[select] = 9906
+	_select_button = _button(Vector2(SKILL_X0, SLOT_Y), Vector2(63, 63), "")
+	_select_button.pressed.connect(func() -> void: action_requested.emit("arts"))
+	_help[_select_button] = 9906
 	_cast_button = _button(Vector2(SPELL_X0, SLOT_Y), Vector2(63, 63), "")
-	_cast_button.pressed.connect(func() -> void: action_requested.emit("arts"))
+	_cast_button.pressed.connect(func() -> void:
+		if compact_hud and OS.get_name() != "Android":
+			art_requested.emit()
+		else:
+			action_requested.emit("arts"))
 	_help[_cast_button] = 9912
 	for spec: Array in HELP_STATICS:
 		var area := _button(Vector2((spec[0] as Rect2i).position), Vector2((spec[0] as Rect2i).size), "")
 		area.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_help[area] = int(spec[1])
+		_dial_help.append(area)
 	# Level-up button: hidden until the hero has points to spend.
-	_levelup_art = _blit(_tex_pak, _tex_cache, "GUI_MAIN_01", LEVELUP_UP, LEVELUP_AT, false)
-	_levelup_glow = _blit(_tex_pak, _tex_cache, "GUI_MAIN_01", LEVELUP_UP, LEVELUP_AT, false)
+	var levelup_at := _ring_anchor + LEVELUP_OFFSET
+	_levelup_art = _blit(_tex_pak, _tex_cache, "GUI_MAIN_01", LEVELUP_UP, levelup_at, false)
+	_levelup_glow = _blit(_tex_pak, _tex_cache, "GUI_MAIN_01", LEVELUP_UP, levelup_at, false)
 	if _levelup_glow != null:
 		var glow := CanvasItemMaterial.new()
 		glow.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
 		_levelup_glow.material = glow
-	_levelup_button = _button(Vector2(LEVELUP_AT), Vector2(LEVELUP_UP.size), "")
+	_levelup_button = _button(Vector2(levelup_at), Vector2(LEVELUP_UP.size), "")
 	_levelup_button.pressed.connect(func() -> void: action_requested.emit("character"))
 	if _levelup_art != null:
-		_levelup_button.button_down.connect(func() -> void: _slice(_levelup_art, LEVELUP_DW, LEVELUP_AT))
-		_levelup_button.button_up.connect(func() -> void: _slice(_levelup_art, LEVELUP_UP, LEVELUP_AT))
+		var atlas := _levelup_art.texture as AtlasTexture
+		_levelup_button.button_down.connect(func() -> void: atlas.region = Rect2(LEVELUP_DW))
+		_levelup_button.button_up.connect(func() -> void: atlas.region = Rect2(LEVELUP_UP))
 	set_levelup(false)
 	# The portrait (cUI_Mercenary slot 0): hovering shows "%s: %4d/%4d" with
 	# resource 9960 and current/maximum health beside it (sub_858D070).
@@ -755,6 +1056,8 @@ func _build_actions() -> void:
 	_mini_button.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_tooltip = HudTooltip.new()
 	_root.add_child(_tooltip)
+	_hover_controls.assign([_mini_button, _hero_button, _xp_track])
+	_hover_controls.append_array(_help.keys())
 
 ## Points to spend -> the level-up button shows and glows.
 func set_levelup(available: bool) -> void:
@@ -765,48 +1068,62 @@ func set_levelup(available: bool) -> void:
 ## Mounts the owned font/resources for tooltips (needs the install path).
 func mount_text(install: String) -> void:
 	if _tooltip != null:
-		_tooltip.mount(install, HudTooltip.TASKBAR_FONT)
+		_tooltip.mount(install, _tex_pak, ui_elements(install, _tex_pak))
+		if _tooltip._font.font != null:
+			_text.add_theme_font_override(&"font", _tooltip._font.font)
+			_text.add_theme_font_size_override(&"font_size", HudTooltip.TooltipFont.NOMINAL)
+			_text.add_theme_color_override(&"font_shadow_color", Color.BLACK)
 	if _help_layer == null:
 		_help_layer = CanvasLayer.new()
 		_help_layer.layer = 120
 		add_child(_help_layer)
-		_help_screen = RetailHelp.new(install)
+		_help_screen = RetailHelp.new(install, _tex_pak, ui_elements(install, _tex_pak))
 		_help_layer.add_child(_help_screen)
+		_rescale()
 
-func toggle_help(inventory: bool) -> void:
+func toggle_help(context: int) -> void:
 	if _help_screen == null: return
-	_help_screen.show_context(inventory)
-	_help_screen.scale = _root.scale
-	_help_screen.position = _root.position
+	_help_screen.show_context(context)
 	_help_screen.visible = not _help_screen.visible
 	if _tooltip != null: _tooltip.visible = false
 
 ## Live values the hover tooltips read: health and the bonus-summary lines.
-func set_tooltip_state(hp: int, hp_max: int, effects: String) -> void:
+func set_tooltip_state(hp: int, hp_max: int, effects: String, level_xp: Vector2i) -> void:
 	_hp = hp
 	_hp_max = hp_max
 	_effects_text = effects
+	_level_xp = level_xp
 
 ## Every control carrying a help id, with its text (the [H] help screen).
 func help_entries() -> Array:
 	var out := []
 	for control: Control in _help.keys():
 		if control.is_visible_in_tree():
-			out.append({"rect": Rect2(control.position, control.size), "text": _tooltip.text_for(int(_help[control])) if _tooltip != null else ""})
+			out.append({"rect": _local_hit_rect(control), "text": _tooltip.text_for(int(_help[control])) if _tooltip != null else ""})
 	return out
 
+
+func _local_hit_rect(control: Control) -> Rect2:
+	return Rect2(control.position, control.size * control.scale)
+
 func _process(delta: float) -> void:
+	if _notice_left > 0.0:
+		_notice_left = maxf(0.0, _notice_left - delta)
+		if _notice_left == 0.0: _text.hide()
 	_glow_clock += delta
 	if _levelup_glow != null and _levelup_glow.visible:
 		_levelup_glow.modulate.a = (sin(6.0 * _glow_clock) + 1.0) * 0.3
 	if _tooltip == null:
 		return
+	if hints_blocked or (_help_screen != null and _help_screen.visible):
+		_hovered = null
+		_hover_time = 0.0
+		_tooltip.hide()
+		return
 	var pointer := _root.get_local_mouse_position()
 	var hovered: Control = null
-	var candidates: Array = [_mini_button, _hero_button]
-	candidates.append_array(_help.keys())
-	for control: Control in candidates:
-		if control != null and control.is_visible_in_tree() and Rect2(control.position, control.size).has_point(pointer):
+	for control in _hover_controls:
+		if control != null and control.is_visible_in_tree() and _local_hit_rect(control).has_point(pointer):
 			hovered = control
 			break
 	if hovered != _hovered:
@@ -816,23 +1133,29 @@ func _process(delta: float) -> void:
 	if hovered == null:
 		return
 	_hover_time += delta
-	if _hover_time <= HudTooltip.DELAY and hovered != _mini_button:
+	if _hover_time <= HudTooltip.DELAY:
 		return
 	var text := ""
-	var at: Vector2
+	var hit := _local_hit_rect(hovered)
+	var at := hit.position + Vector2(floorf(hit.size.x * 0.5), -20)
+	var centered := true
 	if hovered == _hero_button:
 		text = "%s: %4d/%4d" % [_tooltip.text_for(9960), _hp, _hp_max]
 		at = Vector2(_hero_button.position.x - 64.0, _hero_button.position.y)
+	elif hovered == _xp_track:
+		text = "%s: %d/%d" % [_tooltip.text_for(9961), _level_xp.x, _level_xp.y]
+		at = _xp_track.position - Vector2(24,0)
 	elif hovered == _mini_button:
 		text = _effects_text
 		at = Vector2(16, 16)
 	else:
 		text = _tooltip.text_for(int(_help[hovered]))
-		# LGP 85E7C18: horizontal control center, 20 px above its top.
-		at = hovered.position + Vector2(floorf(hovered.size.x * 0.5), -20.0)
+	if compact_hud and (hovered == _hero_button or hovered == _xp_track or hovered == _mini_button):
+		at = Vector2(hit.end.x + 8, hit.get_center().y)
+		centered = false
 	if _tooltip.get_index() != _root.get_child_count() - 1:
 		_root.move_child(_tooltip, -1)
-	_tooltip.show_text(text, at, hovered != _hero_button and hovered != _mini_button)
+	_tooltip.show_text(text, at, centered, hovered == _mini_button)
 
 func set_live_state(state: Dictionary) -> void:
 	var potions: Array = state["potions"]
@@ -841,9 +1164,15 @@ func set_live_state(state: Dictionary) -> void:
 		_potion_buttons[i].disabled = count == 0 or int(state["hp"]) <= 0
 		if _potion_rects[i] != null:
 			var rect := Rect2i(129, 65 + i * 32, 31, 31) if count > 0 else POTION_EMPTY
-			_slice(_potion_rects[i], rect, ART_SLOTS[i]["at"])
+			_slice(_potion_rects[i], rect, Vector2i(_potion_buttons[i].position))
 	var selected: Dictionary = state.get("art", {})
-	if not selected.is_empty(): set_art_fraction(Regen.fraction(selected["remaining"], selected["total"]))
+	var art_live := not selected.is_empty()
+	if _art_live != art_live:
+		_art_live = art_live
+		_update_art_visibility()
+	if art_live:
+		var remaining := float(selected["remaining"])
+		set_art_fraction(1.0 if Regen.ready(remaining) else Regen.fraction(remaining, selected["total"]))
 
 
 ## The portrait column: the selected catalog sprite, the experience bar under
@@ -853,6 +1182,7 @@ func set_live_state(state: Dictionary) -> void:
 func _portrait_column(tex_pak, cache: Dictionary) -> void:
 	# LGP 858C520 draws the portrait after both gauge slices.
 	var sheet := "GUI_MAIN_02"
+	# 858C520 draws the catalog portrait after both health-ring slices.
 	_portrait_rect = _blit(tex_pak, cache, sheet, Rect2i(0, 0, 95, 107),
 		PORTRAIT[0]["at"], false)
 	if _portrait_rect != null:
@@ -874,6 +1204,9 @@ func _portrait_column(tex_pak, cache: Dictionary) -> void:
 ## magnification exactly as the ring does).
 func _layout_portrait_column() -> void:
 	var at := _ring_anchor
+	for control: Control in [_levelup_art, _levelup_glow, _levelup_button]:
+		if control != null:
+			control.position = Vector2(at + LEVELUP_OFFSET)
 	if _portrait_rect != null:
 		_portrait_rect.position = Vector2(at + Vector2i(9, 18))
 	if _mini_plus != null:

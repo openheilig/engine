@@ -2,8 +2,7 @@ extends RefCounted
 const Pak := preload("res://formats/pak.gd")
 ## bin/TYPE_NPC_*/vectoren.bin -- funkcode.bin's SYMBOL TABLE and the QUEST
 ## TABLE (autoresearch rows 936, 937; research/formats/script-bytecode.md).
-##
-## Three sections, of which this class reads the first two:
+## Three sections, all read from the mounted class tree:
 ##
 ##   SECTION 1  procedure table, `u32 count` then count x 84 B
 ##     +0x00 char name[64]      +0x40 i32 offset into funkcode.bin
@@ -23,9 +22,8 @@ const Pak := preload("res://formats/pak.gd")
 ## simply skips a zero-length record that cannot contribute. An INDEX must use
 ## base 4, which is what this class does and what hook_symbol() checks.
 ##
-## Section 3 (the dynamic-quest region table) is not read: its content is
-## `ToDo:-1.<slot>` placeholder in every base tree, so whether that system
-## shipped functional is unresolved and nothing here should pretend otherwise.
+## SECTION 3: Ancaria's dynamic region pools, including reusable task vectors.
+## A zero region count is authored in the Underworld tables.
 
 const REC1 := 84
 const REC2 := 292
@@ -49,6 +47,8 @@ var _proc: Array[Dictionary] = []
 var _quest: Dictionary[int, Dictionary] = {}
 var _order := PackedInt32Array()
 var _by_name: Dictionary = {}
+var _transition_first: Dictionary = {}
+var _dynamic_regions: Dictionary[int, Dictionary] = {}
 
 
 func _init(dir: String) -> void:
@@ -90,7 +90,70 @@ func _init(dir: String) -> void:
 		}
 		_order.append(qid)
 	quests = _quest.size()
+	if not _read_dynamic_regions(b, base2 + 4 + n2 * REC2):
+		push_warning("Vectoren: malformed dynamic region table under %s" % dir)
+		return
 	found = quests > 0 and procs > 0
+
+
+## Linux 00017.c:32382–32425 reads three counted vector lists followed
+## by counted groups, each with local pool indices and a 24-byte header.
+func _read_dynamic_regions(bytes: PackedByteArray, offset: int) -> bool:
+	var end := bytes.size()
+	if end - offset < 4: return false
+	var count := bytes.decode_u32(offset)
+	offset += 4
+	if count > (end - offset) / 104: return false
+	var regions: Dictionary[int, Dictionary] = {}
+	for _i in count:
+		if end - offset < 88: return false
+		var id := bytes.decode_s32(offset)
+		if id <= 0 or regions.has(id): return false
+		var region := {"name": bytes.slice(offset + 4, offset + 68).get_string_from_ascii(),
+			"limit": bytes.decode_s32(offset + 76), "header": _read_words(bytes, offset + 68, 5)}
+		offset += 88
+		for key: String in ["spawn", "reward", "penalty"]:
+			if end - offset < 4: return false
+			var length := bytes.decode_u32(offset)
+			offset += 4
+			if length > (end - offset) / 4: return false
+			var vectors := _read_words(bytes, offset, length)
+			for index: int in vectors:
+				if index < 0 or index >= procs: return false
+			region[key] = vectors
+			offset += 4 * length
+		if end - offset < 4: return false
+		var group_count := bytes.decode_u32(offset)
+		offset += 4
+		if group_count > (end - offset) / 28: return false
+		var groups: Array[Dictionary] = []
+		for _j in group_count:
+			if end - offset < 28: return false
+			var length := bytes.decode_u32(offset)
+			offset += 4
+			if length > (end - offset - 24) / 4: return false
+			var slots := _read_words(bytes, offset, length)
+			for slot: int in slots:
+				if slot < 0 or slot >= region["spawn"].size(): return false
+			offset += 4 * length
+			groups.append({"slots": slots, "header": _read_words(bytes, offset, 6)})
+			offset += 24
+		region["groups"] = groups
+		regions[id] = region
+	if offset != end: return false
+	_dynamic_regions = regions
+	return true
+
+
+static func _read_words(bytes: PackedByteArray, offset: int, count: int) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	out.resize(count)
+	for i in count: out[i] = bytes.decode_s32(offset + i * 4)
+	return out
+
+
+func dynamic_region(id: int) -> Dictionary:
+	return _dynamic_regions.get(id, {})
 
 
 ## Every quest id carrying data, in file order.
@@ -103,9 +166,26 @@ func quest_ids() -> PackedInt32Array:
 ## name is absent.
 func procedure(name: String) -> Dictionary:
 	if _by_name.is_empty():
-		for p in _proc:
-			_by_name[str(p["name"]).to_lower()] = p
+		for p: Dictionary in _proc:
+			var own_name: String = p["name"]
+			var key := own_name.to_lower()
+			if _by_name.has(key) and (own_name.begins_with("Sector") or own_name.begins_with("Region")) \
+					and own_name.length() > 6 and own_name.unicode_at(6) >= 48 and own_name.unicode_at(6) <= 57:
+				_transition_first.get_or_add(key, _by_name[key])
+			_by_name[key] = p
 	return _by_name.get(name.to_lower(), {})
+
+
+## 00017.c:29404–29455 packs the first index into the low word and the
+## newest duplicate into the high word. Transition dispatch runs high first.
+func transition_procedures(name: String) -> Array[Dictionary]:
+	var latest := procedure(name)
+	var ordered: Array[Dictionary] = []
+	if not latest.is_empty():
+		ordered.append(latest)
+		var key := name.to_lower()
+		if _transition_first.has(key): ordered.append(_transition_first[key])
+	return ordered
 
 
 func has_quest(qid: int) -> bool:

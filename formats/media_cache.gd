@@ -6,8 +6,8 @@ extends RefCounted
 ## Recipe changes require a new version. No commercial media belongs in res://.
 const Pak := preload("res://formats/pak.gd")
 const MOVIES := ["intro", "introuw", "act1", "act2", "act3", "act4", "extro", "extrouw", "ascaron", "oem"]
-const CACHE_ROOT := "user://media/theora-v1"
-const RECIPE := "theora-v1:yuv420p:qv7:vorbis-qa5:44100-stereo:original-timestamps"
+const CACHE_ROOT := "user://media/theora-v3"
+const RECIPE := "theora-v3:yuv420p:qv7:speed2:vorbis-qa5:44100-stereo:audio-fill-trim"
 const MAX_BYTES := 512 * 1024 * 1024
 const MAX_SECONDS := 600.0
 const DEADLINE_MSEC := 300000
@@ -199,8 +199,9 @@ func _convert(source: String, movie_id: String, ffmpeg: String, ffprobe: String,
 		return {"error": problem}
 	_set_phase("Converting installed movie (Theora + Vorbis)")
 	var temporary := work.path_join("movie.ogv")
-	var args := PackedStringArray(["-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-y", "-threads", "2", "-filter_threads", "2", "-protocol_whitelist", "file", "-i", snapshot, "-map", "0:v:0", "-map", "0:a:0", "-map_metadata", "-1", "-sn", "-dn", "-c:v", "libtheora", "-q:v", "7", "-pix_fmt", "yuv420p", "-threads", "2", "-c:a", "libvorbis", "-q:a", "5", "-ar", "44100", "-ac", "2", "-fs", str(MAX_BYTES), "-f", "ogg", temporary])
-	var converted := _run(ffmpeg, args)
+	# Repair discontinuous MPEG audio timestamps without replacing the video clock.
+	var args := PackedStringArray(["-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-y", "-threads", "2", "-filter_threads", "2", "-protocol_whitelist", "file", "-i", snapshot, "-map", "0:v:0", "-map", "0:a:0", "-map_metadata", "-1", "-sn", "-dn", "-progress", "pipe:1", "-c:v", "libtheora", "-speed_level", "2", "-q:v", "7", "-pix_fmt", "yuv420p", "-threads", "2", "-c:a", "libvorbis", "-q:a", "5", "-af", "aresample=async=1", "-ar", "44100", "-ac", "2", "-fs", str(MAX_BYTES), "-f", "ogg", temporary])
+	var converted := _run(ffmpeg, args, float(info["format"]["duration"]))
 	if converted.has("error"):
 		return converted
 	_set_phase("Verifying converted animation and audio")
@@ -337,7 +338,7 @@ static func _validate_streams(info: Dictionary, derived: bool) -> String:
 ## No shell, no inherited stdin, only local-file protocols. Both pipes are
 ## drained so decoder errors cannot deadlock the child. Cancellation kills and
 ## reaps the owned process before the worker returns; output memory is bounded.
-func _run(executable: String, args: PackedStringArray) -> Dictionary:
+func _run(executable: String, args: PackedStringArray, duration := 0.0) -> Dictionary:
 	if _stopped():
 		return {"error": _stop_error()}
 	var child := OS.execute_with_pipe(executable, args, false)
@@ -346,10 +347,20 @@ func _run(executable: String, args: PackedStringArray) -> Dictionary:
 	var pid: int = child["pid"]
 	var stdout_bytes := PackedByteArray()
 	var stderr_bytes := PackedByteArray()
-	var stopped := false
+	var cancelled := false
+	var pending := ""
 	while true:
 		var out: PackedByteArray = child["stdio"].get_buffer(4096)
 		var err: PackedByteArray = child["stderr"].get_buffer(4096)
+		if duration > 0.0 and not out.is_empty():
+			var lines := (pending + out.get_string_from_ascii()).split("\n")
+			pending = lines[-1]
+			for i in lines.size()-1:
+				if not lines[i].begins_with("out_time_us="): continue
+				var encoded := lines[i].trim_prefix("out_time_us=")
+				if encoded.is_valid_int():
+					var percent := clampi(int(float(encoded.to_int()) / (duration * 10000.0)), 0, 100)
+					_set_phase("Converting installed movie: %d%%" % percent)
 		if stdout_bytes.size() < LOG_BYTES:
 			stdout_bytes.append_array(out.slice(0, LOG_BYTES - stdout_bytes.size()))
 		if stderr_bytes.size() < LOG_BYTES:
@@ -358,14 +369,16 @@ func _run(executable: String, args: PackedStringArray) -> Dictionary:
 			# Drain the remaining buffered tail after process exit.
 			if out.is_empty() and err.is_empty():
 				break
-		elif _stopped() and not stopped:
-			OS.kill(pid)
-			stopped = true
+		elif _stopped():
+			# Godot's Unix kill() already waits for and reaps this child.
+			if OS.kill(pid) == OK:
+				cancelled = true
+				break
 		OS.delay_msec(10)
-	var exit_code := OS.get_process_exit_code(pid)
+	var exit_code := -1 if cancelled else OS.get_process_exit_code(pid)
 	child["stdio"].close()
 	child["stderr"].close()
-	if stopped or _stopped():
+	if cancelled or _stopped():
 		return {"error": _stop_error()}
 	if exit_code != 0:
 		return {"error": "%s failed (exit %d): %s" % [executable, exit_code, stderr_bytes.get_string_from_utf8().strip_edges()]}

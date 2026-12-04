@@ -10,6 +10,10 @@ const Talk := preload("res://world/talk_command.gd")
 const INT_FIELDS := ["phase", "substate", "source_id", "target_id", "generation",
 	"cycle", "control_identity", "motion_id", "byte396", "byte397", "byte398",
 	"skill_id", "skill_mode", "event_serial"]
+## Returned by request() when the actor's retained control mode disagrees
+## with the corrected durable derivation; the session retires the retained
+## control at its close boundary and retries once.
+const STALE_MODE_REFUSAL := "new melee requires the corrected equipment mode"
 
 var phase := 0
 var substate := 0
@@ -48,8 +52,8 @@ func validate_context(context: Dictionary) -> String:
 	if context["source_id"] <= 0 or context["target_id"] <= 0 \
 			or context["source_id"] == context["target_id"] or context["source_reference"] <= 0:
 		return "native melee requires distinct actors and a native source reference"
-	if context["source_body"] not in [1, 313, 308]:
-		return "ordinary melee source is outside hero1/approved313/308"
+	if context["source_body"] <= 0:
+		return "ordinary melee requires a valid source creature type"
 	for key in ["source_alive", "target_alive", "target_creature", "hostile", "los",
 			"continuation", "source_controllable", "reduced_reach", "target_untargetable"]:
 		if not context.get(key) is bool:
@@ -72,8 +76,11 @@ func validate_context(context: Dictionary) -> String:
 	if not _number(context.get("speed528")) or float(context["speed528"]) <= 0.0 \
 			or not _number(context.get("multiplier713")) or float(context["multiplier713"]) <= 0.0:
 		return "native melee requires live actor speed528/multiplier713"
+	# The source bound stays <=12: mode13 (pistol) is never an ordinary melee
+	# initiation source -- refused here, before any ambient draw. A qualified
+	# recipient may legitimately wield mode13.
 	if context["weapon_mode"] < 0 or context["weapon_mode"] > 12 \
-			or context["target_weapon_mode"] < 0 or context["target_weapon_mode"] > 12:
+			or context["target_weapon_mode"] < 0 or context["target_weapon_mode"] > 13:
 		return "ordinary melee requires actual admitted equipment modes"
 	if not context.get("draw") is Callable or not context["draw"].is_valid():
 		return "native melee requires the single ambient draw owner"
@@ -84,6 +91,10 @@ func request(context: Dictionary, payload_kind: int = 0, native_skill_id: int = 
 	var reason := validate_context(context)
 	if not reason.is_empty():
 		return {"outcome": "error", "error": reason}
+	# A retained legacy control may still be stepping an in-flight action, but
+	# it must not initiate new melee: the corrected derivation owns admission.
+	if int(context.get("derived_weapon_mode", context["weapon_mode"])) != int(context["weapon_mode"]):
+		return {"outcome": "refused", "reason": STALE_MODE_REFUSAL}
 	if payload_kind < 0 or payload_kind > 255 or native_skill_id < 0 \
 			or native_skill_mode < 0 or native_skill_mode > 255 or not is_finite(native_scale):
 		return {"outcome": "error", "error": "invalid retained native melee event fields"}
@@ -161,18 +172,25 @@ func _start(context: Dictionary, repeat: bool) -> Dictionary:
 	var draw: Callable = context.get("draw", Callable())
 	var selected := _motion.select_attack(int(context["source_body"]), int(context["source_flags"]),
 		int(context["flags500"]) if repeat else int(context["flags500"]) & ~0x200000,
-		int(context["flags512"]), draw)
+		int(context["flags512"]), draw, not bool(context["source_controllable"]))
 	if selected == 0:
 		return {"outcome": "error", "error": _motion.error}
 	var metadata := _motion.descriptor(selected)
+	var retained := metadata.is_empty()
+	if retained:
+		# 82D81DE leaves the current control unchanged for a zero reference.
+		# Secondary3 still enters substate1 and reads that control's markers.
+		metadata = _motion.descriptor(_motion.active)
 	for key in ["impact_first", "impact_second", "descriptor_rate", "duration"]:
 		if not _number(metadata.get(key)):
 			return {"outcome": "error", "error": "unreadable effective native attack descriptor %s" % key}
 	var percentage := int(context["profile"]["attack"])
-	var identity := _motion.queue_attack(selected, percentage, float(context["speed528"]),
-		float(context["multiplier713"])) if repeat else \
-		_motion.start_attack(selected, percentage, float(context["speed528"]), float(context["multiplier713"]))
-	if identity == 0:
+	var identity := 0
+	if not retained:
+		identity = _motion.queue_attack(selected, percentage, float(context["speed528"]),
+			float(context["multiplier713"])) if repeat else \
+			_motion.start_attack(selected, percentage, float(context["speed528"]), float(context["multiplier713"]))
+	if not retained and identity == 0:
 		return {"outcome": "error", "error": _motion.error}
 	control_identity = identity
 	motion_id = selected
@@ -206,7 +224,7 @@ func step(context: Dictionary) -> Dictionary:
 		return _enter(context)
 	if substate == 2:
 		return _wind_down(context)
-	if not _motion.owns_control(control_identity):
+	if control_identity != 0 and not _motion.owns_control(control_identity):
 		cancel()
 		return {"outcome": "interrupted", "events": []}
 	# Native bit4 relies on this caller exit/reset, not a helper bit4 guard.
@@ -216,7 +234,7 @@ func step(context: Dictionary) -> Dictionary:
 			return _start(context, true)
 		byte396 = 0
 		substate = 2
-		_motion.finish_attack(control_identity, int(context["profile"]["attack"]))
+		_finish_control(int(context["profile"]["attack"]))
 		return {"outcome": "wind_down", "reset_speed528": true, "events": []}
 	if _motion.pending_control() and byte397 == 0:
 		return {"outcome": "waiting_control", "events": []}
@@ -224,7 +242,7 @@ func step(context: Dictionary) -> Dictionary:
 		substate = 2
 		return {"outcome": "target_dead", "events": []}
 	var window := _motion.control_window(byte397 != 0)
-	if window["identity"] != control_identity:
+	if control_identity != 0 and window["identity"] != control_identity:
 		return {"outcome": "waiting_control", "events": []}
 	var metadata := _motion.descriptor(int(window["motion"]))
 	if not _number(metadata.get("impact_first")) or not _number(metadata.get("impact_second")):
@@ -271,7 +289,7 @@ func _consumed(context: Dictionary, marker: int, reason: String, events: Array) 
 	if not context["source_controllable"]:
 		byte396 = 0
 		substate = 2
-		_motion.finish_attack(control_identity, int(context["profile"]["attack"]))
+		_finish_control(int(context["profile"]["attack"]))
 		result["reset_speed528"] = true
 	return result
 
@@ -286,7 +304,7 @@ func _wind_down(context: Dictionary) -> Dictionary:
 			or (int(context["target_flags"]) & 0x30) != 0:
 		phase = 0
 		if _motion != null:
-			_motion.finish_attack(control_identity, int(context["profile"]["attack"]))
+			_finish_control(int(context["profile"]["attack"]))
 		return {"outcome": "finished", "events": []}
 	var reconsider := ((int(context["flags512"]) & 0x40) == 0 \
 		and int(context["action_gate607"]) == 0) or (int(context["global_flags"]) & 0x20) != 0
@@ -314,7 +332,7 @@ func _wind_down(context: Dictionary) -> Dictionary:
 			var restart := context.duplicate()
 			restart["speed528"] = 1.0
 			return _start(restart, true)
-		_motion.finish_attack(control_identity, int(context["profile"]["attack"]))
+		_finish_control(int(context["profile"]["attack"]))
 		phase = 0
 		byte396 = 0
 		byte397 = 0
@@ -325,13 +343,17 @@ func _wind_down(context: Dictionary) -> Dictionary:
 			byte396 = 0
 			return _start(context, true)
 		return {"outcome": "wind_down", "events": []}
-	_motion.finish_attack(control_identity, int(context["profile"]["attack"]))
+	_finish_control(int(context["profile"]["attack"]))
 	phase = 0
 	byte396 = 0
 	byte397 = 0
 	byte398 = 0
 	return {"outcome": "reposition" if context["hostile"] and context["los"] else "finished",
 		"target_id": target_id, "events": []}
+
+func _finish_control(percentage: int) -> void:
+	if control_identity == 0 and motion_id == 0: return # No selected control after entry refusal.
+	_motion.finish_attack(control_identity if control_identity != 0 else _motion.active_identity, percentage)
 
 func _draw_mod(context: Dictionary, modulus: int) -> int:
 	var draw: Callable = context["draw"]
@@ -354,7 +376,7 @@ func _stage(context: Dictionary, marker: int, window: Dictionary) -> Dictionary:
 	event_serial += 1
 	var event := {"event_kind": 5, "source_id": source_id, "target_id": target_id,
 		"generation": generation, "cycle": cycle, "serial": event_serial,
-		"control_identity": control_identity, "motion": int(window["motion"]),
+		"control_identity": window["identity"], "motion": int(window["motion"]),
 		"marker": marker, "flags397": byte397, "payload_kind": byte398,
 		"skill_id": skill_id, "skill_mode": skill_mode, "scale": scale,
 		"source_reference": int(context["source_reference"]),
@@ -397,8 +419,8 @@ func validate(state: Variant, motion: ActorMotion) -> String:
 		return "saved native melee phase/latches differ"
 	if state["phase"] == 3 and (motion == null or state["source_id"] <= 0 \
 			or state["target_id"] <= 0 or state["source_id"] == state["target_id"] \
-			or state["substate"] == 1 and (state["control_identity"] <= 0 \
-				or not motion.owns_control(int(state["control_identity"])))):
+			or state["substate"] == 1 and not (motion.owns_control(int(state["control_identity"])) \
+				or state["control_identity"] == 0 and motion.can_retain_attack_control(int(state["motion_id"])))):
 		return "saved native melee actor/control binding differs"
 	var encoded: Variant = state.get("pending_events")
 	if not encoded is String or encoded.length() % 2 != 0 or encoded.length() > 16777216:

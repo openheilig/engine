@@ -9,7 +9,10 @@ const DISPLAY_SHADER: Shader = preload("res://shaders/floor_display.gdshader")
 const OBJECT_SHADER: Shader = preload("res://shaders/object.gdshader")
 const SHADOW_SHADER: Shader = preload("res://shaders/static_shadow.gdshader")
 const MODEL_SHADER: Shader = preload("res://shaders/model_canvas.gdshader")
+const ADDITIVE_MODEL_SHADER: Shader = preload("res://shaders/native_corpse_add.gdshader")
 const ACTOR_SHADOW_SHADER: Shader = preload("res://shaders/actor_shadow_canvas.gdshader")
+const ArmalionFloor := preload("res://view/armalion_floor.gd")
+const ArmalionSource := preload("res://formats/armalion_source.gd")
 var SHADOW_INDICES := PackedInt32Array([0, 1, 2, 2, 1, 3])
 var QUAD_INDICES := PackedInt32Array([0, 1, 2, 0, 2, 3])
 
@@ -25,8 +28,10 @@ class SectorData extends RefCounted:
 	var cells := PackedInt32Array()  # interleaved absolute x, y
 	var starts := PackedInt32Array()  # includes the final end sentinel
 	var bounds := PackedVector3Array()  # min, max per cell, including all overlays
+	var blocks: Array[AABB] = []
 	var sector_bounds := AABB()
-	var materials: Dictionary[Vector2i, ShaderMaterial] = {}
+	# One terrain material per sector: art/mask layers travel per vertex.
+	var ground_material: ShaderMaterial
 
 	func precedes(a: int, b: int) -> bool:
 		var ma: PackedInt32Array = metadata[a & 1]
@@ -57,14 +62,24 @@ class Generation extends RefCounted:
 	var actors: Array[Dictionary] = []
 	var shadow_material: ShaderMaterial
 	var order_max := PackedInt64Array()
+	var armalion_light_spans: Array[Dictionary] = []
 	# Item ranges are independently gated native spans, including their attached
 	# shadows. RIDs remain owned only by items and retire through that one list.
 	var admission_slots: Array[Dictionary] = []
+	var material_13_items: Array[RID] = []
+	var light_spans: Array[Dictionary] = []
 	var admission_revision := -1
 	var pre_object_items := 0
 	var animated := false
 	var revision := 0
 	var epoch := 0
+	# Pending terrain run: consecutive quads sharing a sector material become
+	# one triangle array (one draw) in their exact painter order.
+	var ground_material: ShaderMaterial
+	var ground_points := PackedVector2Array()
+	var ground_colors := PackedColorArray()
+	var ground_uvs := PackedVector2Array()
+	var ground_indices := PackedInt32Array()
 	var ready := false
 	var camera_transform := Transform3D()
 	var inverse_camera := Transform3D()
@@ -92,9 +107,11 @@ var _canvas: Node2D
 var _plane: MeshInstance3D
 var _quad: QuadMesh
 var _display_material: ShaderMaterial
+var _sky := Vector4.INF
 var _items: Array[RID] = []
 signal _build_tick
 const BUILD_SLICE_USEC := 3000
+const PAN_SLICE_MAX_USEC := 8000
 ## Boot/load only (the loading screen covers the world): composition may use
 ## the same per-frame allowance SectorView uses while settling.
 const SETTLE_SLICE_USEC := 40000
@@ -104,6 +121,7 @@ var _deadline := 0
 var _revision := 0
 var _epoch := 0
 var _admission_revision := 0
+var _material_13_hidden := false
 var _build: Generation
 var _displayed: Generation
 var _retired: Array[Generation] = []
@@ -119,17 +137,27 @@ var _submitted_viewport := RID()
 var _submitted_anchor := Vector2.ZERO
 ## Retain a border of commands so orthographic pans translate the canvas
 ## instead of projecting and allocating every visible quad every frame.
-const PAN_MARGIN := 256.0
+const PAN_MARGIN := 384.0
+const PAN_LEAD := 96.0
+const CELLS_PER_CULL_BLOCK := 32
 var _motion_anchor := Vector2(NAN, NAN)
 var _object_sectors: Dictionary[int, Dictionary] = {}
 var _shadow_material: ShaderMaterial
+var _armalion_shadow_alpha := 255
 ## Native static order does not depend on camera or raw admission. Retain one
 ## geometry-revision snapshot across pan and admission changes.
 var _object_order: Array = []
 var _object_order_revision := -1
 var _animated := false
+var _armalion_capture_clock_ms := -1
+var _armalion_triggers: RefCounted
 var _actors: Dictionary[int, Dictionary] = {}
 var _actor_commands: Array[Dictionary] = []
+var pick_revision := 0
+var enemy_rings: Dictionary[int, Dictionary] = {}
+var _ring_fill: Texture2D
+var _ring_border: Texture2D
+var _ring_basis := Basis.IDENTITY
 ## Per static item: the largest (pass, cell, chain) order key it drew.
 ## Actor groups binary-search their insertion gap; every phase/shadow/body
 ## stays inside that group regardless of the number of grid aliases.
@@ -147,6 +175,11 @@ var _pre_object_items := -1
 ## Source FX join the same dynamic phase stream; no ModelView/capture surrogate.
 var _native_corpse_fx: Dictionary[String, Dictionary] = {}
 var native_corpse_fx_error := ""
+var _loot_sparkles := preload("res://view/native_loot_sparkles.gd").new()
+
+
+func configure_loot_sparkles(pak: Sacred.Pak, detail: int) -> void:
+	_loot_sparkles.configure(pak, detail)
 
 
 ## One model target may occur in several native phases (aliased support grids).
@@ -158,8 +191,11 @@ func set_actor(model: Node3D, capture: Node3D, cell_order: int, sequence: int,
 	var actor: Dictionary = _actors.get(id, {})
 	if actor.is_empty():
 		var material := ShaderMaterial.new()
-		material.shader = MODEL_SHADER
-		material.set_shader_parameter(&"image", capture.texture())
+		if model.has_meta(&"native_additive_crop"):
+			material.shader = ADDITIVE_MODEL_SHADER
+		else:
+			material.shader = MODEL_SHADER
+			material.set_shader_parameter(&"image", capture.texture())
 		actor = {"model": model, "capture": capture, "material": material,
 			"rect": Rect2i(), "phases": [], "cell": -1, "sequence": -1,
 			"shadow_material": null, "shadow_texture": null}
@@ -176,6 +212,10 @@ func set_actor(model: Node3D, capture: Node3D, cell_order: int, sequence: int,
 	# Movement re-sorts only the actor stream; the ~35k static commands stay
 	# cached. The actor's own canvas items are re-created on the next submit.
 	_actor_order_dirty = true
+
+
+func has_actor_phase(model_id: int) -> bool:
+	return _actors.has(model_id) and not _actors[model_id]["phases"].is_empty()
 
 
 func remove_actor(id: int) -> void:
@@ -199,6 +239,7 @@ func remove_actor(id: int) -> void:
 			_actor_order.remove_at(index)
 	_actors.erase(id)
 	_actor_order_dirty = true
+	pick_revision += 1
 
 
 func set_native_corpse_fx(effect: Dictionary, cell_order: int, sequence: int,
@@ -247,6 +288,7 @@ func remove_native_corpse_fx(id: String) -> void:
 		if is_same(_actor_order[index]["actor"], state): _actor_order.remove_at(index)
 	_native_corpse_fx.erase(id)
 	_actor_order_dirty = true
+	pick_revision += 1
 
 
 func native_corpse_fx_target() -> Dictionary:
@@ -270,6 +312,7 @@ func _bind_actor_render_parents(parent: RID) -> void:
 
 
 func _sync_actor_targets() -> bool:
+	pick_revision += 1
 	var active := false
 	for id: int in _actors.keys():
 		var actor: Dictionary = _actors[id]
@@ -279,14 +322,22 @@ func _sync_actor_targets() -> bool:
 			remove_actor(id)
 			continue
 		var capture: Node3D = actor["capture"]
-		if actor["phases"].is_empty():
+		if actor["phases"].is_empty() or not actor["model"].is_visible_in_tree():
 			capture.set_active(false)
 			actor["rect"] = Rect2i()
 			continue
-		actor["model"].prepare_render()
+		var model := actor["model"] as ModelView
+		if model != null:
+			model.prepare_crop_pose()
+		else:
+			actor["model"].prepare_render()
 		capture.set_active(true)
 		var rect: Rect2i = capture.sync(_camera)
+		if rect.has_area() and model != null:
+			model.upload_crop_palette()
 		actor["rect"] = rect
+		if FrameTiming.enabled:
+			FrameTiming.counters[FrameTiming.Lane.CROP_PIXELS] += rect.get_area()
 		active = active or rect.has_area()
 	return active
 
@@ -314,10 +365,7 @@ static func _precedes(a: Dictionary, b: Dictionary) -> bool:
 ## May be called before either node enters the tree. Rendering waits for sync().
 func configure(camera: Camera3D, shadow_texture: Texture2D) -> void:
 	_camera = camera
-	if shadow_texture != null:
-		_shadow_material = ShaderMaterial.new()
-		_shadow_material.shader = SHADOW_SHADER
-		_shadow_material.set_shader_parameter(&"shadow_tex", shadow_texture)
+	if shadow_texture != null: _bind_shadow_atlas(shadow_texture)
 	_epoch += 1
 	_revision += 1
 	_dirty = true
@@ -327,6 +375,31 @@ func configure(camera: Camera3D, shadow_texture: Texture2D) -> void:
 func available_stream_budget() -> int:
 	return BUILD_SLICE_USEC if not _dirty and _build == null and _retired.is_empty() else 0
 
+
+
+func _bind_shadow_atlas(texture: Texture2D) -> void:
+	_shadow_material = ShaderMaterial.new()
+	_shadow_material.shader = SHADOW_SHADER
+	_shadow_material.set_shader_parameter(&"shadow_tex", texture)
+
+
+func set_armalion_shadow_alpha(alpha: int) -> void:
+	if _armalion_triggers == null or _shadow_material == null or alpha == _armalion_shadow_alpha: return
+	_armalion_shadow_alpha = alpha
+	_shadow_material.set_shader_parameter(&"shadow_opacity", alpha / 255.0)
+	if _target != null: _target.render_target_update_mode = SubViewport.UPDATE_ONCE
+
+
+func configure_enemy_rings(pak: Sacred.Pak, projection: Basis) -> void:
+	_ring_basis = projection
+	_ring_fill = _ring_texture(pak, "UI_DISPLAY_GROUNDSYMBOL01.TGA")
+	_ring_border = _ring_texture(pak, "UI_DISPLAY_GROUNDSYMBOL02.TGA")
+
+
+static func _ring_texture(pak: Sacred.Pak, name: String) -> Texture2D:
+	var index := Sacred.TextureFormat.find_model_texture(pak, name)
+	var image := Sacred.TextureFormat.decode_texture(pak, index, false) if index >= 0 else null
+	return ImageTexture.create_from_image(image) if image != null else null
 
 
 ## Replaces a sector atomically. Metadata has (absolute x, y, stack) per quad;
@@ -354,12 +427,79 @@ func set_sector(key: int, texture: Texture2DArray, arrays: Array, masked_arrays:
 	_dirty = true
 
 
+func set_armalion_sector(source: ArmalionSource, coordinates: Vector2i, triggers: RefCounted = null) -> String:
+	var terrain := ArmalionFloor.build(source, coordinates)
+	if terrain.has("error"): return terrain["error"]
+	if _armalion_triggers == null or (triggers != null and triggers != _armalion_triggers):
+		var owner := triggers if triggers != null else source.open_trigger_state()
+		if owner == null: return "Armalion building art requires the original trigger owner"
+		var shadow_id := 2148 if source.build == "2001-09-20" else 2772
+		var shadow := Sacred.TextureFormat.decode_texture(source.textures, shadow_id)
+		if shadow == null or shadow.get_size() != Vector2i(256, 256):
+			return "invalid original Armalion shadow atlas"
+		_bind_shadow_atlas(ImageTexture.create_from_image(shadow))
+		if _armalion_triggers != null:
+			_armalion_triggers.state_changed.disconnect(_armalion_building_storey_changed)
+		_armalion_triggers = owner
+		_armalion_triggers.state_changed.connect(_armalion_building_storey_changed)
+	var opaque: ArmalionFloor.Surface = terrain["opaque"]
+	var masked: ArmalionFloor.Surface = terrain["masked"]
+	var key := coordinates.y * 100 + coordinates.x
+	set_sector(key, terrain["texture"], opaque.arrays(), masked.arrays(), opaque.metadata, masked.metadata)
+	set_objects(key, terrain["objects"])
+	return ""
+
+
+func armalion_light_publication() -> Vector3i:
+	if _armalion_triggers == null or _displayed == null or not _displayed.ready:
+		return Vector3i(-1, -1, -1)
+	return Vector3i(_displayed.epoch, _displayed.revision, _displayed.admission_revision)
+
+
+func armalion_lights(origin: Vector2i, scale := 1.0) -> Array[Vector3i]:
+	var lights: Array[Vector3i] = []
+	if _displayed == null or _armalion_triggers == null: return lights
+	for span: Dictionary in _displayed.armalion_light_spans:
+		var trigger: int = span["trigger"]
+		if trigger >= 0 and (not _armalion_triggers.has_trigger(trigger) \
+				or _armalion_triggers.state(trigger) != span["armalion_state"]): continue
+		var lamp: Vector3i = span["armalion_light"]
+		var point := Vector2i(Vector2(Vector2i(lamp.x, lamp.y) - origin - Vector2i(512, 384)) * scale) + Vector2i(512, 384)
+		if not Rect2i(-512, -512, 2048, 1792).has_point(point): continue
+		lights.append(Vector3i(point.x, point.y, int(lamp.z * scale)))
+		if lights.size() == 1024: break
+	return lights
+
+
+func _armalion_building_storey_changed(_id: int, _before: int, _state: int) -> void:
+	invalidate_objects()
+
+
+## Pin an original capture's counter without changing Gold or the live clock.
+func set_armalion_capture_clock_ms(milliseconds: int) -> bool:
+	if milliseconds < -1 or milliseconds > 0x7fffffff:
+		return false
+	if milliseconds == _armalion_capture_clock_ms: return true
+	_armalion_capture_clock_ms = milliseconds
+	for data: Dictionary in _object_sectors.values():
+		if not data.has("layer_arrays"): continue
+		for material: ShaderMaterial in data["materials"].values():
+			material.set_shader_parameter(&"armalion_capture_clock_ms", milliseconds)
+	return true
+
+
 func set_objects(key: int, data: Dictionary) -> void:
 	if _object_sectors.has(key):
 		_epoch += 1
 	_object_sectors[key] = data
 	_revision += 1
 	_dirty = true
+
+
+func set_material_13_hidden(hidden: bool) -> void:
+	if _material_13_hidden != hidden:
+		_material_13_hidden = hidden
+		invalidate_objects()
 
 
 ## Raw trigger changes preserve geometry and order, but invalidate cached pixels.
@@ -399,7 +539,14 @@ func clear() -> void:
 
 ## sync is the sole coroutine driver. Only its bounded slice writes to the
 ## building root; live actors continue using the complete displayed root.
+const FrameTiming := preload("res://frame_sampler.gd")
+
 func sync() -> void:
+	var started := FrameTiming.begin()
+	_sync_frame()
+	FrameTiming.elapsed(FrameTiming.Lane.FLOOR_SYNC, started)
+
+func _sync_frame() -> void:
 	if not is_inside_tree() or not is_instance_valid(_camera) or not _camera.is_inside_tree():
 		return
 	var frame := Engine.get_process_frames()
@@ -466,7 +613,7 @@ func sync() -> void:
 			or not _can_reuse(_build, transform, projection, rect, viewport_rid, anchor)):
 		_cancel_build()
 	# Reserve retirement progress even under repeated camera cancellation.
-	_retire_slice(0 if complete_before_draw else mini(_deadline, Time.get_ticks_usec() + retirement_usec))
+	_retire_slice(0 if complete_before_draw else mini(_deadline, Time.get_ticks_usec() + 500))
 	var reusable := _displayed != null \
 		and _can_reuse(_displayed, transform, projection, rect, viewport_rid, anchor)
 	var remaining := 0 if complete_before_draw else maxi(0, _deadline - Time.get_ticks_usec())
@@ -495,10 +642,11 @@ func sync() -> void:
 	# Existing live actor capture/composition is independent of static rebuild
 	# work. A busy actor frame must not starve the static coroutine forever.
 	_deadline = 0 if complete_before_draw else Time.get_ticks_usec() + remaining
-	# Roll coverage forward as soon as a reusable orthographic view pans.
-	# Waiting until its border is exhausted leaves no complete current frame
-	# during construction. The shifted root stays hidden until fully ready.
-	var prefetch := reusable and panning
+	# Don't replace a generation while the camera is approaching its lead
+	# anchor. Start rolling it forward once the camera moves away again.
+	var offset_from_lead := anchor - _displayed.anchor if reusable else Vector2.ZERO
+	var prefetch := reusable and (motion.x != 0.0 and offset_from_lead.x * motion.x >= 0.0 \
+		or motion.y != 0.0 and offset_from_lead.y * motion.y >= 0.0)
 	# Do not accumulate snapshots/RIDs behind a fast rolling camera. When
 	# retirement owes work, the existing remainder drains it before building.
 	if _build == null and _retired.is_empty() and (_dirty or not reusable or prefetch):
@@ -506,11 +654,8 @@ func sync() -> void:
 			var build_transform := transform
 			var build_anchor := anchor
 			if panning and _camera.projection == Camera3D.PROJECTION_ORTHOGONAL:
-				# Keep half the retained border behind the current viewport:
-				# spending almost all of it as lead makes a reversal cancel
-				# useful hidden work before a replacement can finish. The
-				# other half advances coverage without sacrificing that runway.
-				var lead := Vector2(signf(motion.x), signf(motion.y)) * (PAN_MARGIN * 0.5)
+				# Keep room on both sides: a route can turn before this build publishes.
+				var lead := Vector2(signf(motion.x), signf(motion.y)) * PAN_LEAD
 				var center := rect.get_center()
 				var offset := _camera.project_position(center + lead, _camera.near) \
 					- _camera.project_position(center, _camera.near)
@@ -560,6 +705,17 @@ func is_settled() -> bool:
 			or not _can_reuse(_build, transform, projection, rect, viewport_rid, anchor)):
 		return false
 	return _rendered == _displayed or DisplayServer.get_name() == "headless"
+
+
+func set_world_sky(night: float, weather: Vector3, seconds: float) -> void:
+	if _display_material == null: return
+	var sky := Vector4(weather.x, weather.y, weather.z, night)
+	if sky != _sky:
+		_display_material.set_shader_parameter(&"night", night)
+		_display_material.set_shader_parameter(&"weather", weather)
+		_sky = sky
+	if weather != Vector3.ZERO:
+		_display_material.set_shader_parameter(&"weather_time", fmod(seconds, 4096.0))
 
 
 func _on_frame_post_draw() -> void:
@@ -666,6 +822,7 @@ func _cancel_build() -> void:
 
 
 func _retire_displayed() -> void:
+	pick_revision += 1
 	if _displayed == null:
 		return
 	RenderingServer.canvas_item_set_visible(_displayed.root, false)
@@ -894,6 +1051,7 @@ func _index_sector(g: Generation, data: SectorData) -> bool:
 	var last_cell := Vector2i()
 	var box := AABB()
 	var sector_box := AABB()
+	var blocks: Array[AABB] = []
 	for i in refs.size():
 		if not await _budget(g):
 			return false
@@ -917,16 +1075,22 @@ func _index_sector(g: Generation, data: SectorData) -> bool:
 	if not refs.is_empty():
 		bounds.append(box.position)
 		bounds.append(box.end)
-		sector_box = AABB(bounds[0], Vector3.ZERO)
-		for point in bounds:
+		for i in range(0, bounds.size(), CELLS_PER_CULL_BLOCK * 2):
+			var block := AABB(bounds[i], Vector3.ZERO)
+			for j in range(i + 1, mini(i + CELLS_PER_CULL_BLOCK * 2, bounds.size())):
+				block = block.expand(bounds[j])
 			if not await _budget(g):
 				return false
-			sector_box = sector_box.expand(point)
+			# Round outward before coarse rejection at large float32 world coordinates.
+			block = block.grow(0.125)
+			blocks.append(block)
+			sector_box = block if blocks.size() == 1 else sector_box.merge(block)
 	starts.append(refs.size())
 	data.refs = refs
 	data.cells = cells
 	data.starts = starts
 	data.bounds = bounds
+	data.blocks = blocks
 	data.sector_bounds = sector_box
 	data.indexed = true
 	return true
@@ -940,13 +1104,19 @@ func _build_commands(g: Generation) -> void:
 			return
 		if not _intersects_view(data.sector_bounds, g.planes):
 			continue
-		for cell in data.starts.size() - 1:
+		for index in data.blocks.size():
 			if not await _budget(g):
 				return
-			var lo := data.bounds[cell * 2]
-			var hi := data.bounds[cell * 2 + 1]
-			if _intersects_view(AABB(lo, hi - lo), g.planes):
-				visible.append(Vector2i(s, cell))
+			if not _intersects_view(data.blocks[index], g.planes):
+				continue
+			var first := index * CELLS_PER_CULL_BLOCK
+			for cell in range(first, mini(first + CELLS_PER_CULL_BLOCK, data.starts.size() - 1)):
+				if not await _budget(g):
+					return
+				var lo := data.bounds[cell * 2]
+				var hi := data.bounds[cell * 2 + 1]
+				if _intersects_view(AABB(lo, hi - lo), g.planes):
+					visible.append(Vector2i(s, cell))
 	var cell_keys := PackedInt64Array()
 	cell_keys.resize(visible.size())
 	var cells_keyed := visible.size() < (1 << KEY_INDEX_BITS)
@@ -996,6 +1166,7 @@ func _build_commands(g: Generation) -> void:
 		if not pending:
 			break
 		masked = 1 - masked
+	_flush_ground(g)
 	if not await _build_liquids(g):
 		return
 	if not await _build_objects(g):
@@ -1048,6 +1219,7 @@ func _build_liquids(g: Generation) -> bool:
 	# Do not merge liquid commands with a preceding terrain command even if
 	# a future material cache shares a RID across those semantic passes.
 	g.last_material = RID()
+	var last_controlled := false
 	for entry: Dictionary in visible:
 		if not await _budget(g):
 			return false
@@ -1056,7 +1228,15 @@ func _build_liquids(g: Generation) -> bool:
 		var first: int = entry["first"]
 		var colors: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
 		var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
-		RenderingServer.canvas_item_add_triangle_array(_command(g, payload["material"]),
+		var controlled := int(payload.get("material_id", -1)) == 13
+		if controlled != last_controlled:
+			g.last_material = RID()
+			last_controlled = controlled
+		var previous_count := g.items.size()
+		var item := _command(g, payload["material"])
+		if controlled and g.items.size() != previous_count:
+			g.material_13_items.append(item)
+		RenderingServer.canvas_item_add_triangle_array(item,
 			QUAD_INDICES, entry["points"], colors.slice(first, first + 4),
 			uvs.slice(first, first + 4))
 		g.animated = true
@@ -1209,7 +1389,7 @@ func _build_object_span(g: Generation, entry: Dictionary) -> bool:
 			batch_colors.clear()
 			batch_uvs.clear()
 		batch_layer = layer
-		g.animated = g.animated or colors[first].r > 0.0
+		g.animated = g.animated or colors[first].r > 0.0 or colors[first].g > 0.0
 		var offset := batch_points.size()
 		batch_points.append_array(points)
 		batch_colors.append_array(colors.slice(first, first + 4))
@@ -1217,6 +1397,8 @@ func _build_object_span(g: Generation, entry: Dictionary) -> bool:
 		for vertex: int in QUAD_INDICES:
 			batch_indices.append(offset + vertex)
 	if not batch_points.is_empty():
+		if span.has("armalion_light"): g.armalion_light_spans.append(span)
+		if span.has("light"): g.light_spans.append(span)
 		_submit_object_batch(g, data, batch_layer, packed,
 			batch_indices, batch_points, batch_colors, batch_uvs)
 	return true
@@ -1229,8 +1411,14 @@ func _submit_object_batch(g: Generation, data: Dictionary, layer: int, order: in
 	if material == null:
 		material = ShaderMaterial.new()
 		material.shader = OBJECT_SHADER
-		material.set_shader_parameter(&"tex", data["texture"])
-		material.set_shader_parameter(&"layer", layer)
+		if data.has("layer_arrays"):
+			var atlas: Vector2i = data["layer_arrays"][layer]
+			material.set_shader_parameter(&"tex", data["textures"][atlas.x])
+			material.set_shader_parameter(&"layer", atlas.y)
+			material.set_shader_parameter(&"armalion_capture_clock_ms", _armalion_capture_clock_ms)
+		else:
+			material.set_shader_parameter(&"tex", data["texture"])
+			material.set_shader_parameter(&"layer", layer)
 		data["materials"][layer] = material
 	var item := _command(g, material)
 	RenderingServer.canvas_item_add_triangle_array(item, indices, points, colors, uvs)
@@ -1243,9 +1431,18 @@ func _apply_admission(g: Generation) -> bool:
 	if g.admission_revision == _admission_revision:
 		return false
 	for slot: Dictionary in g.admission_slots:
-		var admitted: bool = slot["span"]["admitted"]
+		var span: Dictionary = slot["span"]
+		var admitted: bool
+		if span.has("armalion_state"):
+			var trigger: int = span["trigger"]
+			admitted = _armalion_triggers != null and _armalion_triggers.has_trigger(trigger) \
+				and _armalion_triggers.state(trigger) == span["armalion_state"]
+		else:
+			admitted = span["admitted"]
 		for index in range(slot["start"], slot["end"]):
 			RenderingServer.canvas_item_set_visible(g.items[index], admitted)
+	for item in g.material_13_items:
+		RenderingServer.canvas_item_set_visible(item, not _material_13_hidden)
 	g.admission_revision = _admission_revision
 	return true
 
@@ -1265,7 +1462,32 @@ func _rebuild_actor_order() -> void:
 	_actor_order.sort_custom(_precedes)
 
 
+## A changed placement serial need not change the composed order.
+func _actor_submission_matches(pre_object_items: int) -> bool:
+	if _actor_commands.size() != _actor_order.size() or _actor_commands.is_empty():
+		return false
+	for index in _actor_order.size():
+		var next := _actor_order[index]
+		var current := _actor_commands[index]
+		if not is_same(next["actor"], current["actor"]) or next["phase"] != current["phase"] \
+				or next["support"] != current["support"] or next["category"] != current["category"] \
+				or _actor_draw_index(_pack_order(next["order"]), pre_object_items) != current["slot"]:
+			return false
+		var actor: Dictionary = next["actor"]
+		if next.get("kind", "") == "native_corpse_fx":
+			if current.has("additive_item") != (actor["effect"]["type"] in [802, 866]):
+				return false
+		elif current.has("loot_sparkle_item") != (_loot_sparkles.material != null \
+				and is_instance_valid(actor["model"]) and actor["model"].has_meta(&"loot_sparkle_mesh")):
+			return false
+	for index in _actor_order.size():
+		_actor_commands[index]["order"] = _actor_order[index]["order"]
+	return true
+
 func _submit_actor_commands(pre_object_items: int) -> void:
+	if _actor_submission_matches(pre_object_items):
+		return
+	pick_revision += 1
 	for rid: RID in _actor_items:
 		RenderingServer.free_rid(rid)
 	for rid: RID in _actor_groups:
@@ -1283,6 +1505,7 @@ func _submit_actor_commands(pre_object_items: int) -> void:
 		# native phase/category/placement stream without crossing a later
 		# static item when a cell has arbitrarily many support-grid aliases.
 		var slot := _actor_draw_index(key, pre_object_items)
+		entry["slot"] = slot
 		if slot != last_slot:
 			group = RenderingServer.canvas_item_create()
 			RenderingServer.canvas_item_set_parent(group, _displayed.root)
@@ -1297,6 +1520,13 @@ func _submit_actor_commands(pre_object_items: int) -> void:
 			child_index += 1
 			entry["item"] = item
 			_actor_items[item] = entry
+			if actor["effect"]["type"] in [802, 866, 887]:
+				var additive := RenderingServer.canvas_item_create()
+				RenderingServer.canvas_item_set_parent(additive, group)
+				RenderingServer.canvas_item_set_draw_index(additive, child_index)
+				child_index += 1
+				entry["additive_item"] = additive
+				_actor_items[additive] = entry
 			_actor_commands.append(entry)
 			continue
 		if actor["shadow_material"] == null:
@@ -1310,6 +1540,12 @@ func _submit_actor_commands(pre_object_items: int) -> void:
 		entry["item"] = item
 		_actor_items[shadow_item] = entry
 		_actor_items[item] = entry
+		if _loot_sparkles.material != null and is_instance_valid(actor["model"]) \
+				and actor["model"].has_meta(&"loot_sparkle_mesh"):
+			var sparkles := _new_item(_loot_sparkles.material, child_index, group)
+			child_index += 1
+			entry["loot_sparkle_item"] = sparkles
+			_actor_items[sparkles] = entry
 		_actor_commands.append(entry)
 
 
@@ -1360,6 +1596,7 @@ func _refresh_actor_order(rect: Rect2) -> bool:
 func _refresh_actor_commands(rect: Rect2) -> bool:
 	var active := false
 	var scale := Vector2(_target.size) / rect.size
+	var sparkle_ms := Time.get_ticks_msec()
 	for entry: Dictionary in _actor_commands:
 		var actor: Dictionary = entry["actor"]
 		var item: RID = entry["item"]
@@ -1367,8 +1604,9 @@ func _refresh_actor_commands(rect: Rect2) -> bool:
 			# Frozen displayed generation projection PLUS that generation's
 			# ordinary root pan. Unlike actor crops, do not cancel the pan.
 			RenderingServer.canvas_item_set_transform(item, Transform2D.IDENTITY)
-			var result: Dictionary = actor["draw"].call(item, actor["effect"],
-				Callable(self, "_project_native_corpse_fx").bind(actor["to_port"]))
+			var project := Callable(self, "_project_native_corpse_fx").bind(actor["to_port"])
+			var result: Dictionary = actor["draw"].call(item, actor["effect"], project, entry["additive_item"]) \
+				if entry.has("additive_item") else actor["draw"].call(item, actor["effect"], project)
 			if result.get("ok") != true:
 				native_corpse_fx_error = str(result.get("error", "native corpse painter did not accept its actual slot"))
 			else:
@@ -1382,12 +1620,32 @@ func _refresh_actor_commands(rect: Rect2) -> bool:
 		RenderingServer.canvas_item_set_transform(shadow_item, screen_transform)
 		RenderingServer.canvas_item_clear(item)
 		RenderingServer.canvas_item_clear(shadow_item)
+		var sparkle_item: RID = entry.get("loot_sparkle_item", RID())
+		if sparkle_item.is_valid():
+			RenderingServer.canvas_item_clear(sparkle_item)
+		var ring_item: RID = entry.get("ring_item", RID())
+		if ring_item.is_valid():
+			RenderingServer.canvas_item_clear(ring_item)
 		if not is_instance_valid(actor["model"]) or not is_instance_valid(actor["capture"]):
 			continue
 		var model: Node3D = actor["model"]
 		if not model.is_inside_tree() or not model.is_visible_in_tree() \
 				or not actor["capture"].is_visible_in_tree():
 			continue
+		var model_id := model.get_instance_id()
+		if enemy_rings.has(model_id) and (_ring_fill != null or _ring_border != null):
+			if not ring_item.is_valid():
+				ring_item = RenderingServer.canvas_item_create()
+				# The ordinary LGP world binds both 80FF4B4 symbols with GL_NEAREST.
+				RenderingServer.canvas_item_set_default_texture_filter(ring_item,
+					RenderingServer.CANVAS_ITEM_TEXTURE_FILTER_NEAREST)
+				RenderingServer.canvas_item_set_parent(ring_item, shadow_item)
+				# 82E18D2 submits the symbols before 8161D48 (shadow) and the body.
+				RenderingServer.canvas_item_set_draw_behind_parent(ring_item, true)
+				entry["ring_item"] = ring_item
+				_actor_items[ring_item] = entry
+			_submit_enemy_ring(ring_item, model.global_position, enemy_rings[model_id], rect, scale)
+			active = true
 		if model.has_method("blob_shadow"):
 			var shadow = model.blob_shadow()
 			if is_instance_valid(shadow) and shadow.visible:
@@ -1419,8 +1677,51 @@ func _refresh_actor_commands(rect: Rect2) -> bool:
 				Vector2(target_rect.size) * scale)
 			RenderingServer.canvas_item_add_texture_rect(item, screen_rect,
 				actor["capture"].texture().get_rid())
+			if sparkle_item.is_valid():
+				RenderingServer.canvas_item_set_transform(sparkle_item, screen_transform)
+				_loot_sparkles.submit(sparkle_item, _camera, rect, scale,
+					model.get_meta(&"loot_sparkle_mesh"), model.get_meta(&"loot_sparkle_reference"), sparkle_ms)
+				active = true
 	return active
 
+
+func _submit_enemy_ring(item: RID, ground: Vector3, ring: Dictionary, rect: Rect2, scale: Vector2) -> void:
+	var radius: float = ring["radius"]
+	var center := (_camera.unproject_position(ground) - rect.position) * scale
+	var x := (_camera.unproject_position(ground + radius * _ring_basis.x) - rect.position) * scale - center
+	var y := (_camera.unproject_position(ground - radius * _ring_basis.y) - rect.position) * scale - center
+	if absf(x.cross(y)) <= 0.01: return
+	var tint: Color = ring["tint"]
+	var fraction: float = ring["fraction"]
+	if _ring_fill != null and fraction > 0.0:
+		_submit_ring_polygon(item, _ring_fill, tint, fraction, center, x, y)
+	if _ring_border != null:
+		_submit_ring_polygon(item, _ring_border, Color(1, 0, 0, tint.a), 1.0, center, x, y)
+
+
+static func _submit_ring_polygon(item: RID, texture: Texture2D, tint: Color,
+		fraction: float, center: Vector2, x: Vector2, y: Vector2) -> void:
+	var uv: PackedVector2Array
+	if fraction == 1.0:
+		uv = PackedVector2Array([Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN])
+	else:
+		uv = PackedVector2Array([Vector2(0.5, 0.5), Vector2(0.5, 0.0)])
+		var sweep := fraction * TAU
+		for step in range(1, 8):
+			var angle := step * PI / 4.0
+			if angle >= sweep: break
+			uv.append(_ring_edge_uv(angle))
+		uv.append(_ring_edge_uv(sweep))
+	var points := PackedVector2Array()
+	points.resize(uv.size())
+	for i in uv.size():
+		points[i] = center + x * (2.0 * uv[i].x - 1.0) + y * (2.0 * uv[i].y - 1.0)
+	RenderingServer.canvas_item_add_polygon(item, points, PackedColorArray([tint]), uv, texture.get_rid())
+
+
+static func _ring_edge_uv(angle: float) -> Vector2:
+	var direction := Vector2(sin(angle), -cos(angle))
+	return Vector2(0.5, 0.5) + direction * (0.5 / maxf(absf(direction.x), absf(direction.y)))
 
 
 ## Geometry arrays and span ranges are immutable after set_objects; only raw
@@ -1550,6 +1851,9 @@ func _intersects_view(box: AABB, planes: Array[Plane]) -> bool:
 	return true
 
 
+## Terrain layers are packed into the vertex alpha (floor_canvas.gdshader).
+const LAYER_STRIDE := 4096
+
 func _submit_quad(g: Generation, data: SectorData, ref: int) -> void:
 	var surface := ref & 1
 	var first := (ref >> 1) * 4
@@ -1563,31 +1867,44 @@ func _submit_quad(g: Generation, data: SectorData, ref: int) -> void:
 	if surface == 1:
 		custom = arrays[Mesh.ARRAY_CUSTOM0]
 		mask = int(custom[first * 4 + 2])
-	var points := PackedVector2Array()
-	var attributes := PackedColorArray()
-	points.resize(4)
-	attributes.resize(4)
+	var art := int(layers[first].x)
+	if art < 0 or art >= LAYER_STRIDE or mask + 1 >= LAYER_STRIDE:
+		push_error("FloorView: terrain layer %d/%d exceeds the packed vertex range" % [art, mask])
+		return
+	var packed := float(art * LAYER_STRIDE + mask + 1)
+	if data.ground_material == null:
+		data.ground_material = ShaderMaterial.new()
+		data.ground_material.shader = CANVAS_SHADER
+		data.ground_material.set_shader_parameter(&"tex", data.texture)
+	if g.ground_material != data.ground_material:
+		_flush_ground(g)
+		g.ground_material = data.ground_material
+	var offset := g.ground_points.size()
 	for corner in 4:
 		var vertex := first + corner
-		points[corner] = g.project(vertices[vertex])
+		g.ground_points.append(g.project(vertices[vertex]))
 		var mask_uv := Vector2.ZERO
 		if surface == 1:
 			mask_uv = Vector2(custom[vertex * 4], custom[vertex * 4 + 1])
-		attributes[corner] = Color(colors[vertex].r, mask_uv.x, mask_uv.y, 1.0)
-	var key := Vector2i(int(layers[first].x), mask)
-	var material: ShaderMaterial = data.materials.get(key)
-	if material == null:
-		material = ShaderMaterial.new()
-		material.shader = CANVAS_SHADER
-		material.set_shader_parameter(&"tex", data.texture)
-		material.set_shader_parameter(&"art_layer", key.x)
-		material.set_shader_parameter(&"mask_layer", key.y)
-		data.materials[key] = material
-	RenderingServer.canvas_item_add_triangle_array(_command(g, material), QUAD_INDICES,
-		points, attributes, uvs.slice(first, first + 4))
+		g.ground_colors.append(Color(colors[vertex].r, mask_uv.x, mask_uv.y, packed))
+		g.ground_uvs.append(uvs[vertex])
+	for index: int in QUAD_INDICES:
+		g.ground_indices.append(offset + index)
+
+
+func _flush_ground(g: Generation) -> void:
+	if g.ground_points.is_empty():
+		return
+	RenderingServer.canvas_item_add_triangle_array(_command(g, g.ground_material), g.ground_indices,
+		g.ground_points, g.ground_colors, g.ground_uvs)
+	g.ground_points = PackedVector2Array()
+	g.ground_colors = PackedColorArray()
+	g.ground_uvs = PackedVector2Array()
+	g.ground_indices = PackedInt32Array()
 
 
 func _free_commands() -> void:
+	pick_revision += 1
 	_cancel_build()
 	for rid: RID in _actor_items:
 		RenderingServer.free_rid(rid)
@@ -1626,6 +1943,7 @@ func _release_output() -> void:
 	_plane = null
 	_quad = null
 	_display_material = null
+	_sky = Vector4.INF
 	if is_instance_valid(_target):
 		_target.free()
 	_target = null

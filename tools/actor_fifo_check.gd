@@ -4,6 +4,11 @@ extends "res://checks/check.gd"
 const Floor := preload("res://view/floor_view.gd")
 const Capture := preload("res://view/model_canvas.gd")
 const Model := preload("res://view/model_view.gd")
+class CountingModel extends "res://view/model_view.gd":
+	var uploads := 0
+	func upload_crop_palette() -> void:
+		uploads += 1
+		super.upload_crop_palette()
 var floor_view: Node3D
 var camera: Camera3D
 
@@ -25,7 +30,7 @@ func _run() -> void:
 	root.add_child(floor_view)
 	floor_view.configure(camera, null)
 	floor_view.set_sector(0, _texture(Color.WHITE), _quad(64, Vector2.ZERO, -10), [], PackedInt32Array([0, 0, 0]), PackedInt32Array())
-	var actor := Model.new()
+	var actor := CountingModel.new()
 	root.add_child(actor)
 	var mesh := MeshInstance3D.new()
 	var quad := QuadMesh.new()
@@ -47,6 +52,19 @@ func _run() -> void:
 	var image := root.get_texture().get_image()
 	expect(image.get_pixel(64, 64).r > 0.8 and image.get_pixel(64, 64).b < 0.2,
 		"same-cell static chain draws before dynamic actor")
+	var original_items := _lifecycle_items(actor.get_instance_id())
+	floor_view.set_actor(actor, capture, 100, 2, phases)
+	await _frames()
+	expect(not original_items.is_empty() and _lifecycle_items(actor.get_instance_id()) == original_items,
+		"fractional placement with unchanged effective order keeps the published canvas items")
+	var uploads := actor.uploads
+	actor.position.x = 10000.0
+	await _frames()
+	expect(uploads > 0 and actor.uploads == uploads,
+		"an offscreen crop performs no GPU palette upload")
+	actor.position.x = 0.0
+	await _frames()
+	expect(actor.uploads > uploads, "a returning crop uploads its current palette before drawing")
 	# One material spans cells before and after the actor. Earlier left blue
 	# must be overdrawn by red; later right blue must still occlude red.
 	floor_view.set_objects(0, _objects([Vector3i(3, 100, 0), Vector3i(3, 102, 0)], [Vector2(-16, 0), Vector2(16, 0)], 16))

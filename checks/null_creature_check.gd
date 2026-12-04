@@ -6,9 +6,9 @@ const ModManifest := preload("res://formats/mod_manifest.gd")
 
 class ObservedProducer extends Loot.Producer:
 	var observed_boosts: Array[int] = []
-	func quality(boost: int) -> int:
+	func quality(boost: int, chest_spawn := false) -> int:
 		observed_boosts.append(boost)
-		return super.quality(boost)
+		return super.quality(boost, chest_spawn)
 
 func _init() -> void:
 	super()

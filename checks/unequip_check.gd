@@ -23,15 +23,15 @@ func _init() -> void:
 	var items: ItemInstances = ItemInstances.new()
 	var hero: int = 1
 	var id: int = items.spawn(4748, Vector2i(3232, 2512))
-	expect(items.transfer(id, ItemInstances.Location.INVENTORY, hero) == "",
+	expect(items.transfer(id, ItemInstances.Location.INVENTORY, hero, 1) == "",
 		"a hero can pick the item up")
 	var slot: int = 0  # NATIVE_WORN_SLOTS is the count 19, not a list
-	expect(items.transfer(id, ItemInstances.Location.EQUIPPED, hero, slot) == "",
+	expect(items.transfer(id, ItemInstances.Location.EQUIPPED, hero, 1, slot) == "",
 		"and can then wear it in its first native slot")
 	expect(items.instance(id).slot == slot, "wearing records the slot")
 
 	var revision_before: int = items.equipment_revision(hero)
-	expect(items.transfer(id, ItemInstances.Location.INVENTORY, hero) == "",
+	expect(items.transfer(id, ItemInstances.Location.INVENTORY, hero, 1) == "",
 		"unequipping returns it to the inventory")
 	var worn: ItemInstances.Instance = items.instance(id)
 	expect(worn.location == ItemInstances.Location.INVENTORY, "location is INVENTORY")
@@ -41,7 +41,7 @@ func _init() -> void:
 
 	# --- idempotence: the guard unequip_item applies BEFORE staging ---
 	var revision_after_first: int = items.equipment_revision(hero)
-	expect(items.transfer(id, ItemInstances.Location.INVENTORY, hero) == "",
+	expect(items.transfer(id, ItemInstances.Location.INVENTORY, hero, 1) == "",
 		"a second transfer to INVENTORY still succeeds")
 	expect(worn.location == ItemInstances.Location.INVENTORY, "and leaves it there")
 	expect(items.equipment_revision(hero) == revision_after_first,
@@ -50,8 +50,8 @@ func _init() -> void:
 
 	# --- the transactional gate: an invalid transfer changes NOTHING ---
 	var before: Dictionary = items.instance(id).duplicate()
-	var bad: String = items.transfer(id, ItemInstances.Location.EQUIPPED, 99999)
-	expect(bad != "", "an unknown owner is refused")
+	var bad: String = items.transfer(id, ItemInstances.Location.EQUIPPED, 99999, 1)
+	expect(bad != "", "an invalid worn slot is refused")
 	expect(items.instance(id).location == int(before["location"]),
 		"a refused transfer leaves the location untouched")
 	expect(items.instance(id).owner_id == int(before["owner_id"]),

@@ -1,6 +1,10 @@
 extends "res://checks/check.gd"
 ## Real chapel support/exit boundaries, held retargets, origin/support invalidation.
 
+class CustomAdmission extends Walkable:
+	func is_open(x: int, y: int) -> bool:
+		return (x + y) % 2 == 0
+
 func _init() -> void:
 	super()
 	var install := Sacred.find_install()
@@ -52,7 +56,50 @@ func _init() -> void:
 	changed = window.track(start, PathWindow.NO_GOAL, Vector2i(1, 0))
 	expect(bool(changed.get("filled", false)) and not window.current_path().is_empty(), "origin perturbation replans from current supported cell")
 	_check_route(world, statics)
+	_check_mask(walk, support, layer, start)
 	finish()
+
+## Reuse a dirty grid: neither a support change nor a flipped script gate may
+## leave bits from the previous fill. Compare the complete rectangle to movement.
+func _check_mask(walk: Walkable, support: int, layer: int, start: Vector2i) -> void:
+	var grid := AStarGrid2D.new()
+	var region := Rect2i(PathWindow.origin_for(start), Vector2i.ONE * PathWindow.WINDOW_EDGE)
+	for cell: Vector2i in [start, Vector2i(3236, 2512), Vector2i(3231, 2513)]:
+		grid.region = Rect2i(PathWindow.origin_for(cell), region.size)
+		grid.update()
+		_compare_mask(walk, grid)
+	grid.region = region
+	grid.update()
+	var table := walk.interior.triggers
+	var gate := table.create_script_trigger("mask-fixture", 0x81, 0)
+	expect(table.patch_script_trigger("mask-fixture", [Vector3i(start.x, start.y, 0),
+		Vector3i(3242, 2509, 1), Vector3i(0, 0, 2)]), "gate patches include a supported wall and a missing cell")
+	for state: Array in [[support, layer, 0], [support, layer, 1], [0, 0, 1], [0, 2, 0]]:
+		walk.support_ref = state[0]
+		walk.support_layer = state[1]
+		table.replace_state(gate, state[2])
+		grid.fill_solid_region(region, true)
+		_compare_mask(walk, grid)
+	grid.region = Rect2i(-9, -3, 80, 75)
+	grid.update()
+	table.replace_state(gate, 1)
+	_compare_mask(walk, grid)
+	grid.region = Rect2i(2147483400, 2500, 192, 192)
+	grid.update()
+	_compare_mask(walk, grid)
+	var custom := CustomAdmission.new(null)
+	custom.interior = walk.interior
+	grid.region = Rect2i(start, Vector2i(3, 2))
+	grid.update()
+	_compare_mask(custom, grid)
+
+func _compare_mask(walk: Walkable, grid: AStarGrid2D) -> void:
+	walk.fill_navigation_grid(grid)
+	for y in range(grid.region.position.y, grid.region.end.y):
+		for x in range(grid.region.position.x, grid.region.end.x):
+			if grid.is_point_solid(Vector2i(x, y)) == walk.is_open(x, y):
+				expect(false, "bulk mask differs at (%d,%d), support=%d layer=%d" % [x, y, walk.support_ref, walk.support_layer])
+				return
 
 func _check_route(world: Sacred.World, statics: Sacred.Statics) -> void:
 	var install := Sacred.find_install()

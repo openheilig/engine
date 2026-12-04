@@ -46,6 +46,25 @@ var _door_cache: Dictionary = {}
 var interior: Interior = null
 var support_ref: int = 0
 var support_layer: int = 0
+var restrict_to_support := false
+var _chests: Dictionary[Vector2i, Array] = {}
+
+func bind_chests(objects: Array, items: Sacred.Items) -> void:
+	_chests.clear()
+	for record: Dictionary in objects:
+		var cell: Vector2i = record["cell"]
+		if cell == Sacred.Startcode.NO_CELL or items.category_of(record["model"]) != 4:
+			continue
+		if not _chests.has(cell): _chests[cell] = []
+		_chests[cell].append(record)
+
+func _chest_blocks(cell: Vector2i, support: int, layer: int) -> bool:
+	if not _chests.has(cell): return false
+	for record: Dictionary in _chests[cell]:
+		var floor_id := interior.initial_support_ref(cell, record["model"], record["layer"])
+		if floor_id == support and (layer == record["layer"] or (floor_id != 0 and layer == 1 and record["layer"] == 0)):
+			return true
+	return false
 
 func _init(world: Sacred.World) -> void:
 	_world = world
@@ -117,16 +136,72 @@ func is_open(cx: int, cy: int) -> bool:
 func is_open_at_support(cx: int, cy: int, actual_support: int, layer: int) -> bool:
 	if interior == null:
 		return _terrain_open(cx, cy)
-	var data := interior.navigation_cell(Vector2i(cx, cy), actual_support, layer)
+	var cell := Vector2i(cx, cy)
+	if _chest_blocks(cell, actual_support, layer): return false
+	if restrict_to_support and actual_support == support_ref and layer == support_layer \
+			and interior.parent_for_cell(cell).get("child_head", 0) != actual_support:
+		return false
+	var data := interior.navigation_cell(cell, actual_support, layer)
 	if data.size() != Sacred.CELL:
 		return false
 	# Script patches override the admission predicate, not the authored class.
 	# LGP 08230C90 resolves cTrigger.state&1 after ordinary terrain admission.
-	var trigger := interior.triggers.script_trigger_at(Vector2i(cx, cy), layer) if interior.triggers != null else -1
+	var trigger := interior.triggers.script_trigger_at(cell, layer) if interior.triggers != null else -1
 	if trigger >= 0:
 		return (interior.state(trigger) & 1) != 0
-	var cls := data[31] & 15
-	return cls != 1 and cls != 2 and (data[30] & 8) == 0
+	return _open_flags(data[30], data[31])
+
+
+static func _open_flags(flags: int, kind: int) -> bool:
+	var cls := kind & 15
+	return cls != 1 and cls != 2 and (flags & 8) == 0
+
+
+## Fill from the same support context as movement. Most base cells need only
+## two bytes; parent-linked cells on a support still require navigation_cell.
+func fill_navigation_grid(grid: AStarGrid2D, offset_from_grid := Vector2i.ZERO) -> void:
+	var area := Rect2i(grid.region.position + offset_from_grid, grid.region.size)
+	# Derived admissions can override is_open even with a bound Interior.
+	if interior == null or restrict_to_support or get_script() != Walkable:
+		for y in range(area.position.y, area.end.y):
+			for x in range(area.position.x, area.end.x):
+				grid.set_point_solid(Vector2i(x, y) - offset_from_grid, not is_open(x, y))
+		return
+	grid.fill_solid_region(grid.region, false)
+	# Clip in 64-bit integers before constructing Rect2i: the last sector
+	# may end beyond signed-32 even when the requested window is representable.
+	var y0 := area.position.y - posmod(area.position.y, Sacred.SECT)
+	var x0 := area.position.x - posmod(area.position.x, Sacred.SECT)
+	for sy in range(y0, area.end.y, Sacred.SECT):
+		for sx in range(x0, area.end.x, Sacred.SECT):
+			var lo := Vector2i(maxi(sx, area.position.x), maxi(sy, area.position.y))
+			var hi := Vector2i(mini(sx + Sacred.SECT, area.end.x), mini(sy + Sacred.SECT, area.end.y))
+			var block := Rect2i(lo, hi - lo)
+			var cells := interior.base_sector_cells(Vector2i(sx / Sacred.SECT, sy / Sacred.SECT))
+			if cells.is_empty():
+				grid.fill_solid_region(Rect2i(block.position - offset_from_grid, block.size), true)
+				continue
+			for y in range(block.position.y, block.end.y):
+				var offset := ((y - sy) * Sacred.SECT + block.position.x - sx) * Sacred.CELL
+				for x in range(block.position.x, block.end.x):
+					var flags := cells[offset + 30]
+					var open: bool
+					if support_ref != 0 and (flags & 1) != 0:
+						open = is_open(x, y)
+					else:
+						var kind := cells[offset + 31] & 15
+						open = kind != 1 and kind != 2 and (flags & 8) == 0
+					if not open:
+						grid.set_point_solid(Vector2i(x, y) - offset_from_grid, true)
+					offset += Sacred.CELL
+	# Script patches are sparse; only patched cells need the full query.
+	if interior.triggers != null and interior.triggers.has_script_patches():
+		for cell: Vector2i in interior.triggers.script_patch_cells(area, support_layer):
+			grid.set_point_solid(cell - offset_from_grid, not is_open(cell.x, cell.y))
+	for cell: Vector2i in _chests:
+		if area.has_point(cell) and not grid.is_point_solid(cell - offset_from_grid) \
+				and _chest_blocks(cell, support_ref, support_layer):
+			grid.set_point_solid(cell - offset_from_grid, true)
 
 
 func _regions_for(gx: int, gy: int) -> Sacred.Regions:
@@ -165,8 +240,7 @@ func _terrain_open(cx: int, cy: int) -> bool:
 	if flags.is_empty():
 		return false
 	var i := ly * Sacred.SECT + lx
-	var c: int = classes[i]
-	return c != 1 and c != 2 and (flags[i] & 0x08) == 0
+	return _open_flags(flags[i], classes[i])
 
 
 ## WldxEntry +0x1f LOW nibble (the admission class) for every cell of one
@@ -193,21 +267,49 @@ func _class_nibbles_for(gx: int, gy: int) -> PackedByteArray:
 ## Native ordinary actor admission uses the independently authored LOW class
 ## and flag8. A bridge deck can retain liquid art while its class0 permits travel.
 func is_liquid(cx: int, cy: int) -> bool:
+	var code := surface_code(cx, cy)
+	return code == 0x90 or code == 0xa0
+
+
+func surface_code(cx: int, cy: int) -> int:
 	if _world == null:
-		return false
+		return -1
 	var sx := int(floor(float(cx) / float(Sacred.SECT)))
 	var sy := int(floor(float(cy) / float(Sacred.SECT)))
 	if sx < 0 or sy < 0 or sx >= 100 or sy >= 100:
-		return false
+		return -1
 	var nibbles := _liquid_nibbles_for(sx, sy)
 	if nibbles.is_empty():
-		return false
+		return -1
 	var lx := cx - sx * Sacred.SECT
 	var ly := cy - sy * Sacred.SECT
 	if lx < 0 or ly < 0 or lx >= Sacred.SECT or ly >= Sacred.SECT:
-		return false
-	var h := nibbles[ly * Sacred.SECT + lx]
-	return h == 9 or h == 10
+		return -1
+	return nibbles[ly * Sacred.SECT + lx] << 4
+
+
+## 80F0944: liquid-looking cells can carry a distinct walkable upper surface.
+func footstep_surface(cx: int, cy: int) -> int:
+	var surface := surface_code(cx, cy)
+	if surface != 0x90 and surface != 0xa0:
+		return surface
+	var data := _world.entries(cx / Sacred.SECT, cy / Sacred.SECT)
+	var offset := ((cy % Sacred.SECT) * Sacred.SECT + cx % Sacred.SECT) * Sacred.CELL
+	if offset + Sacred.CELL > data.size():
+		return -1
+	if data.decode_u32(offset + 24) != data.decode_u32(offset + 16) \
+			and ((data.decode_s8(offset + 24) > 0 and data.decode_s8(offset + 25) > 0) \
+				or data.decode_s8(offset + 26) > 0 or data.decode_s8(offset + 27) > 0):
+		surface = 0x70
+	var material := _world.liquid_id(cx / Sacred.SECT, cy / Sacred.SECT, 9 if surface == 0x90 else 10)
+	if material != 13:
+		return surface
+	if interior == null or interior.triggers == null:
+		return -1
+	var trigger_id := interior.material_13_trigger()
+	if trigger_id >= 0 and interior.state(trigger_id) == 2:
+		return 0x70
+	return surface
 
 
 ## WldxEntry +0x1f HIGH nibble for every cell of one sector, row-major, or an

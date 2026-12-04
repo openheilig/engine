@@ -4,12 +4,10 @@ extends "res://checks/check.gd"
 ## TAB (80C76E8). Exercise real Input dispatch, not direct callbacks.
 class Host extends "res://main.gd":
 	func _ready() -> void: set_process(false)
-class AreaMap extends Control:
-	func update_hero() -> void: pass
 
 func _init() -> void:
 	super()
-	allow_frames(2000)
+	allow_frames(30000)
 	call_deferred("exercise")
 
 func exercise() -> void:
@@ -26,9 +24,11 @@ func exercise() -> void:
 	host._inventory_panel.configure(install,pak)
 	host._inventory_panel.visible = true
 	host._inventory_panel._backpack.grab_focus()
-	host._area_map = AreaMap.new()
+	host._area_map = preload("res://view/exploration_map.gd").new()
 	host._area_map.visible = true
 	host.add_child(host._area_map)
+	# Content admission can hash a cold install before this input-only exercise.
+	allow_frames(2000)
 	await process_frame
 	var h := InputEventKey.new()
 	h.keycode = KEY_H
@@ -60,6 +60,13 @@ func exercise() -> void:
 	Input.parse_input_event(middle)
 	await process_frame
 	expect(host._area_map.visible,"middle press shows the overview while held")
+	var tab_hold := InputEventKey.new()
+	tab_hold.keycode = KEY_TAB
+	tab_hold.pressed = true
+	root.push_input(tab_hold)
+	tab_hold.pressed = false
+	root.push_input(tab_hold)
+	expect(host._area_map.visible, "releasing TAB preserves the held middle-button overview")
 	middle.pressed = false
 	Input.parse_input_event(middle)
 	await process_frame

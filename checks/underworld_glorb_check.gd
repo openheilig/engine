@@ -1,0 +1,539 @@
+extends "res://checks/check.gd"
+
+func _init() -> void:
+	super()
+	_exercise()
+	finish()
+
+func _exercise() -> void:
+	var install := Sacred.find_install()
+	var manifest := preload("res://formats/mod_manifest.gd").new(install)
+	if not expect(Sacred.Pak.configure_profile(manifest).is_empty(), manifest.error_text()): return
+	var tree := install.path_join("bin/addon/type_npc_zwerg")
+	var start := Sacred.Startcode.new(tree)
+	var export_path := install.path_join("save/hero06.pax")
+	if Sacred.Hero.new(export_path).class_dir() != "type_npc_zwerg":
+		export_path = install.path_join("save/hero07.pax")
+	var s := GameSession.new_game(install, Vector2(start.start_cell), export_path, "", 0, "underworld")
+	if not expect(s.error.is_empty(), s.error): return
+	var cast := s.quest_log
+	cast.bind_runtime(s)
+	var dlg := preload("res://world/dialogue.gd").new(tree, cast,
+		Sacred.Resources.new(install.path_join("scripts/us/global.res")))
+	s._source_bootstrap = start
+	s.dialogue_runtime = dlg
+	var bound: String = preload("res://checks/native_item_fixture.gd").bind(s)
+	if not expect(bound.is_empty() and dlg.bootstrap(start), bound + dlg.last_error): return
+	# The opening ritual retires Vilya before Quest 11 creates the same handle.
+	if not expect(cast.delete_npc("res:17790"), "retire the opening cast before mounting the Quest 11 declarations"): return
+	var original_cast: Array = dlg.vm.decode(dlg.code, 59173, 54)
+	original_cast.append_array(dlg.vm.decode(dlg.code, 59232, 101))
+	if not expect(original_cast.size() == 3 and dlg.vm.run_prepared(original_cast, cast),
+			"mount the earlier authored Valor, Ssskrak and Vilya declarations"): return
+	if not expect(dlg.setup_quest(12, true) and s.materialize_source_actors(12).is_empty(),
+			"mount the authored Lareniar quest: " + dlg.last_error + s.error): return
+	var opened := dlg.open("res:17795")
+	if not expect(opened.ok and opened.choices[0].procedure == "btn_ok_hq_12a", "open Lareniar's actual choice"): return
+	var choice := dlg.choose(0, opened.revision)
+	if not choice.ok:
+		print("Glorb source identity ", s._content_identity, " mounted=", cast._owns_glorb_source(),
+			" records=", dlg.vm.decode(dlg.code, 60010, 59))
+	if not expect(choice.ok, "Lareniar's actual choice registers the Glorb objective: " + choice.error): return
+	_check_collection(s)
+
+func _check_collection(s: GameSession) -> void:
+	var cast := s.quest_log
+	var dlg := s.dialogue_runtime
+	if not expect(cast.is_running(12) and not cast.is_running(13) and not cast.quest_targets.has(12)
+			and cast.entry("res:17795")["dialogue"] == dlg.definition_index("dlg_lareniar_hq_12b"),
+			"acceptance changes Lareniar and clears the compass, without completing the quest"): return
+	const Loot := preload("res://world/loot_roll.gd")
+	var rows: Array = s.native_source_context.get(QuestCast.GLORB_DROPS, [])
+	for control: Array in [[0, 84], [1, 84], [3, 47], [1700000000, 4], [2147483648, 14], [4294967295, 28]]:
+		expect(Loot.authored_drop_percent(int(control[0])) == control[1], "the original Linux selector draw at seed %d" % control[0])
+	expect(s._native_items.has_definition(1359) and s._ground_quest_category(1359)
+			and Loot.authored_drop_at(rows, 188, 3) == 1359
+			and Loot.authored_drop_at(rows, 245, 3) == 1359
+			and Loot.authored_drop_at(rows, 188, 1) == 0
+			and Loot.authored_drop_at(rows, 190, 3) == 0,
+			"only an eligible Glorb source and successful draw request the mounted item")
+	var adapter := s._bind_source_adapters(true)
+	if not expect(adapter.is_empty(), adapter): return
+	var beneficiary := s._death_actor(s.registry.get_actor(s.player_id))
+	var source := beneficiary.duplicate()
+	source.merge({"type":245, "ref":255, "is_hero":false, "runtime_class":1, "level":25}, true)
+	var context := {"killer":beneficiary, "difficulty":0, "game_minutes":0, "hostile_to_hero":true,
+		"killer_in_hero_relations":true, "last_rune_source_ref":0, "last_accessory_source_ref":0,
+		"rune_clock_positive":true, "rarity_thresholds":s.native_rarity_thresholds,
+		"source_drop_definition":Loot.authored_drop_at(rows, 245, 3)}
+	var readers := s._death_readers()
+	if not expect(not readers.has("error"), str(readers.get("error"))): return
+	var ledger := Loot.process_death(source, beneficiary, context, readers, func() -> int: return 1000)
+	if not expect(not ledger.has("error") and ledger["produced"].any(func(entry):
+		return entry["definition"] == 1359 and entry["source_ref"] == 255 and entry["realization"]["native_modifiers"].is_empty()),
+		"the owned explicit Glorb survives death realization without a weapon row: " + str(ledger.get("error"))): return
+	var accepted := s.snapshot()
+	var reason := s.restore(JSON.parse_string(JSON.stringify(accepted)))
+	if not expect(reason.is_empty() and s.snapshot() == accepted, "pending Glorb objective round-trips: " + reason): return
+	var forged := accepted.duplicate(true)
+	var world: Dictionary = ActorState.decode_source_data(forged["native_world"])
+	world["context"][QuestCast.GLORB_DROPS][0] = Vector3i(188, 1359, 100)
+	forged["native_world"] = var_to_bytes(world).hex_encode()
+	expect(not s.restore(forged).is_empty() and s.snapshot() == accepted,
+			"a forged higher drop chance refuses before replacing the active objective")
+	var hero := s.registry.get_actor(s.player_id)
+	var raw := hero.native_movement.world_position
+	var id := s.items.spawn(1359, Movement.native_cell(raw))
+	var item := s.items.instance(id)
+	item.source_ref = s._allocate_native_reference()
+	item.source_type = 1359
+	if not expect(s.items.set_ground_source(id, Vector3i(raw.x,raw.y,0), hero.support_layer, hero.support_ref, {}).is_empty()
+			and cast.is_running(12) and not cast.is_running(13), "a genuine owned definition on the ground is not collection"): return
+	var ground := s.snapshot()
+	var exit_hook: Dictionary = dlg.table.hook(13, Sacred.Vectoren.H_ON_ENTER)
+	var position: int = exit_hook["offset"]
+	var saved_opcode: int = dlg.code.decode_u16(position)
+	dlg.code.encode_u16(position, 65535)
+	reason = s.pickup_item(id)
+	dlg.code.encode_u16(position, saved_opcode)
+	expect(not reason.is_empty() and s.snapshot() == ground,
+		"a refused downstream quest hook consumes neither the item nor the pending objective")
+	reason = s.pickup_item(id)
+	if not expect(reason.is_empty() and s.items.instance(id) == null and hero.native_runtime["main_quest_items"].has(1359)
+			and cast.is_done(12) and cast.is_running(13) and cast.quest_targets[13]["handle"] == "res:17798",
+			"successful acquisition consumes item 1359 and activates the authored Quest 13 exactly once: " + reason): return
+	expect(not s.native_source_context.has(QuestCast.GLORB_DROPS)
+		and not s.native_source_context.has(QuestCast.GLORB_PICKUP),
+		"eq_12 removes both authored drop selectors and the consumed counter")
+	var complete := s.snapshot()
+	expect(not s.pickup_item(id).is_empty() and s.snapshot() == complete,
+		"retrying the consumed pickup cannot replay eq_12")
+	reason = s.restore(JSON.parse_string(JSON.stringify(complete)))
+	if not expect(reason.is_empty() and s.snapshot() == complete,
+		"cold load preserves the collected quest item and the new target without replay: " + reason): return
+	_check_main_mine_route(s)
+
+func _check_main_mine_route(s: GameSession) -> void:
+	var dlg := s.dialogue_runtime
+	var cast := s.quest_log
+	var opened: Dictionary = dlg.open("res:17798")
+	if not expect(opened.ok and opened.choices[0].procedure == "btn_ok_jaraduk_hq_13a", "source Jaraduk choice opens"): return
+	var chosen: Dictionary = dlg.choose(0, opened.revision)
+	if not expect(chosen.ok and cast.quest_targets[13]["cell"] == Vector2i(1557,1149), chosen.error): return
+	opened = dlg.open("res:17799")
+	if not expect(opened.ok and opened.choices[1].procedure == "btn_decline_gargaduk_hq_13a", "Gargaduk offers the authored solo route"): return
+	var record: Dictionary = dlg.vm.decode(dlg.code, 61520, 90)[0]
+	record["args"][1][1] = "pos_nebeneingang_bergwerk_ll"
+	expect(not cast.validate_script_record(record), "the main-mine record cannot substitute an unrelated source position")
+	chosen = dlg.choose(1, opened.revision)
+	if not expect(chosen.ok, "the solo choice resolves its mounted named rectangle: " + chosen.error): return
+	var ctx := s.native_source_context
+	expect(ctx["runtime_base_triggers"].back() == {"name":"trg_haupteingang", "cell":Vector2i(766,1355),
+		"end":Vector2i(770,1358), "layer":0, "offset":61520} and cast.quest_targets[13]["cell"] == Vector2i(767,1357)
+		and cast.is_running(13) and not cast.is_running(14), "the solo choice marks the actual main mine, without completing Quest 13")
+	var saved := s.snapshot()
+	var reason := s.restore(JSON.parse_string(JSON.stringify(saved)))
+	if not expect(reason.is_empty() and s.snapshot() == saved, "the mounted named region and solo goal survive cold loading: " + reason): return
+	var original: int = dlg.code.decode_u16(63644)
+	dlg.code.encode_u16(63644, 65535)
+	var refused := not cast.enter_runtime_base_trigger(Vector2i(767,1357), 0, s.player_id).is_empty()
+	dlg.code.encode_u16(63644, original)
+	if not expect(refused and s.snapshot() == saved, "a malformed Quest 14 enter must not consume the mine trigger or complete Quest 13"): return
+	reason = cast.enter_runtime_base_trigger(Vector2i(767,1357), 0, s.player_id)
+	if not reason.is_empty():
+		var enter: Dictionary = dlg._prepare_procedure(dlg.table.procedure("QIS_OnEnter14"))
+		expect(false, "the authored main mine starts Quest 14: %s (%s)" % [reason, enter.get("error", "")])
+		return
+	var ssskrak := s.registry.get_actor(int(cast.entry("res:17801").get("actor_id", 0)))
+	var vilya := s.registry.get_actor(int(cast.entry("res:17790").get("actor_id", 0)))
+	if not expect(cast.is_done(13) and cast.is_running(14) and ssskrak != null and vilya != null
+			and ssskrak.native_movement.world_position == Movement.cell_center(Vector2i(1179,4247))
+			and vilya.native_movement.world_position == Movement.cell_center(Vector2i(1180,4244))
+			and ssskrak.native_runtime["level"] == 1
+			and s.native_callbacks.any(func(row): return row["actor_id"] == ssskrak.id and row["procedure"] == "od_ssskrak"),
+			"mine exit moves the same source actors and arms Ssskrak's death callback"): return
+	var next := s.snapshot()
+	var forged := next.duplicate(true)
+	var world: Dictionary = ActorState.decode_source_data(forged["native_world"])
+	world["context"]["script_ritual_barriers"]["res:17803"]["ref"] = ssskrak.native_reference
+	forged["native_world"] = var_to_bytes(world).hex_encode()
+	if not expect(not s.restore(forged).is_empty() and s.snapshot() == next,
+		"a saved portal cannot borrow the living NPC's native reference"): return
+	reason = s.restore(JSON.parse_string(JSON.stringify(next)))
+	if not expect(reason.is_empty() and s.snapshot() == next, "cold load retains the Mine–Quest 14 handoff: " + reason): return
+	_check_ssskrak_glyph(s)
+
+func _check_ssskrak_glyph(s: GameSession) -> void:
+	var cast := s.quest_log
+	var demon := s.registry.get_actor(int(cast.entry("res:17801")["actor_id"]))
+	var hero := s.registry.get_actor(s.player_id)
+	# Position only the mounted test player. The glyph must come from the original death consumer.
+	hero.native_movement.bind_native_position(demon.native_movement.world_position, hero.facing)
+	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+	hero.support_ref = demon.support_ref
+	hero.support_layer = demon.support_layer
+	var raw := demon.native_movement.world_position
+	demon.facing = Vector2.RIGHT
+	hero.native_movement.bind_native_position(raw - Vector2i(12,0), hero.facing)
+	var sight := s._tick_authored_sight(demon, hero)
+	if not expect(sight.is_empty() and (int(demon.native_runtime["flags500"]) & 0x400000) != 0,
+		"Ssskrak leaves the sight cue armed with the hero behind him: " + sight): return
+	hero.native_movement.bind_native_position(raw + Vector2i(12,0), hero.facing)
+	sight = s._tick_authored_sight(demon, hero)
+	const CUE := {"kind":"PlaySound","name":"HQ_1_4_NPC_SSSKRAK_KOMMENTAR1"}
+	if not expect(sight.is_empty() and s._tick_authored_sight(demon, hero).is_empty() \
+		and cast.effects.count(CUE) == 1, "the Dwarf's first in-cone sight triggers only one stock Ssskrak cue: " + sight): return
+	hero.native_movement.bind_native_position(raw, hero.facing)
+	s._stamp_native_cell(hero)
+	demon.hp = 0
+	s._consume_native_death(demon, hero)
+	var dropped := s.items.all_instances().filter(func(item): return item.definition_id == 4939)
+	if not expect(s.error.is_empty() and dropped.size() == 1 and cast.is_running(14)
+			and cast.quest_targets[14]["cell"] == Vector2i(1179,4247)
+			and cast.quest_targets[14]["handle"] == "res:17819"
+			and not s.native_source_context["runtime_base_triggers"].any(func(row): return row["name"] == "trg_dimensionstor1"),
+			"only Ssskrak's death creates the uncollected glyph and compass marker: " + s.error): return
+	var item_id: int = dropped[0].instance_id
+	var ground := s.snapshot()
+	var reason := s.restore(JSON.parse_string(JSON.stringify(ground)))
+	if not expect(reason.is_empty() and s.snapshot() == ground, "the uncollected glyph cold-loads: " + reason): return
+	reason = s.pickup_item(item_id)
+	if not expect(reason.is_empty() and s.items.instance(item_id) == null and cast.quest_targets[14]["cell"] == Vector2i(1170,4231)
+			and s.native_source_context["runtime_base_triggers"].any(func(row): return row["name"] == "trg_dimensionstor1")
+			and cast.is_running(14), "the authored glyph Take unlocks and retargets the gate once: " + reason): return
+	var taken := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(taken)))
+	if not expect(reason.is_empty() and s.snapshot() == taken and not s.pickup_item(item_id).is_empty(),
+		"cold load does not replay the glyph, its drop, or the portal trigger: " + reason): return
+	hero = s.registry.get_actor(s.player_id)
+	hero.native_movement.bind_native_position(Movement.cell_center(Vector2i(1170,4231)), hero.facing)
+	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+	s._stamp_native_cell(hero)
+	var before := s.snapshot()
+	var dlg := s.dialogue_runtime
+	var op: int = dlg.code.decode_u16(65551)
+	dlg.code.encode_u16(65551, 65535)
+	reason = cast.enter_runtime_base_trigger(Vector2i(1170,4231), 0, hero.id)
+	dlg.code.encode_u16(65551, op)
+	if not expect(not reason.is_empty() and s.snapshot() == before,
+		"the dimension gate does not move the hero if Quest 15's next consumer is malformed"): return
+	reason = cast.enter_runtime_base_trigger(Vector2i(1170,4231), 0, hero.id)
+	if not expect(reason.is_empty() and hero.native_movement.world_position == Movement.cell_center(Vector2i(788,5084))
+			and cast.is_done(14) and cast.is_running(15) and cast.quest_targets[15]["handle"] == "res:17792"
+			and cast.entry("res:17792")["actor_id"] > 0, "the used dimension gate lands the hero and starts Sakkara's quest: " + reason): return
+	var across := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(across)))
+	if not expect(reason.is_empty() and s.snapshot() == across, "Quest 15 cold load keeps the actual gate arrival and Sakkara handoff: " + reason): return
+	_check_sakkara_glyph(s)
+
+func _check_sakkara_glyph(s: GameSession) -> void:
+	var cast := s.quest_log
+	var sakkara := s.registry.get_actor(int(cast.entry("res:17792")["actor_id"]))
+	var hero := s.registry.get_actor(s.player_id)
+	hero.native_movement.bind_native_position(sakkara.native_movement.world_position, hero.facing)
+	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+	hero.support_ref = sakkara.support_ref
+	hero.support_layer = sakkara.support_layer
+	s._stamp_native_cell(hero)
+	sakkara.hp = 0
+	s._consume_native_death(sakkara, hero)
+	var dropped := s.items.all_instances().filter(func(item): return item.definition_id == 4940)
+	if not expect(s.error.is_empty() and dropped.size() == 1 and cast.is_running(15)
+			and cast.quest_targets[15]["handle"] == "res:17820"
+			and cast.quest_targets[15]["cell"] == Vector2i(790,5080),
+			"the authored Sakkara death produces only its own ground glyph: " + s.error): return
+	var id: int = dropped[0].instance_id
+	var reason := s.pickup_item(id)
+	if not expect(reason.is_empty() and s.items.instance(id) == null and cast.is_running(15)
+			and cast.quest_targets[15]["cell"] == Vector2i(789,5086)
+			and s.native_source_context["runtime_base_triggers"].any(func(row): return row["name"] == "start_anim_hq_15"),
+			"only taking the Sakkara glyph opens the Chapter 1 closing trigger: " + reason): return
+	var end := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(end)))
+	if not expect(reason.is_empty() and s.snapshot() == end, "cold load retains the second collected glyph and closing trigger: " + reason): return
+	_check_chapter_close(s)
+
+func _check_chapter_close(s: GameSession) -> void:
+	var dlg := s.dialogue_runtime
+	var cast := s.quest_log
+	var entered := s.enter_sector(Vector2i(12,79), dlg.table, dlg.code)
+	if not expect(entered.ok and s.native_source_context.get("script_ritual_barriers", {}).has("hellgate_down1"),
+			"the sector's actual Enter publishes the downward portal: " + str(entered.get("error"))): return
+	var hero := s.registry.get_actor(s.player_id)
+	hero.native_movement.bind_native_position(Movement.cell_center(Vector2i(789,5086)), hero.facing)
+	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+	s._stamp_native_cell(hero)
+	var before := s.snapshot()
+	var opcode: int = dlg.code.decode_u16(64254)
+	dlg.code.encode_u16(64254, 65535)
+	var reason := cast.enter_runtime_base_trigger(Vector2i(789,5086), 0, hero.id)
+	dlg.code.encode_u16(64254, opcode)
+	if not expect(not reason.is_empty() and s.snapshot() == before,
+			"a refused sixth emitter cannot consume the closing trigger or complete Quest 15"): return
+	reason = cast.enter_runtime_base_trigger(Vector2i(789,5086), 0, hero.id)
+	var effects: Dictionary = s.native_source_context["script_ritual_barriers"]
+	var timers: Array = s.native_source_context.get("script_timers", [])
+	if not expect(reason.is_empty() and cast.is_done(15) and not cast.is_running(21) and cast.script_mode == 3
+			and not effects.has("res:17803") and effects.has("res:17802") and not effects["hellgate_down1"].get("closed", false)
+			and effects.keys().filter(func(key): return key.begins_with("chapter15_dust_")).size() == 6
+			and timers.map(func(timer): return Vector2i(timer["id"],timer["delay"])) == [Vector2i(1501,4),Vector2i(1502,1),Vector2i(1503,2),Vector2i(1504,3)],
+			"the original closing trigger owns all six emitters and four delayed callbacks: " + reason): return
+	var paused := s.snapshot()
+	var forged := paused.duplicate(true)
+	var world: Dictionary = ActorState.decode_source_data(forged["native_world"])
+	world["context"]["script_timers"][0]["delay"] = 1
+	forged["native_world"] = var_to_bytes(world).hex_encode()
+	if not expect(not s.restore(forged).is_empty() and s.snapshot() == paused,
+			"an early forged chapter release refuses without replacing the animations or calendar"): return
+	reason = s.restore(JSON.parse_string(JSON.stringify(paused)))
+	if not expect(reason.is_empty() and s.snapshot() == paused, "cold load retains the closing sequence at its original phase: " + reason): return
+	var start: int = timers[0]["start"]
+	for n in range(1,4):
+		var before_bursts: int = s.native_source_context.get("script_cast_effect791", []).size()
+		s._run_due_script_timers(start + n)
+		var after_bursts: int = s.native_source_context.get("script_cast_effect791", []).size()
+		if not expect(s.error.is_empty() and cast.script_mode == 3 and not cast.is_running(21)
+				and after_bursts - before_bursts == (10 if n == 1 else 8),
+				"calendar pulse %d fires once without advancing the chapter: %s" % [n,s.error]): return
+	var waiting := s.snapshot()
+	opcode = dlg.code.decode_u16(66582)
+	dlg.code.encode_u16(66582, 65535)
+	s._run_due_script_timers(start + 4)
+	dlg.code.encode_u16(66582, opcode)
+	if not expect(not s.error.is_empty() and s.snapshot() == waiting,
+			"a refused return preserves the portal, prison, timer and animation lock"): return
+	s.error = ""
+	s._run_due_script_timers(start + 4)
+	hero = s.registry.get_actor(s.player_id)
+	var valor := s.registry.get_actor(int(cast.entry("res:17793").get("actor_id", 0)))
+	effects = s.native_source_context["script_ritual_barriers"]
+	if not expect(s.error.is_empty() and cast.is_running(21) and cast.script_mode == 0
+			and cast.quest_targets[21].get("handle") == "res:17793" and not effects.has("res:17802")
+			and effects["hellgate_down1"].get("closed", false) and not s.native_source_context.has("script_timers")
+			and hero.native_movement.world_position == Movement.cell_center(Vector2i(1170,4231))
+			and valor != null and valor.native_movement.world_position == hero.native_movement.world_position,
+			"the last timer closes the lower portal, releases input and brings Valor to the Chapter 2 arrival: " + s.error): return
+	var arrived := s.snapshot()
+	for invalid: Array in [["age","unknown"],["close_age",1.0]]:
+		forged = arrived.duplicate(true)
+		world = ActorState.decode_source_data(forged["native_world"])
+		world["context"]["script_ritual_barriers"]["hellgate_down1"][invalid[0]] = invalid[1]
+		forged["native_world"] = var_to_bytes(world).hex_encode()
+		if not expect(not s.restore(forged).is_empty() and s.snapshot() == arrived,
+				"malformed portal %s refuses without moving the warm scene" % invalid[0]): return
+	reason = s.restore(JSON.parse_string(JSON.stringify(arrived)))
+	if not expect(reason.is_empty() and s.snapshot() == arrived, "cold load retains the Chapter 2 arrival: " + reason): return
+	s._run_due_script_timers(start + 4)
+	if not expect(s.snapshot() == arrived, "the spent chapter timer cannot replay after load"): return
+	s.sim.interior._items = s._native_items
+	s.sim.interior._creatures = s._native_creatures
+	entered = s.enter_sector(Vector2i(18,66), dlg.table, dlg.code)
+	if not expect(entered.ok, "the arrival sector admits its real Enter: " + str(entered.get("error"))): return
+	hero = s.registry.get_actor(s.player_id)
+	s.sim.tick_once(s.registry, hero.cell, 0.25)
+	s.after_tick()
+	var portal: Dictionary = s.native_source_context["script_ritual_barriers"]["hellgate_down1"]
+	if not expect(is_equal_approx(float(portal["scale"]), 0.9375),
+			"the first elapsed frame fades the existing lower portal rather than deleting or replacing it"): return
+	var offered: Dictionary = dlg.open("res:17793")
+	if not expect(offered.ok and offered.choices.size() == 2 and offered.choices[0].procedure == "btn_accept_valor_hq_21"
+			and offered.choices[1].procedure == "btn_decline_valor_hq_21",
+			"the live arrived Valor opens both authored choices: " + offered.error): return
+	_check_valor_mine_exit(s, offered)
+
+func _check_valor_mine_exit(s: GameSession, offered: Dictionary) -> void:
+	var dlg := s.dialogue_runtime
+	var cast := s.quest_log
+	var before := s.snapshot()
+	var vilya_id: int = cast.entry("res:17790")["actor_id"]
+	var original: int = dlg.code.decode_u16(66664)
+	dlg.code.encode_u16(66664, 0xffff)
+	var invalid: Dictionary = dlg.choose(0, offered.revision)
+	dlg.code.encode_u16(66664, original)
+	if not expect(not invalid.ok and s.snapshot() == before,
+			"a malformed mine exit cannot partially recruit Vilya or leave Valor's dialogue"): return
+	for index in [0, 1]:
+		if index == 1:
+			var reason := s.restore(JSON.parse_string(JSON.stringify(before)))
+			if not expect(reason.is_empty(), "reopen the same choices cold: " + reason): return
+			dlg = s.dialogue_runtime
+			cast = s.quest_log
+		var choice: Dictionary = dlg.choose(index, dlg.revision)
+		if not expect(choice.ok, "Valor's authored choice %d starts Quest 22: %s" % [index, choice.error]): continue
+		var hero := s.registry.get_actor(s.player_id)
+		var vilya := s.registry.get_actor(vilya_id)
+		var relations: PackedInt32Array = hero.native_runtime["relations924"]
+		if not expect(cast.is_done(21) and cast.is_running(22)
+				and s.native_source_context["script_ritual_barriers"].has("minenausgangsteleporter")
+				and s.native_source_context.get("prutuk_door_open_pending") == true
+				and cast.quest_targets[22]["handle"] == "res:17806"
+				and (index == 0) == relations.has(vilya.native_reference)
+				and vilya.native_runtime["owner_ref"] == (hero.native_reference if index == 0 else 0)
+				and (int(vilya.native_runtime["flags500"]) & 0x100) == (0x100 if index == 0 else 0),
+				"Quest 22 registers Ashanti and leaves Vilya in the selected party state"): continue
+		var departed := s.snapshot()
+		var reason := s.restore(JSON.parse_string(JSON.stringify(departed)))
+		if not expect(reason.is_empty() and s.snapshot() == departed,
+				"cold load retains the selected follower and mine exit: " + reason): continue
+		cast = s.quest_log
+		dlg = s.dialogue_runtime
+		vilya = s.registry.get_actor(vilya_id)
+		hero = s.registry.get_actor(s.player_id)
+		var valor := s.registry.get_actor(int(cast.entry("res:17793")["actor_id"]))
+		for _tick in 80:
+			if not valor.native_runtime.has(GameSession.PositionedTeleport.ACTION) \
+					and not vilya.native_runtime.has(GameSession.PositionedTeleport.ACTION): break
+			s.sim.tick_once(s.registry,hero.cell,0.05)
+			s.after_tick()
+		if not expect(Movement.native_cell(valor.native_movement.world_position) == Vector2i(2319,1941)
+				and valor.support_ref == 519840 and s.error.is_empty(),
+				"Valor's native cast settles on the throne-room support after reload: " + s.error): continue
+		var prior := vilya.native_movement.world_position
+		if index == 1 and not expect(Movement.native_cell(prior) == Vector2i(2320,1942) and vilya.support_ref == 519840,
+				"declined Vilya settles at her separate authored throne-room landing"): continue
+		s.move_command(Vector2i(1167,4230))
+		for _tick in 150:
+			if Movement.native_cell(hero.native_movement.world_position) == Vector2i(772,1358) or not s.error.is_empty(): break
+			s.sim.tick_once(s.registry,hero.cell,0.05)
+			s.after_tick()
+		if not expect(s.error.is_empty() and hero.native_movement.world_position == Movement.cell_center(Vector2i(772,1358))
+				and vilya.native_runtime["owner_ref"] == (hero.native_reference if index == 0 else 0)
+				and (vilya.native_movement.world_position != prior if index == 0 else vilya.native_movement.world_position == prior),
+				"walking onto the actual mine exit moves the hero and only a recruited Vilya: " + s.error): continue
+		if index == 0:
+			expect(vilya.native_movement.world_position.distance_to(hero.native_movement.world_position) < 1100,
+				"recruited Vilya lands near the hero, not on the old mine floor")
+		else:
+			_check_prutuk_door(s)
+
+func _check_prutuk_door(s: GameSession) -> void:
+	var dlg := s.dialogue_runtime
+	s.sim.interior._items = s._native_items
+	s.sim.interior._creatures = s._native_creatures
+	var entered := s.enter_sector(Vector2i(16,13),dlg.table,dlg.code)
+	if not expect(entered.ok, "the native Prutuk sector opens the deferred door: " + str(entered.get("error"))): return
+	var door := s.prutuk_door()
+	var store := s.sim.interior.triggers
+	if not expect(not door.is_empty() and (store.state(door["trigger_id"]) & 0x8001) == 1
+			and not s.native_source_context.has("prutuk_door_open_pending"),
+			"the physical Prutuk door is unlocked and open, and the deferral was consumed"): return
+	for y in range(857,861):
+		expect(store.script_trigger_at(Vector2i(1033,y),0) == door["trigger_id"],
+			"each of the four authored Prutuk threshold cells owns the opened trigger")
+	var saved := s.snapshot()
+	var reason := s.restore(JSON.parse_string(JSON.stringify(saved)))
+	if not expect(reason.is_empty() and s.prutuk_door() == door
+			and (s.sim.interior.triggers.state(door["trigger_id"]) & 0x8001) == 1,
+			"cold load retains the open Prutuk object rather than birthing another: " + reason): return
+	dlg = s.dialogue_runtime
+	var offered: Dictionary = dlg.open("res:17806")
+	if not expect(offered.ok and offered.choices.size() == 1 and offered.choices[0].procedure == "eq_22",
+			"Ashanti offers her original non-demon answer: " + offered.error): return
+	var choice: Dictionary = dlg.choose(0, offered.revision)
+	if not expect(choice.ok, "Ashanti starts the rescue: " + choice.error): return
+	if not expect(s.quest_log.is_done(22) and s.quest_log.is_running(23)
+			and s.quest_log.quest_targets.get(23,{}).get("handle") == "res:17807"
+			and s.quest_log.effects.any(func(row): return row == {"kind":"MineAutosave","slot":"uw_autosave_03"})
+			and s.native_source_context.get("prutuk_prison_lock_pending") == true,
+			"Ashanti starts the original Prutuk rescue, compass and checkpoint"): return
+	saved = s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(saved)))
+	if not expect(reason.is_empty(), "restore the pending prison lock before loading its sector: " + reason): return
+	dlg = s.dialogue_runtime
+	s.sim.interior._items = s._native_items
+	s.sim.interior._creatures = s._native_creatures
+	entered = s.enter_sector(Vector2i(12,14),dlg.table,dlg.code)
+	if not expect(entered.ok, "the native prison sector enters: " + str(entered.get("error"))): return
+	var prison := s.prutuk_door("43")
+	if not expect(not prison.is_empty() and (s.sim.interior.triggers.state(prison["trigger_id"]) & 0x8001) == 0x8000
+			and not s.native_source_context.has("prutuk_prison_lock_pending"),
+			"the physical prison door consumes Ashanti's pending lock, without reopening the jail"): return
+	_check_prutuk_release(s, prison["trigger_id"])
+
+func _check_prutuk_release(s: GameSession, trigger: int) -> void:
+	var hero := s.registry.get_actor(s.player_id)
+	s.sim.tick_once(s.registry,hero.cell,0.05)
+	s.after_tick()
+	var guards: Array[int] = []
+	for actor_id: int in s.registry.ids():
+		var guard := s.registry.get_actor(actor_id)
+		if guard.native_runtime.get("source_offset") in [68337,68410]:
+			guards.append(actor_id)
+	if not expect(guards.size() == 2, "Ashanti's rescue creates both original prison guards"): return
+	if not _check_prutuk_sight(s, guards): return
+	for index in guards.size():
+		hero = s.registry.get_actor(s.player_id)
+		var guard := s.registry.get_actor(guards[index])
+		guard.hp = 0
+		s._consume_native_death(guard,hero)
+		var cast := s.quest_log
+		var host := s.dialogue_runtime
+		var open := index == 1
+		if not expect(s.error.is_empty() and cast.named_variable("prutuk_countdown")["value"] == index + 1
+				and s.sim.interior.triggers.state(trigger) & 0x8001 == (1 if open else 0x8000)
+				and int(cast.entry("res:17807")["dialogue"]) == (host.definition_index("dlg_prutuk_hq_23") if open else 0),
+				"guard death %d must deliver once and only the last guard frees Prutuk: %s" % [index + 1,s.error]): return
+		var saved := s.snapshot()
+		if index == 0:
+			var corrupt := saved.duplicate(true)
+			var native: Dictionary = ActorState.decode_source_data(corrupt["native_world"])
+			for row: Dictionary in native["transitions"]:
+				if row.get("kind") == "callback" and row.get("victim") == guard.id: row.erase("error")
+			corrupt["native_world"] = var_to_bytes(native).hex_encode()
+			if not expect(not s.restore(corrupt).is_empty() and s.snapshot() == saved,
+					"a missing guard callback receipt cannot alter the warm rescue"): return
+		var reason := s.restore(JSON.parse_string(JSON.stringify(saved)))
+		if not expect(reason.is_empty(), "cold load retains the partial or completed rescue: " + reason): return
+		s._consume_native_death(s.registry.get_actor(guards[index]),s.registry.get_actor(s.player_id))
+		if not expect(s.quest_log.named_variable("prutuk_countdown")["value"] == index + 1,
+				"an already consumed guard cannot replay after reload"): return
+	var offered: Dictionary = s.dialogue_runtime.open("res:17807")
+	if not expect(offered.ok and offered.choices.size() == 2
+			and offered.choices[0].procedure == "btn_accept_prutuk_hq_23"
+			and offered.choices[1].procedure == "btn_decline_prutuk_hq_23",
+			"freed Prutuk offers both original answers: " + offered.error): return
+	var released := s.snapshot()
+	for index in [0,1]:
+		if index == 1 and not expect(s.restore(JSON.parse_string(JSON.stringify(released))).is_empty(),
+				"cold load reopens both Prutuk answers"): return
+		var dlg := s.dialogue_runtime
+		var choice: Dictionary = dlg.choose(index,dlg.revision)
+		if not expect(choice.ok, "Prutuk choice %d starts the Tuktuk quest: %s" % [index,choice.error]): continue
+		var hero_now := s.registry.get_actor(s.player_id)
+		var prisoner := s.registry.get_actor(int(s.quest_log.entry("res:17807")["actor_id"]))
+		if not expect(s.quest_log.is_done(23) and s.quest_log.is_running(24)
+				and (index == 0) == hero_now.native_runtime["relations924"].has(prisoner.native_reference)
+				and int(s.quest_log.entry("res:17807")["dialogue"]) == 0
+				and s.quest_log.quest_targets[24]["cell"] == Vector2i(817,1066),
+				"Prutuk choice %d preserves its party result and the original Tuktuk marker" % index): continue
+		var saved := s.snapshot()
+		var reason := s.restore(JSON.parse_string(JSON.stringify(saved)))
+		expect(reason.is_empty() and s.snapshot() == saved,
+			"cold load preserves the Prutuk choice and Quest 24 without replay: " + reason)
+
+func _check_prutuk_sight(s: GameSession, guards: Array[int]) -> bool:
+	var before := s.snapshot()
+	var hero := s.registry.get_actor(s.player_id)
+	var lead := s.registry.get_actor(guards[0])
+	var cell := Movement.native_cell(lead.native_movement.world_position)
+	var approach := Vector2i.ZERO
+	for direction in [Vector2i.RIGHT,Vector2i.DOWN,Vector2i.LEFT,Vector2i.UP]:
+		var at: Vector2i = cell + direction * 3
+		if not s.sim.walk.is_open_at_support(at.x,at.y,lead.support_ref,lead.support_layer): continue
+		hero.native_movement.bind_native_position(Movement.cell_center(at),hero.facing)
+		hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+		hero.support_ref = lead.support_ref
+		hero.support_layer = lead.support_layer
+		if s._native_los(lead,hero).get("los",false):
+			approach = direction
+			break
+	if not expect(approach != Vector2i.ZERO,"mounted sight control has an authored clear approach"): return false
+	lead.facing = -Vector2(approach)
+	if not expect(s._tick_authored_sight(lead,hero).is_empty() and lead.native_target_id != hero.id,
+			"a hero behind the guard does not issue the group attack"): return false
+	lead.facing = Vector2(approach)
+	var reason := s._tick_authored_sight(lead,hero)
+	if not expect(reason.is_empty() and guards.all(func(id): return s.registry.get_actor(id).native_target_id == hero.id),
+			"first valid sight orders both live guards to attack the hero: " + reason): return false
+	return expect(s.restore(JSON.parse_string(JSON.stringify(before))).is_empty(),
+		"restore the mounted pre-sight state for the isolated death check")

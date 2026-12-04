@@ -22,12 +22,14 @@ const CANVAS := Vector2(1024, 768)
 ## sub_80AA502() == 0 branch; that build check is hard-wired to 0).
 const ITEM := Rect2(384, 238, 256, 30)
 const ROW := 32.0
-## createControls' dword_8834EC0 = 438..449 on the 0x880DC60 base: gfx
-## elements 439..450, gui_option1..12.tga, a 4x3 grid of 256 px tiles.
-const FIRST_TILE := 439
-## Font table rows 4 (Carolingia 20) and 3 (AntiquaSSK 16), at the 96 DPI
-## pixel size tooltip_font.gd uses: floor(points * 96 / 72).
-const ITEM_FONT_PX := 26
+const Preferences := preload("res://view/player_settings.gd")
+const WideArt := preload("res://view/wide_menu_art.gd")
+var _wide := WideArt.new(false)
+var _art_layers: Array[CanvasItem] = []
+var _menu_tiles: Array[TextureRect] = []
+var _menu_art := -1
+## Carolingia at the title's measured 1024×768 glyph pitch.
+const ITEM_FONT_PX := 28
 ## UI_STATIC_SKY's u0/u1 advance by elapsed seconds * 0.005 every draw.
 const SKY_SPEED := 0.005
 ## Credits: start at y 768, scroll 50 px/s (draw 0x857188A page 3).
@@ -39,8 +41,7 @@ const SHADOW := Color(0, 0, 0, 160.0 / 255.0)          # 0xA0000000 at +4,+2
 ## Each item: [row, text key (String name or int id), action].
 const PAGES := {
 	0: [[1, "UI_MAINMENU_CAMPAIGN_SACRED", "ancaria"], [2, "UI_MAINMENU_CAMPAIGN_ADDON", "underworld"],
-		[3, 1042, "multiplayer"], [4, 1043, "options"], [5, 1045, "load"], [6, 1044, "extras"],
-		[8, 1046, "quit"]],
+		[4, 1043, "options"], [5, 1045, "load"], [6, 1044, "extras"], [8, 1046, "quit"]],
 	# ponytail: Extro (row 3) and Underworld Extro are gated on completion
 	# flags (sub_809E26A / sub_809E708) the port does not record; both stay
 	# hidden as retail hides them before completion, shifting UW Intro to row 3.
@@ -84,11 +85,17 @@ var _canvas: Control
 var _backdrop: ColorRect
 var _sky: Control
 var _sky_offset := 0.0
+var _water: ShaderMaterial
+var _waves: BasinWave
 var _pages: Dictionary = {}
 var _credits: Control
 var _credits_y := 0.0
-var _confirm: ConfirmationDialog
+var _confirm: ColorRect
+var _quit_prompt: Label
+var _cancel_quit: Button
+var _movie_status: Label
 var _shown := true
+var _keyboard_navigation := false
 
 
 func _init(install: String, pak) -> void:
@@ -100,6 +107,7 @@ func _init(install: String, pak) -> void:
 	_backdrop.color = Color.BLACK
 	_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(_backdrop)
+	add_child(_wide)
 	_canvas = Control.new()
 	_canvas.size = CANVAS
 	_canvas.clip_contents = true
@@ -135,14 +143,17 @@ func _init(install: String, pak) -> void:
 			item.pressed.connect(_activate.bind(String(spec[2])))
 			holder.add_child(item)
 			items[String(spec[2])] = item
-	# ponytail: Multiplayer is out of scope for the port; retail's entry is
-	# shown but disabled so the column keeps retail's rows.
-	items["multiplayer"].disabled = true
 	_build_credits(install)
-	_confirm = ConfirmationDialog.new()
-	_confirm.dialog_text = _resources.by_name("UI_BUSY_REALLY_QUIT%d" % randi_range(1, 7))
-	_confirm.confirmed.connect(func() -> void: quit_requested.emit())
-	add_child(_confirm)
+	_build_quit_confirmation(RetailChrome.new(install, pak))
+	_movie_status = Label.new()
+	_movie_status.position = Vector2(192,540)
+	_movie_status.size = Vector2(640,100)
+	_movie_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_movie_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_movie_status.add_theme_font_size_override("font_size", 20)
+	_movie_status.add_theme_color_override("font_outline_color", Color.BLACK)
+	_movie_status.add_theme_constant_override("outline_size", 5)
+	_pages[2].add_child(_movie_status)
 	set_page(0)
 
 
@@ -160,10 +171,58 @@ func _rescale() -> void:
 	_backdrop.size = win
 	_canvas.scale = Vector2(s, s)
 	_canvas.position = ((win - CANVAS * s) * 0.5).round()
+	_wide.position = _canvas.position
+	_wide.scale = _canvas.scale
+	_wide.fit(win.x / s)
+
+
+func _build_quit_confirmation(chrome: RetailChrome) -> void:
+	_confirm = ColorRect.new()
+	_confirm.color = Color8(0,0,0,175)
+	_confirm.size = CANVAS
+	_canvas.add_child(_confirm)
+	# DEFAULT_BUSYDLG uses the ornamental frame, never inventory edge tiles.
+	var panel := chrome.window(_confirm, Rect2i(302,292,420,184), "")
+	chrome.ornate_frame(panel, Rect2i(16,25,388,131))
+	_quit_prompt = Label.new()
+	_quit_prompt.text = _resources.by_name("UI_BUSY_REALLY_QUIT%d" % randi_range(1, 7))
+	_quit_prompt.position = Vector2(24,22)
+	_quit_prompt.size = Vector2(372,84)
+	_quit_prompt.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_quit_prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_quit_prompt.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_quit_prompt.add_theme_font_size_override("font_size", 22)
+	_quit_prompt.theme = chrome.theme
+	panel.add_child(_quit_prompt)
+	var accept := Button.new()
+	_cancel_quit = Button.new()
+	for button: Button in [_cancel_quit, accept]:
+		chrome.style_button(button)
+		button.add_theme_font_size_override("font_size", 20)
+		button.size = Vector2(132,44)
+		panel.add_child(button)
+	_cancel_quit.position = Vector2(62,115)
+	_cancel_quit.text = _label("UI_NET_CANCEL")
+	_cancel_quit.pressed.connect(_dismiss_quit)
+	accept.position = Vector2(226,115)
+	accept.text = _label("UI_NET_OK")
+	accept.pressed.connect(func() -> void: quit_requested.emit())
+	_confirm.hide()
+
+func _ask_quit() -> void:
+	_pages[0].hide()
+	_confirm.show()
+	_cancel_quit.grab_focus()
+
+func _dismiss_quit() -> void:
+	_confirm.hide()
+	_pages[0].show()
+	items["quit"].grab_focus()
 
 
 func set_page(number: int) -> void:
 	page = number
+	_movie_status.text = ""
 	for key: int in _pages:
 		_pages[key].visible = key == number
 	_credits.visible = number == 3
@@ -198,17 +257,22 @@ func _activate(action: String) -> void:
 		"credits":
 			set_page(3)
 		"intro", "intro_uw":
+			_movie_status.text = ""
 			movie_requested.emit(MOVIES[action])
 		"back":
 			set_page(0)
 		"quit":
-			# The Quit item's cCommand_exitGame (0x85032DE) closes at once.
-			quit_requested.emit()
+			_ask_quit()
+
+func show_movie_error(message: String) -> void:
+	_movie_status.text = "Could not play the installed movie.\n" + message
 
 
 func _process(delta: float) -> void:
 	_sky_offset = fposmod(_sky_offset + delta * SKY_SPEED, 1.0)
 	_sky.position.x = -_sky_offset * CANVAS.x
+	if _shown:
+		_waves.advance(delta)
 	if page == 3 and _credits.visible:
 		_credits_y -= CREDITS_SPEED * delta
 		# 0x857188A leaves the roll once (lines + 4) heights have passed the top.
@@ -217,26 +281,42 @@ func _process(delta: float) -> void:
 		_credits.queue_redraw()
 
 
-## Esc walks back exactly like 0x85711FC: credits -> extras -> main -> confirm.
-func _unhandled_input(event: InputEvent) -> void:
-	if not visible or not _shown or not event.is_action_pressed("ui_cancel"):
+func _input(event: InputEvent) -> void:
+	var keyboard := event is InputEventKey or event is InputEventJoypadButton
+	if not keyboard and not (event is InputEventMouse or event is InputEventScreenTouch):
 		return
-	get_viewport().set_input_as_handled()
-	if page == 3:
-		set_page(2)
-	elif page == 2:
-		set_page(0)
-	else:
-		_confirm.popup_centered()
+	if _keyboard_navigation == keyboard:
+		return
+	_keyboard_navigation = keyboard
+	for key: String in items:
+		if items[key] is Item:
+			items[key].keyboard_navigation = keyboard
 
 
 func _focus_first() -> void:
 	if not is_inside_tree() or page == 3:
 		return
-	for item: Item in _pages[page].get_children():
-		if not item.disabled and item.is_visible_in_tree():
+	for item: Control in _pages[page].get_children():
+		if item is Item and not item.disabled and item.is_visible_in_tree():
 			item.grab_focus()
 			return
+
+
+## Esc walks back exactly like 0x85711FC: credits -> extras -> main -> confirm.
+func _unhandled_input(event: InputEvent) -> void:
+	if not visible or not _shown or not event.is_action_pressed("ui_cancel"):
+		return
+	get_viewport().set_input_as_handled()
+	if _confirm.visible:
+		_dismiss_quit()
+	elif page == 3:
+		set_page(2)
+	elif page == 2:
+		set_page(0)
+	else:
+		_ask_quit()
+
+
 
 
 func _label(key) -> String:
@@ -259,8 +339,6 @@ func _texture(name: String) -> Texture2D:
 ## 45 / 1.43 / 77.5 / 14.4): a 64x64-unit plane, rotated 1.43 rad about X and
 ## pushed 14.4 along z, seen from (0,-77.5,0) along +Y with up -Z through a
 ## 45 x 33.75 degree frustum. Texture u,v = x/64+0.5, z/64+0.5.
-## ponytail: the ripple simulation (random drops, refraction offsets) and the
-## UI_UW_MAIN_REF reflection pass are not reproduced; the basin is still water.
 static func basin_point(x: float, z: float) -> Vector2:
 	var depth := 77.5 - z * sin(1.43)
 	var up := z * cos(1.43) + 14.4
@@ -269,8 +347,6 @@ static func basin_point(x: float, z: float) -> Vector2:
 
 
 func _build_basin() -> void:
-	# sub_80AA502() == 0 selects the Underworld basin, UI_UW_MAIN_CENTER.TGA.
-	var texture := _texture("UI_UW_MAIN_CENTER.TGA")
 	const N := 32
 	var points := PackedVector2Array()
 	var uvs := PackedVector2Array()
@@ -294,8 +370,67 @@ func _build_basin() -> void:
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	var basin := MeshInstance2D.new()
 	basin.mesh = mesh
-	basin.texture = texture
+	_water = ShaderMaterial.new()
+	_water.shader = preload("res://shaders/campaign_basin.gdshader")
+	_water.set_shader_parameter("planar_uv",true)
+	_waves = BasinWave.new()
+	_water.set_shader_parameter("height_field", _waves.texture)
+	basin.material = _water
 	_canvas.add_child(basin)
+	_art_layers.append(basin)
+
+
+## 84FF10E/84FF1D8: a damped 64×64 basin, driven by drops near the shore.
+class BasinWave:
+	const SIZE := 64
+	const STEP := 1.0 / 60.0
+	var height := PackedFloat32Array()
+	var velocity := PackedFloat32Array()
+	var active := PackedInt32Array()
+	var image: Image
+	var texture: ImageTexture
+	var remainder := 0.0
+	var next_drop := 0.0
+	var rng := RandomNumberGenerator.new()
+
+	func _init() -> void:
+		height.resize(SIZE * SIZE)
+		velocity.resize(height.size())
+		for y in range(3,62):
+			for x in range(3,62):
+				if (x-32)*(x-32)+(y-32)*(y-32) < 825:
+					active.append(y*SIZE+x)
+		image = Image.create_from_data(SIZE,SIZE,false,Image.FORMAT_RF,height.to_byte_array())
+		texture = ImageTexture.create_from_image(image)
+
+	func advance(delta: float) -> void:
+		remainder += minf(delta,0.1)
+		if remainder < STEP: return
+		while remainder >= STEP:
+			remainder -= STEP
+			next_drop -= STEP
+			if next_drop <= 0.0:
+				var i := 57*SIZE+int(rng.randf_range(0.3,0.7)*SIZE)
+				velocity[i] -= 0.15
+				for d in [-SIZE,-1,1,SIZE]:
+					velocity[i+d] -= 0.075
+				for d in [-SIZE-1,-SIZE+1,SIZE-1,SIZE+1]:
+					velocity[i+d] -= 0.0325
+				next_drop = rng.randf_range(1.5,4.0)
+			var total := 0.0
+			for i in active:
+				var axial := height[i-1]+height[i+1]+height[i-SIZE]+height[i+SIZE]
+				var diagonal := height[i-SIZE-1]+height[i-SIZE+1]+height[i+SIZE-1]+height[i+SIZE+1]
+				var v := velocity[i]
+				if absf(v) > 0.003: v *= 0.99
+				v += 0.25*(axial/6.0+diagonal/12.0-height[i])
+				velocity[i] = v
+				total += height[i]+v
+			var mean := total / (SIZE*SIZE)
+			for i in active:
+				height[i] += velocity[i]-mean
+		image.set_data(SIZE,SIZE,false,Image.FORMAT_RF,height.to_byte_array())
+		texture.update(image)
 
 
 ## UI_STATIC_SKY: UI_MAIN_SKY.TGA over (0,0,1024,256), u scrolling; two
@@ -307,6 +442,7 @@ func _build_sky() -> void:
 	clip.clip_contents = true
 	clip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_canvas.add_child(clip)
+	_art_layers.append(clip)
 	_sky = Control.new()
 	_sky.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	clip.add_child(_sky)
@@ -321,23 +457,41 @@ func _build_sky() -> void:
 		_sky.add_child(rect)
 
 
-func _build_tiles(install: String) -> void:
-	var ui := UiElements.new(install, _pak)
-	var cache := {}
-	for i in 3:
-		for j in 4:
-			var id := FIRST_TILE + i * 4 + j
-			var texture: Texture2D = ui.sheet(id, _pak, cache) if ui.found() else null
-			if texture == null:
-				missing.append("gfx element %d" % id)
-				continue
-			var rect := TextureRect.new()
-			rect.texture = texture
-			rect.position = Vector2(j * 256, i * 256)
-			rect.size = Vector2(256, 256)
-			rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-			rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			_canvas.add_child(rect)
+func _build_tiles(_install: String) -> void:
+	for index in 12:
+		var rect := TextureRect.new()
+		rect.position = Vector2((index % 4) * 256, floori(index / 4.0) * 256)
+		rect.size = Vector2(256, 256)
+		rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_canvas.add_child(rect)
+		_menu_tiles.append(rect)
+		_art_layers.append(rect)
+	set_menu_art(int(Preferences.active.get("menu_art", Preferences.DEFAULTS["menu_art"])))
+
+
+func set_menu_art(profile: int) -> void:
+	if profile == _menu_art:
+		return
+	var prefix := "GUI_UW_OPTION" if profile == 1 else "GUI_OPTION"
+	var textures: Array[Texture2D] = []
+	for index in 12:
+		var tile_name := "%s%d.TGA" % [prefix,index+1]
+		var texture := _texture(tile_name)
+		if texture == null:
+			return
+		textures.append(texture)
+	var water_prefix := "UI_UW_MAIN_" if profile == 1 else "UI_MAIN_"
+	var water := _texture(water_prefix + "CENTER.TGA")
+	var reflection := _texture(water_prefix + "REF.TGA")
+	if water == null or reflection == null:
+		return
+	_water.set_shader_parameter("basin",water)
+	_water.set_shader_parameter("reflection_map",reflection)
+	for index in 12:
+		_menu_tiles[index].texture = textures[index]
+	_menu_art = profile
+	_wide.set_art(profile, _art_layers)
 
 
 ## credits2.txt as 0x85742DE reads it: TYPE lines white, SUB lines 0xFFFFFF80,
@@ -394,6 +548,7 @@ class Item extends Button:
 	var _font: FontFile
 	var _halo: Control
 	var _halo_material: ShaderMaterial
+	var keyboard_navigation := false
 
 	func _init(text: String, font: FontFile, face: ShaderMaterial, halo_shader: Shader, halo_texture: Texture2D) -> void:
 		_text = text
@@ -433,7 +588,7 @@ class Item extends Button:
 
 	func _process(delta: float) -> void:
 		modulate.a = 0.45 if disabled else 1.0
-		var target := not disabled and (is_hovered() or has_focus())
+		var target := not disabled and (is_hovered() or (has_focus() and keyboard_navigation))
 		glow = 1.0 if target else maxf(0.0, glow - 2.0 * delta)
 		_halo_material.set_shader_parameter("strength", 16.0 * glow / 255.0)
 		_halo.visible = glow > 0.0
