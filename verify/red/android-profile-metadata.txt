@@ -1,0 +1,2 @@
+FAIL android-profile-metadata: old import path guard rejected a desktop fingerprint input
+CHECK FAILED: Android copies the same fingerprint input as desktop instead of silently changing profile identity

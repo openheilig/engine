@@ -19,7 +19,8 @@ func _init() -> void:
 	var names := ["sacred", "pak/tiles.pak", "world/sectors.wldx", "bin/questpoolcode.bin"]
 	var initial := ["original engine", "terrain bytes", "world bytes", ""]
 	var manifest := _fixture(source, names, initial)
-	for invalid: String in ["../save.json", "pak/../tiles.pak", "pak\\tiles.pak", "world/a#b", "pak/tiles.pak/x", "PAK/TILES.PAK"]:
+	for invalid: String in ["../save.json", "pak/../tiles.pak", "pak\\tiles.pak", "world/a#b", "pak/tiles.pak/x", "PAK/TILES.PAK",
+			"scripts/us/.other", "scripts/.cvsignore", "scripts/us/.cvsignore/nested"]:
 		var entries: Array = manifest["files"].duplicate(true)
 		entries.append([invalid, 0, "".sha256_text()])
 		if not expect(not Stage.plan({"schema": 1, "files": entries}, 2_000_000_000)["ok"],
@@ -69,6 +70,15 @@ func _init() -> void:
 			owned = arg.trim_prefix("--install=").simplify_path()
 			break
 	expect(Stage.validate_runtime(owned).is_empty(), "the mounted Linux Gold profile admits")
+	var metadata := "scripts/us/.cvsignore"
+	var metadata_text := "fixture"
+	_write(source.path_join(metadata), metadata_text.to_utf8_buffer())
+	var with_metadata := _fixture(source, names, revised)
+	with_metadata["files"].append([metadata, metadata_text.length(), metadata_text.sha256_text()])
+	_write(source.path_join(Stage.MANIFEST), JSON.stringify(with_metadata).to_utf8_buffer())
+	var portable: Dictionary = Stage.import_tree(source, destination)
+	expect(portable["ok"] and FileAccess.get_file_as_string(portable["path"].path_join(metadata)) == metadata_text,
+		"Android copies the same fingerprint input as desktop instead of silently changing profile identity")
 	_check_activation(Stage, root.path_join("activation-source"), save)
 	finish()
 

@@ -12,6 +12,8 @@ const MAX_BYTES := 8 * 1024 * CHUNK
 const MAX_MANIFEST := 512 * 1024
 const DIRECTORIES := ["bin", "pak", "world", "scripts", "templates", "movie", "mp3", "font", "resource"]
 const ROOT_FILES := ["sacred", "sacred.exe", "settings.cfg", "credits.txt", "credits2.txt"]
+# The vanilla Linux fingerprint includes this retail file; other dot paths are not importable.
+const PROFILE_METADATA := "scripts/us/.cvsignore"
 
 
 static func validate_runtime(path: String) -> String:
@@ -83,7 +85,7 @@ static func plan(document: Variant, free_bytes: int) -> Dictionary:
 		var parts := path.split("/")
 		if parts.is_empty() or parts.size() > 12: return _error("Invalid import path: " + path)
 		for part: String in parts:
-			if part.is_empty() or part.begins_with(".") or part != part.strip_edges():
+			if part.is_empty() or (part.begins_with(".") and path != PROFILE_METADATA) or part != part.strip_edges():
 				return _error("Invalid relative path: " + path)
 			for i in part.length():
 				if part.unicode_at(i) < 32: return _error("Invalid relative path")
