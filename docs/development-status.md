@@ -32,6 +32,8 @@ the route from Quest 13 to Quest 24.
 
 On Linux, ordinary inputs took the Seraphim from Porto to Treville. The
 `SergantTreville41` reply completed Quest 22 and pointed Quest 43 at Wilbur.
+After a cold load, speaking to Treville again offered `ok40` and left the
+completion journal entry and class rune counts at one each.
 Wilbur and the court remain open. On the OPPO CPH2791 (Mobile/Vulkan), touch
 started Bronze Seraphim and Dwarf campaigns, and the Dwarf crossed the ritual
 portal and saved alive in Quest 11. A Porto save made the Linux → Android →
@@ -115,6 +117,8 @@ The latest four-pair Linux Gold comparison with the owned FreeType cache
 admitted all four 1024×768 Bronze Seraphim pairs. HP, support and motion matched
 at all four; the two middle hero positions differed by `(1,2)` native units
 and every pair had unmasked RGB differences. Exact frame equality remains open.
+The Gold admission, Android staging, pointer and action strip checks also
+passed on Linux. They do not cover a revoked grant on a physical phone.
 
 The November 28 run recorded 135 passing headless checks, two expected refusals
 that needed additional owned fixtures, and three passing graphical checks.
