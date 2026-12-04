@@ -30,12 +30,13 @@ boundaries, 17 barriers, companion transport and re-entry after save/load.
 The ordinary Dwarf route has not reached Jaraduk, so these checks do not prove
 the route from Quest 13 to Quest 24.
 
-On Linux, ordinary input completed a Porto purchase and crossed the southwest
-road. Treville, Wilbur and the court remain open. On the OPPO CPH2791
-(Mobile/Vulkan), touch started Bronze Seraphim and Dwarf campaigns, and the
-Dwarf crossed the ritual portal and saved alive in Quest 11. A Porto save made
-the Linux → Android → Linux round trip with quest flags, gold and all four
-hero-owned item records intact. Neither campaign ending is verified.
+On Linux, ordinary inputs took the Seraphim from Porto to Treville. The
+`SergantTreville41` reply completed Quest 22 and pointed Quest 43 at Wilbur.
+Wilbur and the court remain open. On the OPPO CPH2791 (Mobile/Vulkan), touch
+started Bronze Seraphim and Dwarf campaigns, and the Dwarf crossed the ritual
+portal and saved alive in Quest 11. A Porto save made the Linux → Android →
+Linux round trip with quest flags, gold and all four hero-owned item records
+intact. Neither campaign ending is verified.
 
 - Bounded Seraphim opening: movement, ordinary NPC approach/dialogue, quest
   progression, source-driven encounters, combat, generated loot and equipment.
