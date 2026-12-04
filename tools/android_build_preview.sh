@@ -134,7 +134,7 @@ unzip -Z1 "$apk" | awk '
     function reject() { print "Unexpected APK entry: " $0 > "/dev/stderr"; bad = 1 }
     seen[$0]++ { reject(); next }
     /(^|\/)(pak|retail|sacred)(\/|$)|\.(pak|wldx|keyx|tar|jks|keystore)$/ { reject(); next }
-    /^lib\// { if ($0 !~ /^lib\/arm64-v8a\/[^/]+\.so$/) reject(); next }
+    /^lib\// { if ($0 !~ /^lib\/arm64-v8a\/[^\/]+\.so$/) reject(); next }
     !/^assets\// { next }
     /^assets\/(project\.binary|assets\.sparsepck|_cl_|main\.tscn\.remap)$/ { next }
     /^assets\/((formats|view|world)\/([[:alnum:]_-]+\/)*)?[[:alnum:]_-]+\.(gdc|gd\.remap|tscn(\.remap)?|tres(\.remap)?)$/ { next }
