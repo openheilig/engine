@@ -337,6 +337,9 @@ This is one of three repositories:
 - [tools](https://github.com/openheilig/tools) — the analysis and extraction tools, and the Python half
   of every parity gate.
 
+See [where work belongs](https://github.com/openheilig/research#where-work-belongs)
+for the publication workflow and what stays in local evidence storage.
+
 ## Licence
 
 See [LICENSE](LICENSE) for the MIT terms. They cover the authored source only
