@@ -969,9 +969,43 @@ func _run_sector_phases(phases: Array[Dictionary], vec: Sacred.Vectoren, code: P
 				% [coordinate, phase["name"], vm.refused_op, cast.fill_error]}
 		if phase["name"] == "Exit":
 			_exit_ambient_sector(coordinate)
+			_retire_anonymous_enter_actors(coordinate, vec, cast)
 		elif phase["name"] == "Enter":
 			cast.ambient_placed.append_array(_restore_ambient_sector(coordinate))
 	return {"ok": true, "ran": ran}
+
+
+## Retail Exit removes sector-owned births. Limit this to repeatable anonymous
+## Enter actors, leaving named, grouped, and quest-owned lifetimes alone.
+func _retire_anonymous_enter_actors(sector: Vector2i, vec: Sacred.Vectoren, cast: QuestCast) -> void:
+	var proc := vec.procedure(Sacred.SectorScheduler.proc_name(sector.x, sector.y, "Enter"))
+	if proc.is_empty(): return
+	var first := int(proc["offset"])
+	var end := first + int(proc["length"])
+	var sector_key := sector.y * 100 + sector.x
+	var retiring: Array[int] = []
+	for id: int in registry.ids():
+		var actor := registry.get_actor(id)
+		if not _native_alive(actor) or actor.sector_key() != sector_key or actor.native_movement.linked_ref != 0:
+			continue
+		var runtime := actor.native_runtime
+		var handle := str(runtime.get("handle", ""))
+		var offset := int(runtime.get("source_offset", -1))
+		if runtime.get("origin") != "authored" or not handle.begins_with("NON_UNIQUE") \
+				or runtime.get("group", 0) != 0 or offset < first or offset >= end:
+			continue
+		var declaration: Dictionary = cast.entry(handle)["creation"]
+		if declaration["death_callback"] != "" or declaration["tags"].any(func(tag: Array) -> bool: return tag[0] == 21):
+			continue
+		retiring.append(id)
+	for id in retiring:
+		var actor := registry.get_actor(id)
+		_clear_retired_actor_references(actor)
+		for item: ItemInstances.Instance in items.all_instances():
+			if item.owner_id == id and item.location in [ItemInstances.Location.INVENTORY, ItemInstances.Location.EQUIPPED]:
+				items.despawn(item.instance_id)
+		items.equipment_revisions.erase(id)
+		cast.delete_npc(str(actor.native_runtime["handle"]))
 
 
 func _sector_snapshot() -> Dictionary:
@@ -3643,6 +3677,13 @@ func _retire_native_corpse(actor: ActorState) -> void:
 		var members: Array = native_source_context["groups29968"][group]
 		members.erase(actor.native_reference)
 		if members.is_empty(): native_source_context["groups29968"].erase(group)
+	_clear_retired_actor_references(actor)
+	var handle := str(actor.native_runtime["handle"])
+	if not quest_log.delete_npc(handle):
+		registry.despawn(actor.id)
+
+
+func _clear_retired_actor_references(actor: ActorState) -> void:
 	retire_talk_actor(actor.id)
 	for other_id: int in registry.ids():
 		var other := registry.get_actor(other_id)
@@ -3655,9 +3696,6 @@ func _retire_native_corpse(actor: ActorState) -> void:
 	for index in range(source_commands.size() - 1, -1, -1):
 		if int(source_commands[index].get("actor_id", 0)) == actor.id:
 			source_commands.remove_at(index)
-	var handle := str(actor.native_runtime["handle"])
-	if not quest_log.delete_npc(handle):
-		registry.despawn(actor.id)
 
 func _apply_melee_result(actor: ActorState, result: Dictionary) -> void:
 	if result.has("error"):

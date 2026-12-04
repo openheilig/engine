@@ -176,9 +176,12 @@ func _restart_lifecycle(install: String, vec: Sacred.Vectoren, code: PackedByteA
 	var departure := restarted.enter_sector(Vector2i(0, 15), vec, code)
 	expect(departure["ok"], "installed no-work sector is a legitimate departure")
 	var after_leave := restarted.registry.count()
+	expect(after_leave == saved_count - born.size() and born.all(func(row: Dictionary) -> bool:
+		return restarted.registry.get_actor(int(row["actor_id"])) == null),
+		"sector exit retires the six original actors")
 	var reentered := restarted.enter_sector(Vector2i(50, 39), vec, code)
-	expect(reentered["ok"] and restarted.registry.count() == after_leave + 6,
-		"a real leave/re-entry must execute all six authored Enter consequences")
+	expect(reentered["ok"] and restarted.registry.count() == saved_count and reentered["placed"].size() == 6,
+		"sector re-entry replaces rather than accumulates NPCs")
 	if not reentered["ok"]: return
 	for index in reentered["placed"].size():
 		var entry: Dictionary = reentered["placed"][index]
@@ -190,11 +193,11 @@ func _restart_lifecycle(install: String, vec: Sacred.Vectoren, code: PackedByteA
 	var reentry_snapshot := restarted.snapshot()
 	var cold := _session(install)
 	expect(cold.restore(reentry_snapshot) == "",
-		"reentry population with repeated provenance restores into a fresh session")
+		"replacement population restores into a fresh session")
 	var cold_before := cold.snapshot()
 	var cold_entered := cold.enter_sector(Vector2i(50, 39), vec, code)
 	expect(cold_entered["ok"] and not cold_entered["entered"] and cold.snapshot() == cold_before,
-		"cold continue preserves both legitimate birth generations without replay")
+		"cold continue preserves one generation without replay")
 
 
 func _session(install: String) -> GameSession:
