@@ -1239,13 +1239,6 @@ func _ready() -> void:
 			_frame_sampler.start()
 	add_child(_debug_overlay)
 
-	# Experimental DLSS5 depth feed (see dlssnr_depth.gd). Off unless the flag
-	# is present; the basic port path never loads it.
-	if "--dlssnr-depth" in argv:
-		var DepthFeed := load("res://dlssnr_depth.gd")
-		if DepthFeed != null:
-			add_child(DepthFeed.new(_cam))
-
 	var region := _region_arg()
 
 	# Plan 04-03: the player, spawned on real walkable ground exactly like
