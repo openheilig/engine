@@ -14,12 +14,12 @@ class FixtureMain extends "res://main.gd":
 		_deferred_restore_actor = id
 
 	func _spawn_sector_views(ids: Array[int], models: Sacred.Models,
-			items: Sacred.Items, tex_pak: Sacred.Pak) -> void:
+			items: Sacred.Items, tex_pak: Sacred.Pak, staged := false) -> void:
 		if _deferred_restore_actor != ActorRegistry.INVALID_ID:
 			ids = ids.duplicate()
 			ids.erase(_deferred_restore_actor)
 			_deferred_restore_actor = ActorRegistry.INVALID_ID
-		super(ids, models, items, tex_pak)
+		super(ids, models, items, tex_pak, staged)
 
 
 func _init() -> void:
@@ -46,6 +46,7 @@ func _run() -> void:
 	if not expect(await host._await_settled(), "the loaded Dwarf scene settles"):
 		finish(); return
 	host.set_process(false)
+	host._live_elapsed = false
 	var s: GameSession = host._session
 	var hero := s.registry.get_actor(s.player_id)
 	if not expect(hero.native_type == 8 and hero.native_motion.weapon_mode == 13
@@ -63,7 +64,6 @@ func _run() -> void:
 	var origin := hero.native_movement.world_position
 	var ref := s.native_next_reference
 	var hp := hero.hp
-	var rng: int = s.ambient.rng_state
 	_control(true)
 	_click(pointer, true)
 	if not expect(hero.native_movement.state252 == 8 and hero.native_movement.substate254 == 0
@@ -74,12 +74,23 @@ func _run() -> void:
 	var pre := s.snapshot()
 	_click(pointer + Vector2(30, 0), true)
 	expect(hero.native_runtime["stationary_attack"]["aim"] == raw, "duplicate hardware down cannot retarget the press")
+	# Other resident actors can draw between the two Dwarf updates.
+	var draws: Array[Vector2i] = []
+	var primary := s.sim.primary_actor_tick
+	s.sim.primary_actor_tick = func(id: int) -> void:
+		var before: int = s.ambient.rng_state
+		primary.call(id)
+		if id == s.player_id:
+			draws.append(Vector2i(before, s.ambient.rng_state))
 	host._process(0.016)
 	expect(hero.native_movement.state252 == 8 and hero.native_movement.substate254 == 1
 			and int(hero.native_runtime["secondary"]) == 0 and s.native_next_reference == ref
-			and s.ambient.rng_state == rng, "first actor update only advances primary to 8/1")
+			and draws.size() == 1 and draws[0].x == draws[0].y, "first actor update only advances primary to 8/1")
 	var consumed := Vector2i(hero.native_motion.active, hero.native_motion.queued)
 	host._process(0.016)
+	s.sim.primary_actor_tick = primary
+	if not expect(draws.size() == 2, "record the two real Dwarf primary updates"):
+		finish(); return
 	var action: Dictionary = hero.native_runtime.get("stationary_attack", {})
 	var motion := hero.native_motion
 	var selected := motion.queued if motion.queued != 0 else motion.active
@@ -102,13 +113,13 @@ func _run() -> void:
 		finish(); return
 	_expect_light(host._player_view, light_point, "ordinary Ctrl ground shot lights the world Dwarf")
 	_expect_light(nearby, light_point, "the same authoritative point reaches the nearby nonhero")
-	var selector := (rng * 16807) % 2147483647
+	var selector := (int(draws[1].x) * 16807) % 2147483647
 	var alternate := selector <= 429496729
 	var variant := (selector * 16807) % 2147483647 if alternate else selector
 	var texture := (variant * 16807) % 2147483647
 	var volume := (texture * 16807) % 2147483647
 	expect(selected == (242 if alternate else 241) and shot.texture_index == texture % 4
-			and s.ambient.rng_state == volume, "selector, optional variant, texture, volume draw in source order")
+			and draws[1].y == volume, "selector, optional variant, texture, volume draw in source order")
 	expect(motion.active_repetitions == 1 and is_equal_approx(motion.active_rate,
 		float(hero.native_profile["attack"]) * 0.009 * motion.multiplier * motion.game_speed),
 		"1856 runs one repetition at the attack percentage times 0.9 and game multipliers")
@@ -146,12 +157,13 @@ func _run() -> void:
 				changed += 1
 	expect(changed > 0, "the admitted flash changes real floor pixels at the projected muzzle")
 	var extra_audio: Array[Node] = []
+	var settled_rng: int = s.ambient.rng_state
 	host._native_corpse_audio.child_entered_tree.connect(func(node: Node) -> void: extra_audio.append(node))
 	var hero_pixels := await _light_pixels(host._player_view, light_point)
 	var nearby_pixels := await _light_pixels(nearby, light_point)
 	expect(hero_pixels > 0 and nearby_pixels > 0,
 		"the live shot brightens actual cropped Dwarf and nearby nonhero pixels")
-	expect(s.ambient.rng_state == volume and s.native_next_reference == ref + 2
+	expect(s.ambient.rng_state == settled_rng and s.native_next_reference == ref + 2
 			and extra_audio.is_empty(),
 		"repeated draws of the point consume no RNG, references or additional audio")
 	var warm := s.snapshot()
@@ -186,7 +198,7 @@ func _run() -> void:
 	if not _reload(warm):
 		finish(); return
 	s = host._session
-	expect(s.native_source_context.get("pistol_gunfire", []) == retained and s.ambient.rng_state == volume
+	expect(s.native_source_context.get("pistol_gunfire", []) == retained and s.ambient.rng_state == settled_rng
 			and s.native_next_reference == ref + 2 and host._native_corpse_audio.get_child_count() == 0,
 		"cold active flash is retained without replay, extra allocator claims or RNG draws")
 	expect(floor_view._native_corpse_fx.has(shot.id), "cold load re-admits the saved flash immediately")
@@ -209,7 +221,9 @@ func _run() -> void:
 	expect(not s.hero_dead and demon.native_runtime.get("stationary_attack") == 1,
 		"nonhero lethal handling does not inspect or cancel an unrelated actor's pistol field")
 	var next_after_death := s.native_next_reference
-	host._process(0.1)
+	# Check the numeric boundary, not the wall time spent loading and drawing.
+	var age: float = s.native_source_context["pistol_gunfire"][0]["age"]
+	host._process(GameSession.NativePistolGround.CUTOFF - age)
 	expect(floor_view._native_corpse_fx.has(shot.id), "the exact f32 0.1 endpoint still draws")
 	_expect_light(late, light_point, "the exact f32 0.1 endpoint still lights")
 	host._place_ground_view(LATE_LOOT, 1856, Movement.native_cell(origin),
@@ -347,6 +361,7 @@ func _kill_with_mounted_damage(session: GameSession, attacker: ActorState, victi
 	# Stage a low-life but still living victim; recipient damage, not the test, commits zero life.
 	victim.hp = 1
 	for attempt in 20:
+		event["serial"] = attempt + 1
 		session._receive_attack(event, attacker, victim)
 		if victim.native_death_consumed:
 			break
