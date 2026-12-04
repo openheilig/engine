@@ -7843,7 +7843,7 @@ func _mount_native_corpse_consumers() -> String:
 	_native_corpse_last_tick = _sim.tick
 	for id: int in _registry.ids():
 		var actor := _registry.get_actor(id)
-		if actor.native_type in [1, 313, 308]:
+		if actor.native_type in NativeCorpseMetadata.BODY_TYPES and _session.ambient_actor_active(id):
 			var bound := _bind_native_corpse_body(actor)
 			if bound.has("error"):
 				return str(bound["error"])
@@ -7892,6 +7892,10 @@ func _bind_native_corpse_environment() -> String:
 
 func _bind_native_corpse_body(actor: ActorState) -> Dictionary:
 	var view: PlayerView = _player_view if actor.id == _player_id else _scripted_views.get(actor.id)
+	if view == null and actor.id != _player_id:
+		# A sector Enter can publish a body before this frame's budgeted rig pass.
+		_spawn_sector_views([actor.id], _scripted_models, _shadow_items, _tex_pak_ref)
+		view = _scripted_views.get(actor.id)
 	if view == null or not is_instance_valid(view.node) or not view.node is ModelView:
 		return {"error": "native corpse effect requires its actual mounted rendered body%d" % actor.id}
 	var model: ModelView = view.node
@@ -8035,7 +8039,7 @@ func _advance_native_corpse_consumers(elapsed: float = -1.0) -> String:
 		return problem
 	for id: int in _registry.ids():
 		var actor := _registry.get_actor(id)
-		if actor.native_type in NativeCorpseMetadata.BODY_TYPES:
+		if actor.native_type in NativeCorpseMetadata.BODY_TYPES and _session.ambient_actor_active(id):
 			var bound := _bind_native_corpse_body(actor)
 			if bound.has("error"):
 				return str(bound["error"])
