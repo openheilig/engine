@@ -939,7 +939,42 @@ func _check_valor_pirate_handoff(s: GameSession) -> void:
 			"Percy and three distinct pirates bind to group 3101: " + reason): return
 	var next := s.snapshot()
 	reason = s.restore(JSON.parse_string(JSON.stringify(next, "", true, true)))
-	expect(reason.is_empty() and s.snapshot() == next, "cold load retains the pirate handoff once: " + reason)
+	if not expect(reason.is_empty() and s.snapshot() == next, "cold load retains the pirate handoff once: " + reason): return
+	_check_pirate_fight(s)
+
+
+func _check_pirate_fight(s: GameSession) -> void:
+	var dlg := s.dialogue_runtime
+	var cast := s.quest_log
+	var opened: Dictionary = dlg.open("res:17816")
+	if not expect(opened.ok and opened.choices.size() == 1 and opened.choices[0].procedure == "eq_31",
+			"Percy introduces the original pirate fight: " + opened.error): return
+	var original := s.snapshot()
+	var opcode: int = dlg.code.decode_u16(74651)
+	dlg.code.encode_u16(74651, 0xffff)
+	var refused: Dictionary = dlg.choose(0, opened.revision)
+	dlg.code.encode_u16(74651, opcode)
+	if not expect(not refused.ok and s.snapshot() == original,
+			"an invalid original pirate autosave record leaves Percy's reply intact"): return
+	var chosen: Dictionary = dlg.choose(0, opened.revision)
+	if not expect(chosen.ok and cast.is_done(31) and cast.is_running(32) and not cast.quest_targets.has(31)
+			and cast.quest_targets[32].get("cell") == Vector2i(3010,4136)
+			and cast.effects.any(func(row): return row == {"kind":"MineAutosave", "slot":"uw_autosave_06"}),
+			"Percy's reply starts Quest 32 and offers the installed autosave: " + chosen.error): return
+	var reason := s.materialize_source_actors(32)
+	var enemies: Array = s.native_source_context["groups29968"].get(3201, [])
+	var types: Array[int] = []
+	for reference: int in enemies:
+		var foe := s._actor_by_source_reference(reference)
+		if not expect(s._native_alive(foe), "each authored pirate enemy has a live identity"): return
+		types.append(foe.native_type)
+	types.sort()
+	if not expect(reason.is_empty() and types == [178,178,178,179,179,179,180,180,180,181,181,181],
+			"Quest 32 publishes the twelve original enemy bodies: " + reason): return
+	var pending := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(pending, "", true, true)))
+	expect(reason.is_empty() and s.snapshot() == pending and not cast.effects.any(func(row):
+		return row.get("kind") == "MineAutosave"), "cold load retains the twelve enemies without writing another autosave: " + reason)
 
 
 func _check_prutuk_door_two(s: GameSession) -> void:

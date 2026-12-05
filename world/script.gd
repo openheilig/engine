@@ -949,7 +949,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 			if a.size() >= 1:
 				host.quest_info(int(a[0][1]))
 		OP_AUTOSAVE:
-			if rec.get("offset") in [61326,61629,63353,67187,70619]: return host.mine_autosave(rec, true)
+			if rec.get("offset") in QuestCast.UNDERWORLD_AUTOSAVES: return host.mine_autosave(rec, true)
 			host.autosave(int(a[0][1]) if a.size() >= 1 else 0)
 		OP_SET_VAR:
 			# (string name, i32 value). NOT SetVarBit: this writes a whole

@@ -2430,11 +2430,16 @@ func mine_glyph_binding(args: Array, offset: int) -> Dictionary:
 		return {"definition":4942, "actor":"res:17792", "take":"ot_glyphe_hq_26", "quest":26}
 	return {}
 
+const UNDERWORLD_AUTOSAVES := {
+	61326: [13,1,30], 61629: [13,1,30], 63353: [14,2,30],
+	67187: [22,3,30], 70619: [25,5,30], 74651: [32,6,1],
+}
+
 func mine_autosave(record: Dictionary, apply: bool) -> bool:
-	var quest: int = {61326:13,61629:13,63353:14,67187:22,70619:25}[record["offset"]]
-	var key := "uw_autosave_0%d" % (5 if quest == 25 else (3 if quest == 22 else quest - 12))
-	if not _owns_glorb_source() or dialogue.current_quest != quest \
-			or record["length"] != 20 or record["args"] != [[30,key]]:
+	var spec: Array = UNDERWORLD_AUTOSAVES[record["offset"]]
+	var key := "uw_autosave_%02d" % spec[1]
+	if not _owns_glorb_source() or dialogue.current_quest != spec[0] \
+			or record["length"] != 20 or record["args"] != [[spec[2],key]]:
 		return false
 	if apply:
 		autosave(0)
@@ -4127,7 +4132,7 @@ func validate_script_record(record: Dictionary) -> bool:
 		return delete_stargate(record, false)
 	if int(record["op"]) == ScriptVM.OP_RETYPE_NPC:
 		return retype_region19_actor(record, false)
-	if record["op"] == ScriptVM.OP_AUTOSAVE and record.get("offset") in [61326,61629,63353,67187,70619]:
+	if record["op"] == ScriptVM.OP_AUTOSAVE and record.get("offset") in UNDERWORLD_AUTOSAVES:
 		return mine_autosave(record, false)
 	if int(record["op"]) == ScriptVM.OP_CREATE_OBJECT:
 		if _opening_barrier_offset(record["offset"]):
