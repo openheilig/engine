@@ -14,10 +14,13 @@ movement, dialogue, quests, combat, generated loot, equipment, and Save followed
 by Load/Continue in a fresh process. This does not establish complete campaigns,
 all class tutorials, or retail parity.
 
-This README describes the **2026-11-28** public desktop snapshot (`6b3db38`).
-See [development status](docs/development-status.md) and the
-[parity ledger](docs/parity-ledger.md) for verification scope. The Qualcomm
-screenshots show the separately rebuilt November 28 private Android preview.
+The **December 5, 2026 source snapshot** extends the played Ancaria route
+through Treville and Wilbur to Prince Valor’s Quest 44 audience. The played
+Underworld route reaches Percy’s Quest 32 and cold-loads the named autosave
+with the same twelve enemies. Mounted checks exercise later Underworld quests
+through the volcano and toward Fingoniel. See the [development status](docs/development-status.md)
+for the observed routes and the [parity ledger](docs/parity-ledger.md) for the
+remaining comparisons. The gallery shows the November 28 builds.
 
 ## Screenshots
 
@@ -51,6 +54,11 @@ none is a native-retail comparison.
 
 ## Coverage
 
+Backpack positions now survive a fresh load, including an item deliberately
+placed away from its first available slot. The title menu selects `MENU_ADDON`
+and keeps it playing when a submenu opens. Exact mix, timing and complete UI
+coverage remain unverified.
+
 | Area | Present in this snapshot | Not yet established |
 |---|---|---|
 | Retail resources/world | Runtime readers, sector streaming, terrain/statics, interiors and native-style floor composition | Complete scene breadth, actor visibility and strict full-frame parity |
@@ -58,7 +66,7 @@ none is a native-retail comparison.
 | Movement | Click/direct-held commands, elapsed-time native integer movement, actor registry, path windows and camera follow | Complete Gold admission and frozen native C1 chronology |
 | Character/session | Template-derived HP, item instances, progression commands and content-bound state owner | Complete authoritative equipment/stat/action state |
 | Combat | Ordinary six-robber quest9 melee/death/reward/natural-generation route, with once-only source callbacks | Native cadence/arts, strict presentation and full encounter coverage |
-| Inventory | Owned-instance backpack grid, class equipment panel, equip/unequip/drop and model previews | Persisted grid positions, complete tabs/socket/gold controls and exact clicked-slot assignment |
+| Inventory | Owned-instance backpack grid, class equipment panel, equip/unequip/drop and model previews | Complete tabs/socket/gold controls and exact clicked-slot assignment |
 | Scripts/dialogue | Installed tutorial/NPC callbacks, ordinary actor-pick/talk approach, source FIFO and durable acknowledgement presentation | Complete campaign/task lifecycle, quest encounters and full native chronology |
 | Persistence | Schema17 engine JSON; ordinary Save/Exit, fresh Load/Continue and transactional refusal paths | Retail save interchange and native continuation equality |
 | HUD/audio | Retail-backed taskbar, portraits, journal/compass, world/overview maps, recovery indicators, music and script speech | Complete presentation/annotation coverage and audible native chronology |
@@ -67,7 +75,7 @@ none is a native-retail comparison.
 
 ### Verification
 
-Snapshot preparation passed **135 headless checks**, with two explicit
+November 28 snapshot preparation passed **135 headless checks**, with two explicit
 fixture-dependent expected refusals, plus three graphical checks. These are
 bounded component/integration results, not full-campaign or retail-parity
 acceptance. Private fixtures and retail input are not distributed.
@@ -98,9 +106,9 @@ acceptance. Private fixtures and retail input are not distributed.
 
 ### Next priorities
 
-1. Broaden actual playable content: monster-sector encounters, followers and quest progression.
-2. Complete remaining item/trade and class-specific gameplay paths.
-3. Reduce traversal/loading stalls and qualify defined scenarios against retail.
+1. Continue ordinary Ancaria play from Quest 44 and verify the court portal’s item predicate.
+2. Play the Underworld pirate and volcano handoffs from the cold Quest 32 save and compare them with the mounted checks.
+3. Exercise both campaign endings and compare matched retail presentation, audio and timing. See the [remaining port plan](docs/superpowers/plans/2026-12-04-remaining-game-port.md).
 
 ## Start here
 
@@ -117,7 +125,7 @@ acceptance. Private fixtures and retail input are not distributed.
 
 ## Running it
 
-You need Godot 4.7 (Forward Plus) and a Sacred Gold install.
+Use Godot 4.7.2 stable and your own compatible Sacred Gold install. The Linux gameplay reference uses Forward+/Vulkan.
 
 ```
 godot --path . -- --install=/path/to/sacred
@@ -349,5 +357,5 @@ and grant no rights in Sacred, Sacred Gold, or the retail artwork in screenshots
 
 Sacred and Sacred Gold are the property of their respective rights holders.
 This is an unaffiliated reimplementation that reads data the user already owns.
-Only the two reviewed documentation screenshots are included as illustrative
-media; retail game resources, saves, traces and analysis artifacts are not bundled.
+The five reviewed gallery images illustrate the port. No retail game resources,
+saves, traces or analysis artifacts are bundled.

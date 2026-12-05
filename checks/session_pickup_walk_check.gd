@@ -32,7 +32,8 @@ func _init() -> void:
 	s.move_command(Vector2i(3239, 2511))
 	for step in 1200:
 		s.sim.advance(s.sim.tick_dt(), s.registry, hero.cell)
-		if Movement.native_cell(hero.native_movement.world_position) == Vector2i(3239, 2511):
+		if Movement.native_cell(hero.native_movement.world_position) == Vector2i(3239, 2511) \
+				and GameSession.HandMode.raw_distance(hero.native_movement.world_position, Vector2i(raw.x, raw.y)) > 100:
 			break
 	expect(Movement.native_cell(hero.native_movement.world_position) == Vector2i(3239, 2511),
 		"pickup control physically leaves the genuine dropped item")

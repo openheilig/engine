@@ -19,6 +19,9 @@ publication revision does not resume the paused broad implementation.
 Unknown class ability, item modifier and save-section contracts still require
 their stated evidence before code; they may not be replaced with guessed rules.
 
+For the order of work after the opening route, use the [remaining port plan](superpowers/plans/2026-12-04-remaining-game-port.md).
+The checkboxes below preserve the September design and its later corrections.
+
 ## Global constraints
 
 - Read the user's own retail data at runtime; never ship extracted data, converted assets, reference captures, executable tables, saves, decompilation or proprietary analysis binaries.

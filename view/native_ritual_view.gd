@@ -128,6 +128,8 @@ func sync(view: SectorView, rows: Array, barriers: Dictionary, models: Sacred.Mo
 		if barrier:
 			if handle == QuestCast.RITUAL_GATE or handle == QuestCast.VOLCANO_GATE:
 				effect_type = 1161
+			elif handle == QuestCast.FINGONIEL_GATE:
+				effect_type = 1160
 			elif handle == DOWN_GATE or handle == QuestCast.SECOND_DOWN_GATE:
 				effect_type = 1181
 			elif handle == MINE_EXIT:

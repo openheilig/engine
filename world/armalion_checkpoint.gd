@@ -3,6 +3,7 @@ extends RefCounted
 
 const Source := preload("res://formats/armalion_source.gd")
 const MoveCurve := preload("res://world/armalion_move_curve.gd")
+const Common := preload("res://formats/common.gd")
 const SCHEMA := 1
 
 
@@ -16,7 +17,7 @@ static func capture(session: GameSession) -> Dictionary:
 	return {"schema": SCHEMA, "content_identity": session._armalion_source.content_identity,
 		"state": SaveState.snapshot({"registry": session.registry, "player_id": hero.id}),
 		"items": session.items.snapshot(), "next_item_id": session.items.next_id(),
-		"calendar_seconds": session.armalion_clock_seconds,
+		"calendar_seconds": Common.float64_hex(session.armalion_clock_seconds),
 		"triggers": Array(session._armalion_triggers.snapshot_states()),
 		"native_world": var_to_bytes([session.native_source_context, command]).hex_encode()}
 
@@ -30,6 +31,8 @@ static func restore(source: Source, snap: Dictionary) -> Dictionary:
 	var trigger_rows: Variant = snap.get("triggers")
 	var encoded: Variant = snap.get("native_world")
 	var seconds: Variant = snap.get("calendar_seconds", GameSession.ArmalionClock.START)
+	if seconds is String:
+		seconds = Common.float64_value(seconds)
 	if not (seconds is float or seconds is int) or not is_finite(seconds) \
 			or seconds < 0.0 or seconds >= GameSession.ArmalionClock.DAY:
 		return {"error": "invalid original Armalion local clock"}

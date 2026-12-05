@@ -1,14 +1,15 @@
 # view — rendering
 
-Everything that draws. Actor ownership and simulation advancement remain in
-[`../world/`](../world/): `ActorRegistry`, `ActorState`, `RecordStore`, and
-`Sim.` stay out of this layer. Views have no `_process` or `_physics_process`.
+[`world/`](../world/) owns Gold actor state and simulation advancement. Views
+consume that state. The HUD and menu have per-frame callbacks, and the Armalion
+play view has its own process and physics callbacks.
 SectorView reads authored building identity and subscribes to Interior's raw
 trigger-state signal; it does not advance or mutate that state.
 
-`parity/verify.gd`'s `LAYER_RULES` scans this directory and fails if either
-appears. It is also why `iso_camera.gd` sits at the project root: the camera
-legitimately owns a `_process`, so it is not a `view/` file.
+`LAYER_RULES` in `parity/verify.gd` still checks for `ActorRegistry`, `ActorState`,
+`RecordStore`, `Sim.`, `func _process(` and `func _physics_process(` in view
+scripts. That token scan describes the original boundary, not a passing result
+for this checkout. `iso_camera.gd` remains at the project root.
 
 | File | What |
 |---|---|

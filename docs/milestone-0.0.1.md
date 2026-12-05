@@ -6,6 +6,9 @@
 
 This contract controls **0.0.1 release scope**. The [retail-parity implementation plan](implementation-plan-2026-09-29.md) remains the subsystem reference and longer-term roadmap. Its broader class, campaign, service, compatibility and modernization work is not automatically part of this release. Complete a route, not another decoder census or engine rewrite.
 
+The [remaining port plan](superpowers/plans/2026-12-04-remaining-game-port.md)
+covers work beyond this release contract. It does not expand 0.0.1 or mark it released.
+
 ## What will work
 
 - A user supplies a legally obtained Sacred Gold installation; the engine reads it at runtime. Source and eventual engine-only packages contain no game assets or converted caches.

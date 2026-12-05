@@ -1357,8 +1357,47 @@ func _check_volcano_door(s: GameSession, percy_id: int, crew: Array) -> void:
 					"the door does not require the other four pirates to die"): return
 	var after := s.snapshot()
 	var reason := s.restore(JSON.parse_string(JSON.stringify(after, "", true, true)))
-	expect(reason.is_empty() and s.snapshot() == after,
-		"cold load preserves the open volcano passage and the next quest: " + reason)
+	if not expect(reason.is_empty() and s.snapshot() == after,
+			"cold load preserves the open volcano passage and the next quest: " + reason): return
+	_check_volcano_glyph(s)
+
+
+func _check_volcano_glyph(s: GameSession) -> void:
+	var cast := s.quest_log
+	var hero := s.registry.get_actor(s.player_id)
+	var demon := s.registry.get_actor(int(cast.entry("res:17792").get("actor_id",0)))
+	if not expect(s._native_alive(demon) and demon.native_runtime.get("source_offset") == 80212,
+			"the live third Sakkara owns the volcano objective, not either corpse"): return
+	hero.native_movement.bind_native_position(demon.native_movement.world_position,hero.facing)
+	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+	hero.support_ref = demon.support_ref
+	hero.support_layer = demon.support_layer
+	s._stamp_native_cell(hero)
+	var party: PackedInt32Array = hero.native_runtime["relations924"].duplicate()
+	demon.hp = 0
+	s._consume_native_death(demon,hero)
+	var drops := s.items.all_instances().filter(func(item): return item.definition_id == 4943)
+	if not expect(s.error.is_empty() and drops.size() == 1 and drops[0].cell == Vector2i(4672,5988) \
+			and cast.quest_targets[36].get("handle") == "res:17823",
+			"the third Sakkara drops his own glyph at his original body: " + s.error): return
+	var item_id: int = drops[0].instance_id
+	var pending := s.snapshot()
+	var reason := s.restore(JSON.parse_string(JSON.stringify(pending, "", true, true)))
+	if not expect(reason.is_empty() and s.snapshot() == pending,
+			"cold load preserves the third glyph without replaying the death: " + reason): return
+	reason = s.pickup_item(item_id)
+	hero = s.registry.get_actor(s.player_id)
+	var fingoniel := s.registry.get_actor(int(cast.entry("res:17812").get("actor_id",0)))
+	if not expect(reason.is_empty() and cast.is_done(36) and cast.is_running(37) and s.items.instance(item_id) == null \
+			and Movement.native_cell(hero.native_movement.world_position) == Vector2i(6244,158) \
+			and hero.native_runtime["relations924"] == party and s._native_alive(fingoniel) \
+			and fingoniel.native_type == 250 and cast.quest_targets[37].get("handle") == "res:17812" \
+			and s.native_callbacks.any(func(row): return row.get("actor_id") == fingoniel.id and row.get("procedure") == "od_fisban"),
+			"taking the glyph carries the same party to the authored Fingoniel encounter: " + reason): return
+	var arrived := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(arrived, "", true, true)))
+	expect(reason.is_empty() and s.snapshot() == arrived and not s.pickup_item(item_id).is_empty(),
+		"cold load retains the gate placement and does not repeat Take: " + reason)
 
 
 func _vernon_volcano_route(s: GameSession) -> bool:

@@ -1,7 +1,7 @@
 # parity — the Godot side of the gates
 
 Two scripts, both written to be diffed against an independent implementation
-in the [tools](../../tools/parity/) repo. Neither forms a verdict; each prints
+in the [tools](https://github.com/openheilig/tools/tree/main/parity) repo. Neither forms a verdict; each prints
 facts in a fixed order so a diff can.
 
 | Script | Diffed against | Run |
@@ -13,10 +13,10 @@ The two `.GRN` walkers were written independently. `grnwalk.gd` followed a
 written spec; the Python walker used direct byte reads. Translating either
 implementation would make the comparison repeat the same mistakes.
 
-`verify.gd` also carries `LAYER_RULES`, the architectural gate: `world/` may
-not touch the scene tree or threads, `view/` may not name a simulation type or
-define a per-frame entry point. It scans those two directories only, which is
-why `iso_camera.gd` sits at the project root and the checks sit in
+`LAYER_RULES` in `verify.gd` scans the top-level `world/` and `view/` scripts.
+Its original view rule rejects per-frame callbacks that the current HUD, menu
+and Armalion views implement. The camera still lives at `iso_camera.gd`.
+Report a rule violation separately from a decoder mismatch. For gameplay checks, see
 [`../checks/`](../checks/).
 
 Order matters in both files: the gate is a line-for-line diff, not a set

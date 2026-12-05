@@ -5,7 +5,8 @@ const Play := preload("res://view/armalion_play.gd")
 
 func _init() -> void:
 	super()
-	allow_frames(12000)
+	# Disc hashing and initial floor publication share the wall-clock deadline.
+	allow_frames(45000)
 	_exercise.call_deferred()
 
 

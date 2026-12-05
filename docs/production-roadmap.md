@@ -9,6 +9,9 @@
 > below. Read the revision's capability/evidence distinctions before acting
 > on an old checkbox.
 
+For current work, start with the [remaining port plan](superpowers/plans/2026-12-04-remaining-game-port.md).
+Keep the benchmark below tied to its original build.
+
 ## Goal and current boundary
 
 Deliver a single-player Sacred Gold reimplementation on Godot that reads the

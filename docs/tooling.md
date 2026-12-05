@@ -87,7 +87,8 @@ The start-scene ratchet permits nonzero disagreement, gates only the world band 
 - Merely setting `TMPDIR` cannot redirect the legacy hardcoded capture/profile chain. The tools `drive/native_route.py` path now explicitly owns its output directory, passwd-based private LGP profile, actual game and Xvfb lifetime; it checks every required frame/state pair, event drain, final-input coverage and qualified bounded item/life witness. This does not silently modernize `look.sh`/`shot.sh`/`session.sh` or turn a complete capture set into accepted C0–C5. See the [native-driver contract](https://github.com/openheilig/tools/blob/main/drive/README.md#native-001-observation).
 - Binary patch/save helpers can mutate their inputs or write executable outputs. `live/patch_1002.py --check` has an explicit no-write mode; its default does not. Read each header and retain originals before an intentionally mutating research operation.
 - Ghidra/IDA rename, type, comment, open, import, patch and save operations are not read-only. A session-list reply is not a successful decompilation or a runtime witness.
-- Old Bevy/OBJ exporter and video-overview probes are not engine prerequisites or exact frame oracles. Bevy stays private; no converted model/video/image is a publication candidate.
+- The Bevy and DLSS depth-export experiments are retired. Neither is required
+  to run the engine. The [depth experiment](https://github.com/openheilig/research/blob/main/engine/dlss-depth-experiment.md) records the result; no converted media is bundled.
 
 No automatic public CI, GDScript lint pass or complete standalone retail-driving setup is claimed by this snapshot. The [0.0.1 contract](milestone-0.0.1.md) requires a fresh-checkout and engine-only package qualification before release.
 

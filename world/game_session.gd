@@ -6344,7 +6344,7 @@ func materialize_source_actors(quest_id: int) -> String:
 			selected = true
 		if _is_sakkara_callback(entry["handle"], declaration["source_offset"], callback) \
 				or _is_prutuk_guard_callback(int(entry["creature"]), declaration["source_offset"], callback) \
-				or _is_chapter_two_boss_callback(entry["handle"], int(entry["creature"]), declaration["source_offset"], callback) \
+				or _is_underworld_chain_callback(entry["handle"], int(entry["creature"]), declaration["source_offset"], callback) \
 				or _is_pirate_fight_callback(int(entry["creature"]), declaration["source_offset"], callback):
 			selected = true
 		var executed_creation := not bool(entry.get("bootstrap", false))
@@ -6431,10 +6431,16 @@ func _is_prutuk_guard_callback(type: int, offset: int, callback: String) -> bool
 	return quest_log._owns_glorb_source() and type == 187 and offset in [68337,68410] \
 		and callback == QuestCast.PRUTUK_DEATH
 
-func _is_chapter_two_boss_callback(handle: String, type: int, offset: int, callback: String) -> bool:
-	return quest_log._owns_glorb_source() and ((handle == "res:17808" and type == 363 \
-		and offset == 69361 and callback == QuestCast.TUKTUK_DEATH) \
-		or (handle == "res:17809" and type == 252 and offset == 70872 and callback == QuestCast.CERIRI_DEATH))
+func _is_underworld_chain_callback(handle: String, type: int, offset: int, callback: String) -> bool:
+	if not quest_log._owns_glorb_source(): return false
+	if (handle == "res:17808" and type == 363 and offset == 69361 and callback == QuestCast.TUKTUK_DEATH) \
+			or (handle == "res:17809" and type == 252 and offset == 70872 and callback == QuestCast.CERIRI_DEATH) \
+			or (handle == "res:17812" and type == 250 and offset == 80857 and callback == "od_fisban"):
+		return true
+	for drop_offset: int in QuestCast.VERNON_AMULETS:
+		var part: Array = QuestCast.VERNON_AMULETS[drop_offset]
+		if handle == part[2] and type == part[3] and offset == part[4] and callback == part[7]: return true
+	return false
 
 func _is_prutuk_guard(type: int, runtime: Dictionary) -> bool:
 	return runtime.get("origin") == "authored" and runtime.get("group") == QuestCast.PRUTUK_GUARD_GROUP \
@@ -6449,7 +6455,7 @@ func source_callback_selected(entry: Dictionary) -> bool:
 	var callback := str(entry["creation"]["death_callback"])
 	if _is_sakkara_callback(entry["handle"], entry["creation"]["source_offset"], callback): return true
 	if _is_prutuk_guard_callback(int(entry["creature"]), entry["creation"]["source_offset"], callback): return true
-	if _is_chapter_two_boss_callback(entry["handle"], int(entry["creature"]), entry["creation"]["source_offset"], callback): return true
+	if _is_underworld_chain_callback(entry["handle"], int(entry["creature"]), entry["creation"]["source_offset"], callback): return true
 	if _is_pirate_fight_callback(entry["creature"], entry["creation"]["source_offset"], callback): return true
 	var procedure: Dictionary = dialogue_runtime.table.procedure(callback) \
 		if dialogue_runtime != null and not callback.is_empty() else {}
@@ -10004,12 +10010,15 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 						or not effect["age"] is float or not is_finite(effect["age"]) or effect["age"] < 0:
 					return "saved class opening barrier lost its authored placement"
 				continue
-			if label == QuestCast.VOLCANO_GATE:
+			if label in [QuestCast.VOLCANO_GATE,QuestCast.FINGONIEL_GATE]:
+				var destination: bool = label == QuestCast.FINGONIEL_GATE
+				var quest := 37 if destination else 36
+				var cell := QuestCast.FINGONIEL_GATE_CELL if destination else QuestCast.VOLCANO_GATE_CELL
 				var gate: Variant = barriers[label]
-				if not quest_log._owns_glorb_source() or not snap["quest_entered"].any(func(q): return q == 36 or q == 36.0) \
+				if not quest_log._owns_glorb_source() or not snap["quest_entered"].any(func(q): return q == quest or q == float(quest)) \
 						or not SaveState._keys(gate,["ref","raw","support","layer","age"]) \
 						or not _save_integer(gate["ref"],17,int(state["next_reference"])-1) \
-						or gate["raw"] != Movement.cell_center(QuestCast.VOLCANO_GATE_CELL) \
+						or gate["raw"] != Movement.cell_center(cell) or destination and not barriers.has(QuestCast.VOLCANO_GATE) \
 						or gate["support"] != 0 or gate["layer"] != 0 or not gate["age"] is float \
 						or not is_finite(gate["age"]) or gate["age"] < 0:
 					return "saved volcano gate lacks its authored Quest 36 placement"
@@ -10273,7 +10282,8 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 	var references := {}
 	var scripted_effects: Dictionary = state["context"].get("script_ritual_barriers", {})
 	for label: String in scripted_effects:
-		if label not in [QuestCast.MINE_EXIT,QuestCast.SECOND_DOWN_GATE,QuestCast.VOLCANO_GATE] and not QuestCast.second_dust_handle(label) \
+		if label not in [QuestCast.MINE_EXIT,QuestCast.SECOND_DOWN_GATE,QuestCast.VOLCANO_GATE,QuestCast.FINGONIEL_GATE] \
+				and not QuestCast.second_dust_handle(label) \
 				and not QuestCast.MINE_EFFECTS.has(label) and QuestCast.ChapterOne.effect_raw(label) == Vector2i.ZERO \
 				and quest_log.opening_barrier_cell(label) == QuestCast.NO_CELL and QuestCast.tuktuk_barrier_cell(label) == Vector3i.ZERO:
 			continue
@@ -11079,7 +11089,7 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 		if not is_valor_guard and (procedure.is_empty() or (int(procedure.get("quest", -1)) != int(state["encounter_quest"]) \
 				and not mine and not vernon and not percy and not _is_sakkara_callback(entry["handle"], callback_offset, callback) \
 				and not _is_prutuk_guard_callback(int(actors[actor_id]["native_type"]), callback_offset, callback) \
-				and not _is_chapter_two_boss_callback(entry["handle"], int(actors[actor_id]["native_type"]), callback_offset, callback) \
+				and not _is_underworld_chain_callback(entry["handle"], int(actors[actor_id]["native_type"]), callback_offset, callback) \
 				and not _is_pirate_fight_callback(int(actors[actor_id]["native_type"]), callback_offset, callback) \
 				and not _is_wilbur_champion(entry["handle"], callback_offset, callback))): continue
 		var incoming: Dictionary = actors[actor_id]
@@ -11164,7 +11174,7 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 				or (int(procedure.get("quest", -1)) != int(state["encounter_quest"]) \
 					and not mine and not vernon and not percy \
 					and not _is_prutuk_guard_callback(type, row["source_offset"], row["procedure"]) \
-					and not _is_chapter_two_boss_callback(runtime.get("handle", ""), type, row["source_offset"], row["procedure"]) \
+					and not _is_underworld_chain_callback(runtime.get("handle", ""), type, row["source_offset"], row["procedure"]) \
 					and not _is_pirate_fight_callback(type, row["source_offset"], row["procedure"]) \
 					and not _is_sakkara_callback(runtime.get("handle", ""), row["source_offset"], row["procedure"]) \
 					and not _is_wilbur_champion(runtime.get("handle", ""), row["source_offset"], row["procedure"])):

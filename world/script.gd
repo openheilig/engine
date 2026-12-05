@@ -1160,6 +1160,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 			if rec.get("offset") in [71757,72688]: return host.chapter_two_vilya_warp(rec, true)
 			if rec.get("offset") == 66769: return host.teleport_mine_exit(rec, true)
 			if rec.get("offset") in [70349,70372,70413,73403]: return host.teleport_chapter_two_party(rec, true)
+			if rec.get("offset") == 80801: return host.warp_fingoniel_party(rec,true)
 			if rec.get("offset") == 1700648: return host.daemon_opening_warp(rec,true)
 			if rec.get("offset") in [30059, 30204]:
 				return host.teleport_stargate_hero(rec, true)

@@ -45,6 +45,13 @@ func _init() -> void:
 		if not expect(restored.has("session"), str(restored.get("error", "open the checkpoint in a fresh process"))):
 			finish(); return
 		var session: GameSession = restored["session"]
+		var legacy := data.duplicate()
+		legacy["calendar_seconds"] = session.armalion_clock_seconds
+		var old := Checkpoint.restore(source, legacy)
+		expect(old.has("session") and old["session"].armalion_clock_seconds == session.armalion_clock_seconds,
+			"existing numeric calendar fields remain readable")
+		legacy["calendar_seconds"] = "not-a-clock"
+		expect(Checkpoint.restore(source, legacy).has("error"), "malformed exact clocks refuse")
 		var hero := session.registry.get_actor(session.player_id)
 		expect(hero.native_type == 2 and session.registry.get_actor(2).native_type == 59
 			and session.native_source_context["armalion_lookup"] == {517: 2}

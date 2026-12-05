@@ -1,9 +1,9 @@
 # probes — one-shot investigations
 
-Fifty-six scripts, each written to answer one question about the retail data
-and then left alone. They are read-only, they print rather than assert, and
-none of them is part of normal work: the engine does not load them and no gate
-runs them.
+These scripts investigate individual questions about retail data. Some print
+records; others write files. For example, `chest_id_probe.gd` saves a PNG and
+`export_sera.gd` writes derived model data. Check the output path before running
+a probe and keep the results outside the public checkout.
 
 [research/formats/](https://github.com/openheilig/research/tree/main/formats) and the findings log record what
 the probes measured. Rerun the probe to check a claim. Most probe headers
@@ -16,7 +16,7 @@ godot --headless --path . --script res://probes/<name>.gd
 Each states its own question and any environment variables it takes (`SIDS=`,
 and so on) in its header comment.
 
-## By subject
+## Selected probe families
 
 | Family | Question it was chasing |
 |---|---|

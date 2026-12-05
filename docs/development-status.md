@@ -194,6 +194,15 @@ The cooldown check also advances an active spell after loading, then loads
 the new save with the exact remaining time. It does not repair saves already
 written with mismatched cooldown values.
 
+The December 5 snapshot checks passed the mounted Underworld route through
+Quest 37, the ordinary pickup-walk control, and the mounted and opening-route
+save/restore checks. The save-state check exercised its expected refusals.
+Both owned Armalion builds passed the separate write/read checkpoint test.
+The broad Sacred run still reports failures that reproduce on the previous
+public baseline and checks that need separate Armalion media or private
+fixtures. The focused reruns establish the two snapshot fixes. Full-suite
+and release qualification remain open.
+
 The November 28 run recorded 135 passing headless checks, two expected refusals
 that needed additional owned fixtures, and three passing graphical checks.
 Those are historical results, not a pass count for the current tree. To check a

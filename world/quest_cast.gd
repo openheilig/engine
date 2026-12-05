@@ -767,6 +767,9 @@ func named_checkpoint_entry_births(procedure: Dictionary, quest: int) -> bool:
 		80033:
 			return quest == 36 and procedure.get("name") == "QIS_OnEnter36" \
 				and procedure.get("length") == 267 and _owns_glorb_source()
+		80640:
+			return quest == 37 and procedure.get("name") == "QIS_OnEnter37" \
+				and procedure.get("length") == 297 and _owns_glorb_source()
 		78601:
 			return quest == 34 and procedure.get("name") == "QIS_OnEnter34" \
 				and procedure.get("length") == 363 and _owns_glorb_source()
@@ -775,6 +778,8 @@ func named_checkpoint_entry_births(procedure: Dictionary, quest: int) -> bool:
 
 func source_event_uses_live_births(procedure: Dictionary) -> bool:
 	if _vernon_amulet_death(procedure): return true
+	if _owns_glorb_source() and procedure.get("name") == "od_sakkara_hq_36":
+		return procedure.get("quest") == 36 and procedure.get("offset") == 79936 and procedure.get("length") == 79
 	if _owns_glorb_source():
 		return (procedure.get("name") == GameSession.MINE_DEMON_DEATH \
 			and procedure.get("offset") == 62948 and procedure.get("length") == 222) \
@@ -1458,7 +1463,7 @@ const PRUTUK_DEATH := "prutuk_befreit"
 const TUKTUK_DEATH := "eq_24"
 const CERIRI_DEATH := "drop_glyphe_2a"
 const SECOND_SAKKARA_DEATH := "drop_glyphe_2b"
-const SOURCE_GLYPH_OFFSETS := [63054, 65219, 70540, 72954]
+const SOURCE_GLYPH_OFFSETS := [63054, 65219, 70540, 72954, 79936]
 const PRUTUK_SIGHT := "attack_hero"
 
 func _prutuk_guard_group(record: Dictionary, apply: bool) -> bool:
@@ -2140,11 +2145,16 @@ func quest_compass(handle: String, quest: int = -1, radius: int = 1200) -> void:
 			var owner := entry(previous)
 			if not owner.is_empty(): owner["compass"] = false
 		return
-	if _owns_glorb_source() and ((quest == 14 and handle == "res:17819") or (quest == 15 and handle == "res:17820") \
-			or (quest == 25 and handle == "res:17821") or (quest == 26 and handle == "res:17822")):
-		var offset := 63054 if quest == 14 else (65219 if quest == 15 else (70540 if quest == 25 else 72954))
+	var glyph_offset := -1
+	match [quest, handle]:
+		[14, "res:17819"]: glyph_offset = 63054
+		[15, "res:17820"]: glyph_offset = 65219
+		[25, "res:17821"]: glyph_offset = 70540
+		[26, "res:17822"]: glyph_offset = 72954
+		[36, "res:17823"]: glyph_offset = 79936
+	if glyph_offset >= 0 and _owns_glorb_source():
 		for item: ItemInstances.Instance in session.items.all_instances():
-			if item.location == ItemInstances.Location.GROUND and item.native_state.get("quest_ground_offset") == offset:
+			if item.location == ItemInstances.Location.GROUND and item.native_state.get("quest_ground_offset") == glyph_offset:
 				quest_targets[quest] = {"cell":item.cell, "radius":radius, "handle":handle}
 				cast_input_revision += 1
 				return
@@ -2207,6 +2217,8 @@ func invoke_death_callback(procedure: String, actor_id: int) -> String:
 		return "" if dialogue._run_named_event(body, actor_id) else str(dialogue.last_error)
 	if procedure == "od_vernon" and body.get("quest") == 34 and body.get("offset") == 78096 \
 			and body.get("length") == 103 and victim != null and session._is_vernon_duel(victim.native_type,victim.native_runtime):
+		return "" if dialogue._run_named_event(body, actor_id) else str(dialogue.last_error)
+	if procedure == "od_sakkara_hq_36" and source_event_uses_live_births(body):
 		return "" if dialogue._run_named_event(body, actor_id) else str(dialogue.last_error)
 	if procedure in [GameSession.MINE_DEMON_DEATH, "od_sakkara_kap1", PRUTUK_DEATH,
 			TUKTUK_DEATH, CERIRI_DEATH, SECOND_SAKKARA_DEATH, "od_3201", "od_3301"]:
@@ -2674,6 +2686,9 @@ func mine_glyph_binding(args: Array, offset: int) -> Dictionary:
 	if offset == 72954 and args == [[1,"res:17822"], [2,4942], [4,"CPOS:res:17792"], [142,0], [98,0], [65,"ot_glyphe_hq_26"]] \
 			and dialogue.table.procedure("ot_glyphe_hq_26").get("offset") == 73037:
 		return {"definition":4942, "actor":"res:17792", "take":"ot_glyphe_hq_26", "quest":26}
+	if offset == 79936 and args == [[1,"res:17823"],[2,4943],[4,"CPOS:res:17792"],[65,"ot_glyphe_hq_36"],[98,0],[142,0]] \
+			and dialogue.table.procedure("ot_glyphe_hq_36").get("offset") == 80015:
+		return {"definition":4943,"actor":"res:17792","take":"ot_glyphe_hq_36","quest":36}
 	return {}
 
 const UNDERWORLD_AUTOSAVES := {
@@ -3136,23 +3151,40 @@ func set_volcano_door(record: Dictionary, apply: bool) -> bool:
 const VOLCANO_GATE := "volcano_gate_source"
 const VOLCANO_GATE_CELL := Vector2i(4673,5997)
 
-func _birth_volcano_gate(args: Array, apply: bool) -> bool:
-	if not _owns_glorb_source() or not source_live_births or dialogue.current_quest != 36 \
-			or args != [[1,"res:17803"],[2,1161],[4,"pos_dimgate_hq_36"]] \
-			or script_position("pos_dimgate_hq_36") != VOLCANO_GATE_CELL \
-			or session._native_items.category_of(1161) != 12:
+const FINGONIEL_GATE := "volcano_gate_destination"
+const FINGONIEL_GATE_CELL := Vector2i(6244,158)
+
+func _birth_volcano_gate(args: Array, offset: int, apply: bool) -> bool:
+	var destination := offset == 80758
+	var label := FINGONIEL_GATE if destination else VOLCANO_GATE
+	var point := "pos_dimgate_hq_37" if destination else "pos_dimgate_hq_36"
+	var cell := FINGONIEL_GATE_CELL if destination else VOLCANO_GATE_CELL
+	var type := 1160 if destination else 1161
+	if not _owns_glorb_source() or not source_live_births or dialogue.current_quest != (37 if destination else 36) \
+			or args != [[1,"res:17803"],[2,type],[4,point]] or script_position(point) != cell \
+			or session._native_items.category_of(type) != 12:
 		return false
 	var barriers: Dictionary = session.native_source_context.get("script_ritual_barriers",{})
-	if barriers.has(VOLCANO_GATE): return false
+	if barriers.has(label) or destination and not barriers.has(VOLCANO_GATE): return false
 	if not apply:
 		var births: Dictionary = _fill_admission[-1]["births"]
 		if int(births["next_reference"]) >= 0x7fffffff: return false
 		births["next_reference"] += 1
 		return true
-	barriers[VOLCANO_GATE] = {"ref":session._allocate_native_reference(),
-		"raw":Movement.cell_center(VOLCANO_GATE_CELL),"support":0,"layer":0,"age":0.0}
+	barriers[label] = {"ref":session._allocate_native_reference(),
+		"raw":Movement.cell_center(cell),"support":0,"layer":0,"age":0.0}
 	session.native_source_context["script_ritual_barriers"] = barriers
 	return true
+
+
+func warp_fingoniel_party(record: Dictionary, apply: bool) -> bool:
+	if not _owns_glorb_source() or dialogue.current_quest != 37 or record["length"] != 33 \
+			or record["args"] != [[1,"HERO"],[4,"pos_dimgate_hq_37"]] \
+			or script_position("pos_dimgate_hq_37") != FINGONIEL_GATE_CELL:
+		return false
+	var hero: ActorState = session.registry.get_actor(session.player_id)
+	if not session._native_alive(hero): return false
+	return _warp_underworld_party(hero,FINGONIEL_GATE_CELL,hero.facing,apply)
 
 
 func _apply_prutuk_door(store: RefCounted, id: int, locking: bool) -> bool:
@@ -3612,7 +3644,7 @@ func create_script_object(args: Array, offset: int = -1) -> bool:
 	if _opening_barrier_offset(offset): return _opening_barrier(args,offset,true)
 	if offset in [1702793,1700781]: return _birth_daemon_chest(args,offset,true)
 	if offset == 66664: return _mine_exit_object(args, true)
-	if offset == 80169: return _birth_volcano_gate(args,true)
+	if offset in [80169,80758]: return _birth_volcano_gate(args,offset,true)
 	if not _underworld_door_trigger(offset).is_empty(): return _birth_underworld_door(args, offset, true)
 	if offset in CHAPTER_PORTALS or ChapterOne.dust_index(offset) >= 0 or second_dust_index(offset) >= 0:
 		return chapter_effect(args, offset, true)
@@ -4508,6 +4540,8 @@ func validate_script_record(record: Dictionary) -> bool:
 	if int(record["op"]) == ScriptVM.OP_ATTACK and record["args"].size() >= 2 \
 			and (record["args"][0][0] == 17 or record["args"][1][0] == 17):
 		return group_script_attack(record, false)
+	if record["op"] == ScriptVM.OP_TELEPORT and record["offset"] == 80801:
+		return warp_fingoniel_party(record,false)
 	if int(record["op"]) == ScriptVM.OP_TELEPORT and record.get("offset") == 57855:
 		return teleport_ritual_hero(record, false)
 	if record["op"] == ScriptVM.OP_TELEPORT and record.get("offset") == 62511:
@@ -4542,8 +4576,8 @@ func validate_script_record(record: Dictionary) -> bool:
 			return record["length"] == 53 and _birth_daemon_chest(record["args"],record["offset"],false)
 		if record.get("offset") == 66664:
 			return record["length"] == 22 and _mine_exit_object(record["args"], false)
-		if record["offset"] == 80169:
-			return record["length"] == 43 and _birth_volcano_gate(record["args"],false)
+		if record["offset"] in [80169,80758]:
+			return record["length"] == 43 and _birth_volcano_gate(record["args"],record["offset"],false)
 		if record.get("offset") in CHAPTER_PORTALS or ChapterOne.dust_index(record.get("offset", -1)) >= 0 \
 				or second_dust_index(record.get("offset", -1)) >= 0:
 			return record["length"] == (56 if record["offset"] in CHAPTER_PORTALS else 30) \
@@ -4580,6 +4614,8 @@ func validate_script_record(record: Dictionary) -> bool:
 				if owner.native_type != 94 or owner.native_runtime.get("source_offset") != 65551: return false
 			elif glyph["quest"] == 25:
 				if owner.native_type != 252 or owner.native_runtime.get("source_offset") != 70872: return false
+			elif glyph["quest"] == 36:
+				if not is_consumed_sakkara(owner,entry(glyph["actor"])["creation"],80212): return false
 			elif owner.native_type != 94 or owner.native_runtime.get("source_offset") != 73454: return false
 			var birth: Dictionary = _fill_admission[-1]["births"]
 			var plan: Dictionary = session.prepare_mine_glyph(owner, glyph["definition"], record["offset"], birth)
