@@ -167,7 +167,8 @@ func _check_main_mine_route(s: GameSession) -> void:
 	reason = s.restore(JSON.parse_string(JSON.stringify(next)))
 	if not expect(reason.is_empty() and s.snapshot() == next, "cold load retains the Mine–Quest 14 handoff: " + reason): return
 	if not _check_mine_passage_door(s, next, "38", Vector2i(654,4086), Vector2i(35126,219321), Vector2i(653,4085)) \
-			or not _check_mine_passage_door(s, next, "51", Vector2i(778,4086), Vector2i(41781,219321), Vector2i(777,4087)):
+			or not _check_mine_passage_door(s, next, "51", Vector2i(778,4086), Vector2i(41781,219321), Vector2i(777,4087)) \
+			or not _check_mine_passage_door(s, next, "50", Vector2i(778,4076), Vector2i(41781,218785), Vector2i(777,4077)):
 		return
 	_check_ssskrak_glyph(s)
 

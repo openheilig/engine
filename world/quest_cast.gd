@@ -2713,6 +2713,7 @@ const UNDERWORLD_DOORS := {
 	"43": ["PRUTUK_GEFAENGNIS",5756,Vector2i(800,897),Vector2i(42967,48190),58,
 		[Vector2i(800,898)],"prutuk_prison_lock_pending"],
 	"38": ["NON_UNIQUE",5704,Vector2i(654,4086),Vector2i(35126,219321),51,[Vector2i(653,4086)],""],
+	"50": ["NON_UNIQUE",5704,Vector2i(778,4076),Vector2i(41781,218785),51,[Vector2i(777,4076)],""],
 	"51": ["NON_UNIQUE",5704,Vector2i(778,4086),Vector2i(41781,219321),51,[Vector2i(777,4086)],""],
 }
 
@@ -2721,6 +2722,7 @@ func _underworld_door_trigger(offset: int) -> String:
 		638066: return "83"
 		660824: return "43"
 		2003122: return "38"
+		2005058: return "50"
 		2005161: return "51"
 	return ""
 
