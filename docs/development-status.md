@@ -45,8 +45,10 @@ of the stone bridge and defeated both Prutuk guards by clicking their
 rendered actors. The first death left the prison locked; the second opened
 it. Both original Prutuk replies started Quest 24 from the same cold save.
 The recruit branch reached the trap alive, installed its 17 barriers and
-landed with the same Vilya and Prutuk. The ordinary route has not yet
-defeated Tuktuk.
+landed with the same Vilya and Prutuk. The Dwarf defeated Tuktuk and Ceriri
+with ordinary attacks, collected Ceriri's glyph, and used the gate to
+Quest 26. After restarting there, the Dwarf defeated the second Sakkara
+and took his glyph. The Chapter Two closing scene remains unverified.
 
 On Linux, ordinary inputs took the Seraphim from Porto to Treville. The
 `SergantTreville41` reply completed Quest 22 and pointed Quest 43 at Wilbur.
