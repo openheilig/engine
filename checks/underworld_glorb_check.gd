@@ -174,6 +174,7 @@ func _check_main_mine_route(s: GameSession) -> void:
 			["66",5704,Vector2i(890,4078),Vector2i(47792,218892),Vector2i(889,4079)],
 			["64",5705,Vector2i(865,3995),Vector2i(46405,214371),Vector2i(864,3996)],
 			["65",5704,Vector2i(857,4002),Vector2i(46021,214814),Vector2i(856,4001)],
+			["95",5704,Vector2i(1199,4288),Vector2i(64374,230162),Vector2i(1198,4289)],
 	]:
 		if not _check_mine_passage_door(s, next, row[0], row[1], row[2], row[3], row[4]): return
 	_check_ssskrak_glyph(s)

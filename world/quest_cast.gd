@@ -2719,6 +2719,7 @@ const UNDERWORLD_DOORS := {
 	"65": ["NON_UNIQUE",5704,Vector2i(857,4002),Vector2i(46021,214814),51,[Vector2i(856,4002)],""],
 	"66": ["NON_UNIQUE",5704,Vector2i(890,4078),Vector2i(47792,218892),51,[Vector2i(889,4078)],""],
 	"67": ["NON_UNIQUE",5704,Vector2i(890,4089),Vector2i(47792,219482),51,[Vector2i(889,4089)],""],
+	"95": ["HQ_MINE_01_ENDRAUM",5704,Vector2i(1199,4288),Vector2i(64374,230162),59,[Vector2i(1198,4288)],""],
 }
 
 func _underworld_door_trigger(offset: int) -> String:
@@ -2732,6 +2733,7 @@ func _underworld_door_trigger(offset: int) -> String:
 		1987788: return "65"
 		2005937: return "66"
 		2006040: return "67"
+		2067144: return "95"
 	return ""
 
 func set_prutuk_door(record: Dictionary, apply: bool) -> bool:
