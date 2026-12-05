@@ -619,6 +619,44 @@ func _check_prutuk_release(s: GameSession, trigger: int) -> void:
 					and follower.native_movement.world_position.distance_to(warped_hero.native_movement.world_position) < 1120,
 					"the same companion lands near the hero at either boundary")
 			if not _check_tuktuk_exit(s): return
+	_check_ceriri_glyph(s)
+
+
+func _check_ceriri_glyph(s: GameSession) -> void:
+	var cast := s.quest_log
+	var ceriri := s.registry.get_actor(int(cast.entry("res:17809").get("actor_id", 0)))
+	if not expect(s._native_alive(ceriri) and ceriri.native_type == 252
+			and Movement.native_cell(ceriri.native_movement.world_position) == Vector2i(292, 1302),
+			"Quest 25 places its original source actor"): return
+	var hero := s.registry.get_actor(s.player_id)
+	hero.native_movement.bind_native_position(ceriri.native_movement.world_position, hero.facing)
+	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+	hero.support_ref = ceriri.support_ref
+	hero.support_layer = ceriri.support_layer
+	s._stamp_native_cell(hero)
+	ceriri.hp = 0
+	s._consume_native_death(ceriri, hero)
+	var dropped := s.items.all_instances().filter(func(item): return item.definition_id == 4941)
+	if not expect(s.error.is_empty() and dropped.size() == 1 and cast.is_running(25)
+			and cast.quest_targets[25]["handle"] == "res:17821"
+			and dropped[0].cell == Vector2i(292, 1302),
+			"Ceriri's death produces one glyph at his own position: " + s.error): return
+	var id: int = dropped[0].instance_id
+	var loose := s.snapshot()
+	var reason := s.restore(JSON.parse_string(JSON.stringify(loose, "", true, true)))
+	if not expect(reason.is_empty() and s.snapshot() == loose,
+			"cold load preserves the untaken glyph: " + reason): return
+	reason = s.pickup_item(id)
+	if not expect(reason.is_empty() and s.items.instance(id) == null and cast.is_running(25)
+			and cast.quest_targets[25]["cell"] == Vector2i(288, 1307)
+			and s.native_source_context.get("runtime_base_triggers", []).any(func(row):
+				return row["name"] == "tp_dimgate_2a" and row["cell"] == Vector2i(287, 1306) \
+					and row["end"] == Vector2i(288, 1307) and row["layer"] == 0),
+			"taking the glyph alone arms the original Chapter Two gate: " + reason): return
+	var taken := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(taken, "", true, true)))
+	expect(reason.is_empty() and s.snapshot() == taken and not s.pickup_item(id).is_empty(),
+			"cold load does not replay the Chapter Two glyph or portal: " + reason)
 
 
 func _check_tuktuk_exit(s: GameSession) -> bool:

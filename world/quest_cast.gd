@@ -675,6 +675,13 @@ func _base_trigger_record(args: Array, offset: int) -> Dictionary:
 				or _base_trigger_procedure(MINE_EXIT).get("offset") != 66769: return {}
 		a = Vector3i(1167,4230,0)
 		b = a
+	elif offset == 70639:
+		if not _owns_glorb_source() or args != [[1,"tp_dimgate_2a"],[12,"pos_dimgate_hq_25"],[13,Vector3i(287,1306,0)]] \
+				or _base_trigger_procedure("tp_dimgate_2a").get("offset") != 70441: return {}
+		var corner := script_position("pos_dimgate_hq_25")
+		if corner != Vector2i(288,1307): return {}
+		a = Vector3i(corner.x, corner.y, 0)
+		b = args[2][1]
 	else:
 		if not stargate_entry and (args.size() != 3 or args[0][0] != 1 or not args[0][1] is String \
 				or args[1][0] != 12 or args[2][0] != 13 or not args[1][1] is Vector3i or not args[2][1] is Vector3i):
@@ -755,7 +762,9 @@ func source_event_uses_live_births(procedure: Dictionary) -> bool:
 			or (procedure.get("name") == "OMO24trg_barrieren_setzen" and procedure.get("quest") == 24 \
 			and procedure.get("offset") == 69491 and procedure.get("length") == 858) \
 			or (procedure.get("name") == TUKTUK_DEATH and procedure.get("quest") == 24 \
-			and procedure.get("offset") == 68684 and procedure.get("length") == 400)
+			and procedure.get("offset") == 68684 and procedure.get("length") == 400) \
+			or (procedure.get("name") == CERIRI_DEATH and procedure.get("quest") == 25 \
+			and procedure.get("offset") == 70505 and procedure.get("length") == 114)
 	if session == null or not session.campaign.is_empty() or session.start_class != GameSession.START_CLASS:
 		return false
 	if procedure.get("name") == "OMO5002Hinterhalt5002":
@@ -1404,6 +1413,7 @@ static func is_valor_guard(actor: ActorState) -> bool:
 const PRUTUK_GUARD_GROUP := 2301
 const PRUTUK_DEATH := "prutuk_befreit"
 const TUKTUK_DEATH := "eq_24"
+const CERIRI_DEATH := "drop_glyphe_2a"
 const PRUTUK_SIGHT := "attack_hero"
 
 func _prutuk_guard_group(record: Dictionary, apply: bool) -> bool:
@@ -1904,8 +1914,9 @@ func quest_compass(handle: String, quest: int = -1, radius: int = 1200) -> void:
 			var owner := entry(previous)
 			if not owner.is_empty(): owner["compass"] = false
 		return
-	if _owns_glorb_source() and ((quest == 14 and handle == "res:17819") or (quest == 15 and handle == "res:17820")):
-		var offset := 63054 if quest == 14 else 65219
+	if _owns_glorb_source() and ((quest == 14 and handle == "res:17819") or (quest == 15 and handle == "res:17820") \
+			or (quest == 25 and handle == "res:17821")):
+		var offset := 63054 if quest == 14 else (65219 if quest == 15 else 70540)
 		for item: ItemInstances.Instance in session.items.all_instances():
 			if item.location == ItemInstances.Location.GROUND and item.native_state.get("quest_ground_offset") == offset:
 				quest_targets[quest] = {"cell":item.cell, "radius":radius, "handle":handle}
@@ -1962,7 +1973,7 @@ func invoke_death_callback(procedure: String, actor_id: int) -> String:
 	var body: Dictionary = dialogue.table.procedure(procedure)
 	if body.is_empty():
 		return "death callback source procedure is unavailable"
-	if procedure in [GameSession.MINE_DEMON_DEATH, "od_sakkara_kap1", PRUTUK_DEATH, TUKTUK_DEATH]:
+	if procedure in [GameSession.MINE_DEMON_DEATH, "od_sakkara_kap1", PRUTUK_DEATH, TUKTUK_DEATH, CERIRI_DEATH]:
 		return "" if dialogue._run_named_event(body, actor_id) else str(dialogue.last_error)
 	var previous_owner: int = dialogue.owner_id
 	dialogue.owner_id = actor_id
@@ -2389,11 +2400,14 @@ func mine_glyph_binding(args: Array, offset: int) -> Dictionary:
 	if offset == 65219 and args == [[1,"res:17820"], [2,4940], [4,"CPOS:res:17792"], [65,"ot_glyphe_hq_15"], [142,0], [98,0]] \
 			and dialogue.table.procedure("ot_glyphe_hq_15").get("offset") == 65298:
 		return {"definition":4940, "actor":"res:17792", "take":"ot_glyphe_hq_15", "quest":15}
+	if offset == 70540 and args == [[1,"res:17821"], [2,4941], [4,"cpos:res:17809"], [65,"ot_glyphe_hq_25"], [142,0], [98,0]] \
+			and dialogue.table.procedure("ot_glyphe_hq_25").get("offset") == 70619:
+		return {"definition":4941, "actor":"res:17809", "take":"ot_glyphe_hq_25", "quest":25}
 	return {}
 
 func mine_autosave(record: Dictionary, apply: bool) -> bool:
-	var quest := 13 if record["offset"] in [61326,61629] else (22 if record["offset"] == 67187 else 14)
-	var key := "uw_autosave_0%d" % (3 if quest == 22 else quest - 12)
+	var quest: int = {61326:13,61629:13,63353:14,67187:22,70619:25}[record["offset"]]
+	var key := "uw_autosave_0%d" % (5 if quest == 25 else (3 if quest == 22 else quest - 12))
 	if not _owns_glorb_source() or dialogue.current_quest != quest \
 			or record["length"] != 20 or record["args"] != [[30,key]]:
 		return false
@@ -3936,7 +3950,7 @@ func validate_script_record(record: Dictionary) -> bool:
 		return delete_stargate(record, false)
 	if int(record["op"]) == ScriptVM.OP_RETYPE_NPC:
 		return retype_region19_actor(record, false)
-	if record["op"] == ScriptVM.OP_AUTOSAVE and record.get("offset") in [61326,61629,63353,67187]:
+	if record["op"] == ScriptVM.OP_AUTOSAVE and record.get("offset") in [61326,61629,63353,67187,70619]:
 		return mine_autosave(record, false)
 	if int(record["op"]) == ScriptVM.OP_CREATE_OBJECT:
 		if _opening_barrier_offset(record["offset"]):
@@ -3952,7 +3966,7 @@ func validate_script_record(record: Dictionary) -> bool:
 		if record.get("offset") in [63749, 63789, 70937]:
 			if record.get("offset") == 70937 and record["length"] != 43: return false
 			return mine_effect(record["args"], record["offset"], false)
-		if record.get("offset") in [63054, 65219]:
+		if record.get("offset") in [63054, 65219, 70540]:
 			var glyph := mine_glyph_binding(record["args"], record["offset"])
 			if not source_live_births or glyph.is_empty() or dialogue.current_quest != glyph["quest"] or record["length"] != 59:
 				return false
@@ -3961,7 +3975,9 @@ func validate_script_record(record: Dictionary) -> bool:
 				return false
 			if glyph["quest"] == 14:
 				if not session._is_mine_demon_state(owner.native_type, owner.native_runtime): return false
-			elif owner.native_type != 94 or owner.native_runtime.get("source_offset") != 65551: return false
+			elif glyph["quest"] == 15:
+				if owner.native_type != 94 or owner.native_runtime.get("source_offset") != 65551: return false
+			elif owner.native_type != 252 or owner.native_runtime.get("source_offset") != 70872: return false
 			var birth: Dictionary = _fill_admission[-1]["births"]
 			var plan: Dictionary = session.prepare_mine_glyph(owner, glyph["definition"], record["offset"], birth)
 			if plan.has("error"):
