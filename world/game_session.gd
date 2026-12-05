@@ -4167,6 +4167,8 @@ func _ground_quest_take(item: ItemInstances.Instance) -> String:
 		var part := quest_log.vernon_amulet_binding(records[0]["args"], offset)
 		return part[5] if not part.is_empty() and part[0] == item.definition_id else ""
 	var binding := QuestCast.ground_quest_binding(records[0]["args"])
+	if offset == QuestCast.COURT_RUNE_OFFSET:
+		binding = quest_log.court_rune_binding(records[0]["args"], length)
 	if offset in QuestCast.SOURCE_GLYPH_OFFSETS:
 		binding = quest_log.mine_glyph_binding(records[0]["args"], offset)
 		return binding.get("take", "") if binding.get("definition") == item.definition_id else ""

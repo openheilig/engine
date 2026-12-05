@@ -737,7 +737,7 @@ func decode(code: PackedByteArray, offset: int, length: int) -> Array[Dictionary
 				OP_CREATE_OBJECT, OP_OBJECT_STATE, OP_TRIGGER_STATE, OP_MOUSEOVER] \
 				or op == OP_ACTOR_WAIT \
 				or (op == OP_NPC_GOTO and p == 1718575) \
-				or (op == OP_SET_NPC_STATE and p in [63607, 63644, 68120, 71305, 73250, 75997, 76139, 77770, 471032, 471091]),
+				or (op == OP_SET_NPC_STATE and p in [63607, 63644, 68120, 71305, 73250, 75997, 76139, 77770, 471032, 471091, 1727797]),
 				op == OP_CREATE_NPC, op == OP_MAKE_GROUP)
 		if args == null:
 			return []
@@ -1073,6 +1073,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 				return host.quest14_npc_state(rec, true)
 			if rec.get("offset") == 68120: return host.prutuk_release_dialogue(rec, true)
 			if rec.get("offset") == 77770: return host.vernon_decline_state(rec, true)
+			if rec.get("offset") == 1727797: return host.prepare_court_wilbur(rec, true)
 			if rec.get("offset") in [71305,73250,76139]: return host.authored_companion_release(rec, true)
 			if rec.has("region19_morph"):
 				return host.session.commit_region19_morph(rec["region19_morph"])

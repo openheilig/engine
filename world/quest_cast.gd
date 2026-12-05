@@ -758,6 +758,9 @@ const HERO_AMBUSHES := {
 
 func named_checkpoint_entry_births(procedure: Dictionary, quest: int) -> bool:
 	match int(procedure.get("offset",-1)):
+		1727324:
+			return session != null and session.campaign.is_empty() and session.start_class == GameSession.START_CLASS \
+				and quest == 44 and procedure.get("name") == "Init44" and procedure.get("length") == 595
 		74642:
 			return quest == 32 and procedure.get("name") == "QIS_OnEnter32" \
 				and procedure.get("length") == 689 and _owns_glorb_source()
@@ -2522,6 +2525,18 @@ func _main_quest_item_record(args: Array) -> Vector2i:
 
 
 ## Tag142 keeps a tag97 quest object in the world until a hero takes it.
+const COURT_RUNE_OFFSET := 1727868
+const COURT_RUNE_CELL := Vector2i(2916,3291)
+const COURT_RUNE_TAKE := "TeleporterRune43"
+
+func court_rune_binding(args: Array, length: int) -> Dictionary:
+	if session.campaign.is_empty() and session.start_class == GameSession.START_CLASS and length == 51 \
+			and args == [[1,"res:17531"],[2,6023],[4,Vector3i(2916,3291,0)],[65,COURT_RUNE_TAKE]] \
+			and dialogue.table.procedure(COURT_RUNE_TAKE).get("offset") == 1725030:
+		return {"definition":6023,"point":COURT_RUNE_CELL,"take":COURT_RUNE_TAKE}
+	return {}
+
+
 static func ground_quest_binding(args: Array) -> Dictionary:
 	if args.size() != 6 or args[0][0] != 1 or args[1][0] != 2 or args[2][0] != 4:
 		return {}
@@ -3977,6 +3992,25 @@ func start_quest(quest: int) -> bool:
 	return dialogue != null and dialogue.start_quest(quest)
 
 
+func _court_wilbur() -> ActorState:
+	if session == null or not session.campaign.is_empty() or session.start_class != GameSession.START_CLASS \
+			or dialogue.current_quest != 44: return null
+	var wilbur: ActorState = session.registry.get_actor(int(entry("Res:18103").get("actor_id",0)))
+	if not session._native_alive(wilbur) or wilbur.native_type != 83 or hero_follows("Res:18103") != 1:
+		return null
+	return wilbur
+
+
+func prepare_court_wilbur(record: Dictionary, apply: bool) -> bool:
+	if record["length"] != 20 or record["args"] != [[1,"Res:18103"],[75,0],[107,1]]: return false
+	var wilbur := _court_wilbur()
+	if wilbur == null: return false
+	if apply:
+		wilbur.native_runtime["flags695"] |= 8
+		wilbur.native_runtime["flags500"] = (int(wilbur.native_runtime["flags500"]) & ~0x100) | 4
+	return true
+
+
 ## 8282A86 immediate, non-deferred EquipNPC on an authored birth.
 func equip_script_npc(record: Dictionary, apply: bool) -> bool:
 	var args: Array = record["args"]
@@ -3995,6 +4029,15 @@ func equip_script_npc(record: Dictionary, apply: bool) -> bool:
 			if not fill_error.is_empty(): return false
 		return fill_error.is_empty()
 	var admission: Dictionary = _fill_admission[-1]["births"]
+	if record["offset"] == 1727817:
+		if args != [[1,"Res:18103"],[2,1729]]: return false
+		var wilbur := _court_wilbur()
+		if wilbur == null: return false
+		var equipped: Dictionary = session.prepare_scripted_equip(wilbur,1729,admission)
+		fill_error = str(equipped.get("error",""))
+		if not fill_error.is_empty(): return false
+		record["npc_equipment_plans"] = [equipped]
+		return true
 	for actor: ActorState in admission["placements"]:
 		if str(actor.native_runtime.get("handle", "")).nocasecmp_to(handle) != 0: continue
 		var plans: Array[Dictionary] = []
@@ -4327,6 +4370,8 @@ func validate_script_record(record: Dictionary) -> bool:
 		return vernon_decline_state(record, false)
 	if int(record["op"]) == ScriptVM.OP_SET_NPC_STATE and record.get("offset") in [471032, 471091]:
 		return prepare_region19_morph(record)
+	if record["op"] == ScriptVM.OP_SET_NPC_STATE and record["offset"] == 1727797:
+		return prepare_court_wilbur(record, false)
 	if int(record["op"]) == ScriptVM.OP_ATTACK and record.get("offset") == 471116:
 		return region19_attack(record, false)
 	if record["op"] == ScriptVM.OP_ATTACK and record.get("offset") in [66169,66223,66341,71898,73558]:
@@ -4426,6 +4471,14 @@ func validate_script_record(record: Dictionary) -> bool:
 			return _prepare_stargate(record)
 		if record.get("offset") == REGION_CHEST_OFFSET:
 			return _birth_region_chest(record["args"], false)
+		if record["offset"] == COURT_RUNE_OFFSET:
+			if not source_live_births or _court_wilbur() == null \
+					or court_rune_binding(record["args"], record["length"]).is_empty(): return false
+			var plan: Dictionary = session.prepare_quest_ground(6023,COURT_RUNE_CELL,COURT_RUNE_OFFSET,_fill_admission[-1]["births"])
+			fill_error = str(plan.get("error",""))
+			if not fill_error.is_empty(): return false
+			record["quest_ground_plan"] = plan
+			return true
 		var binding := ground_quest_binding(record["args"])
 		if binding.is_empty() and session != null and session.campaign.is_empty() and session.start_class == GameSession.START_CLASS:
 			binding = whisky_binding(record["args"], record["offset"])
