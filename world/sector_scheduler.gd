@@ -85,7 +85,7 @@ static func enter_sector(vec: Sacred.Vectoren, code: PackedByteArray,
 		before_enter: Callable = Callable(), region_hooks: Dictionary = {}) -> Dictionary:
 	# One entry is one preflight boundary. Enter refusal cannot leave Init's
 	# world declarations committed without a visited-sector identity.
-	var bootstrap := cast.prince_guard_bootstrap(vm)
+	var bootstrap := cast.prince_guard_bootstrap(vm, Vector2i(gx, gy))
 	if not bootstrap["ok"]:
 		return {"ok": false, "ran": false, "refused_op": ScriptVM.OP_CREATE_TRIGGER}
 	var selected: Array[Dictionary] = []

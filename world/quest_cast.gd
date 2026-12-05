@@ -301,10 +301,13 @@ func create_trigger(args: Array) -> bool:
 	var store := _trigger_store()
 	return not declaration.is_empty() and store != null and store.create_script_trigger(declaration["name"], declaration["flags"], declaration["state"]) >= 0
 
+const PRINCE_GUARD_SECTOR := Vector2i(45, 51)
+
+
 ## Mount the actual bootstrap guard trigger with its destination sector.
 ## Do not synthesize a gate from static art, the prince's compass or the rectangle.
-func prince_guard_bootstrap(vm: ScriptVM) -> Dictionary:
-	if source_sector != Vector2i(45, 51) or session == null or not session.campaign.is_empty() \
+func prince_guard_bootstrap(vm: ScriptVM, destination: Vector2i) -> Dictionary:
+	if destination != PRINCE_GUARD_SECTOR or session == null or not session.campaign.is_empty() \
 			or session.start_class != GameSession.START_CLASS or not is_running(43) \
 			or str(quest_targets.get(43, {}).get("handle", "")).nocasecmp_to("Res:18104") != 0:
 		return {"ok": true, "records": []}

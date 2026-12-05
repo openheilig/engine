@@ -1632,20 +1632,26 @@ func enter_sector(sector: Vector2i, vec: Sacred.Vectoren, code: PackedByteArray,
 	for i in previous.size():
 		if not _sector_visited.has(previous[i]):
 			previous[i] = Vector2i(-1, -1)
-	if sector == _sector_current and previous == current:
-		return {"ok": true, "entered": false, "ran": false, "placed": []}
+	var bootstrap := {"ok": true, "records": []}
+	var same_window := sector == _sector_current and previous == current
 	var vm := ScriptVM.new()
-	var region := _plan_region_transition(sector, vec, code, vm)
+	# Hero cell callbacks can fire before the next center-sector update.
+	# Mount the guard records when the court first resides in the window,
+	# including when a cold save already owns that resident window.
+	if current.has(QuestCast.PRINCE_GUARD_SECTOR):
+		bootstrap = quest_log.prince_guard_bootstrap(vm, QuestCast.PRINCE_GUARD_SECTOR)
+	if not bootstrap["ok"]: return {"ok": false, "error": "sector bootstrap refused"}
+	if same_window and bootstrap["records"].is_empty():
+		return {"ok": true, "entered": false, "ran": false, "placed": []}
+	var region := {} if same_window else _plan_region_transition(sector, vec, code, vm)
 	if region.has("error"): return {"ok": false, "error": region["error"]}
 	var first := not _sector_visited.has(sector)
 	var phases: Array[Dictionary] = []
 	var hooks: Dictionary = region.get("hooks", {})
 	if hooks.has("Exit"):
 		phases.append({"sector": sector, "name": "RegionExit", "raw": hooks["Exit"]})
-	var bootstrap := quest_log.prince_guard_bootstrap(vm)
-	if not bootstrap["ok"]: return {"ok": false, "error": "sector bootstrap refused"}
 	if not bootstrap["records"].is_empty():
-		phases.append({"sector": sector, "name": "Bootstrap", "raw": bootstrap["records"]})
+		phases.append({"sector": QuestCast.PRINCE_GUARD_SECTOR, "name": "Bootstrap", "raw": bootstrap["records"]})
 	if hooks.has("Init"):
 		phases.append({"sector": sector, "name": "RegionInit", "raw": hooks["Init"]})
 	for coordinate: Vector2i in current:
