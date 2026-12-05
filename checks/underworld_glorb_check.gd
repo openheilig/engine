@@ -567,6 +567,57 @@ func _check_prutuk_release(s: GameSession, trigger: int) -> void:
 		var reason := s.restore(JSON.parse_string(JSON.stringify(saved)))
 		expect(reason.is_empty() and s.snapshot() == saved,
 			"cold load preserves the Prutuk choice and Quest 24 without replay: " + reason)
+		for row: Array in [[69557, Vector2i(818, 1064), Vector2i(819, 1068)],
+				[69647, Vector2i(427, 1170), Vector2i(433, 1170)]]:
+			var records: Array = dlg.vm.decode(dlg.code, row[0], 90)
+			if not expect(records.size() == 1, "read the authored trap rectangle"): return
+			var args: Array = records[0]["args"]
+			var rect := s.quest_log._base_trigger_record(args, row[0])
+			expect(rect.get("cell") == row[1] and rect.get("end") == row[2] and rect.get("layer") == 0,
+				"trap corners resolve from StartCode with inclusive bounds: %s" % [rect])
+			args[2][1] = args[1][1]
+			expect(s.quest_log._base_trigger_record(args, row[0]).is_empty(),
+				"a malformed second corner cannot silently collapse the trap")
+		var source: PackedByteArray = dlg.code
+		var malformed := source.duplicate()
+		malformed[70265 + 25] ^= 0x40
+		dlg.code = malformed
+		reason = s.quest_log.enter_runtime_base_trigger(Vector2i(817, 1066), 0, s.player_id)
+		dlg.code = source
+		if not expect(not reason.is_empty() and s.snapshot() == saved,
+				"a bad late barrier leaves the entire trap transaction untouched"): return
+		reason = s.quest_log.enter_runtime_base_trigger(Vector2i(817, 1066), 0, s.player_id)
+		if not expect(reason.is_empty(), "the authored trap setup commits: " + reason): return
+		var mercenary := s.registry.get_actor(int(s.quest_log.entry("res:ID_NPC_MERC").get("actor_id", 0)))
+		expect(s._native_alive(mercenary) and mercenary.native_type == 355
+			and Movement.native_cell(mercenary.native_movement.world_position) == Vector2i(495, 939),
+			"MAKEMICK publishes the authored mercenary rather than only a declaration")
+		var barriers: Dictionary = s.native_source_context.get("script_ritual_barriers", {})
+		var refs := {}
+		for i in 17:
+			var label := "tp_hq_24" + String.chr(97 + i)
+			var effect: Dictionary = barriers.get(label, {})
+			refs[effect.get("ref", 0)] = true
+		expect(refs.size() == 17 and not refs.has(0), "the trap creates 17 distinct authored barriers")
+		var armed := s.snapshot()
+		reason = s.restore(JSON.parse_string(JSON.stringify(armed)))
+		expect(reason.is_empty() and s.snapshot() == armed, "cold load retains the armed trap: " + reason)
+		reason = s.quest_log.enter_runtime_base_trigger(Vector2i(817, 1066), 0, s.player_id)
+		expect(reason.is_empty() and s.snapshot() == armed, "re-entering the spent setup does nothing: " + reason)
+		for boundary: Vector2i in [Vector2i(818, 1064), Vector2i(427, 1170)]:
+			if not expect(s.restore(JSON.parse_string(JSON.stringify(armed))).is_empty(),
+					"each boundary starts from the same armed save"): return
+			var warped_hero := s.registry.get_actor(s.player_id)
+			var relations: PackedInt32Array = warped_hero.native_runtime["relations924"].duplicate()
+			reason = s.quest_log.enter_runtime_base_trigger(boundary, 0, s.player_id)
+			expect(reason.is_empty() and Movement.native_cell(warped_hero.native_movement.world_position) == Vector2i(337, 982)
+				and warped_hero.native_runtime["relations924"] == relations,
+				"either armed boundary transports the hero without changing the party: " + reason)
+			for reference in relations:
+				var follower := s._actor_by_source_reference(reference)
+				expect(s._native_alive(follower) and follower.native_runtime["owner_ref"] == warped_hero.native_reference
+					and follower.native_movement.world_position.distance_to(warped_hero.native_movement.world_position) < 1120,
+					"the same companion lands near the hero at either boundary")
 
 func _check_prutuk_sight(s: GameSession, guards: Array[int]) -> bool:
 	var before := s.snapshot()
