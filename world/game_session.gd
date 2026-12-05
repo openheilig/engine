@@ -6314,7 +6314,8 @@ func materialize_source_actors(quest_id: int) -> String:
 		if local_objective == "res:18103" and _is_wilbur_champion(entry["handle"], declaration["source_offset"], callback):
 			selected = true
 		if _is_sakkara_callback(entry["handle"], declaration["source_offset"], callback) \
-				or _is_prutuk_guard_callback(int(entry["creature"]), declaration["source_offset"], callback):
+				or _is_prutuk_guard_callback(int(entry["creature"]), declaration["source_offset"], callback) \
+				or _is_tuktuk_callback(entry["handle"], int(entry["creature"]), declaration["source_offset"], callback):
 			selected = true
 		var executed_creation := not bool(entry.get("bootstrap", false))
 		var command_post_target := not command_post.is_empty() and str(entry["handle"]).to_lower() == command_post
@@ -6398,6 +6399,10 @@ func _is_prutuk_guard_callback(type: int, offset: int, callback: String) -> bool
 	return quest_log._owns_glorb_source() and type == 187 and offset in [68337,68410] \
 		and callback == QuestCast.PRUTUK_DEATH
 
+func _is_tuktuk_callback(handle: String, type: int, offset: int, callback: String) -> bool:
+	return quest_log._owns_glorb_source() and handle == "res:17808" and type == 363 \
+		and offset == 69361 and callback == QuestCast.TUKTUK_DEATH
+
 func _is_prutuk_guard(type: int, runtime: Dictionary) -> bool:
 	return runtime.get("origin") == "authored" and runtime.get("group") == QuestCast.PRUTUK_GUARD_GROUP \
 		and _is_prutuk_guard_callback(type, int(runtime.get("source_offset", -1)), QuestCast.PRUTUK_DEATH)
@@ -6406,6 +6411,7 @@ func source_callback_selected(entry: Dictionary) -> bool:
 	var callback := str(entry["creation"]["death_callback"])
 	if _is_sakkara_callback(entry["handle"], entry["creation"]["source_offset"], callback): return true
 	if _is_prutuk_guard_callback(int(entry["creature"]), entry["creation"]["source_offset"], callback): return true
+	if _is_tuktuk_callback(entry["handle"], int(entry["creature"]), entry["creation"]["source_offset"], callback): return true
 	var procedure: Dictionary = dialogue_runtime.table.procedure(callback) \
 		if dialogue_runtime != null and not callback.is_empty() else {}
 	return not procedure.is_empty() and int(procedure.get("quest", -1)) == native_encounter_quest
@@ -9911,14 +9917,15 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 				continue
 			if QuestCast.MINE_EFFECTS.has(label):
 				var effect: Variant = barriers[label]
-				var cell := quest_log.mine_effect_cell(label)
+				var ceriri_gate: bool = label == "res:17803" and snap["quest_entered"].any(func(q): return q == 25)
+				var cell := quest_log.mine_effect_cell(label, ceriri_gate)
 				if not Rect2i(1,1,6399,6399).has_point(cell) \
-						or not snap.get("quest_entered", []).any(func(q): return q == 14 or q == 14.0) \
+						or (not ceriri_gate and not snap["quest_entered"].any(func(q): return q == 14)) \
 						or not SaveState._keys(effect, ["ref", "raw", "support", "layer", "age"]) \
 						or not _save_integer(effect["ref"], 17, int(state["next_reference"]) - 1) \
 						or effect["raw"] != Movement.cell_center(cell) or effect["support"] != 0 or effect["layer"] != 0 \
 						or not effect["age"] is float or not is_finite(effect["age"]) or effect["age"] < 0.0 or effect["age"] > 1.0e9:
-					return "saved Quest 14 effect differs from its authored actor or position"
+					return "saved dimension effect differs from its authored quest or position"
 				continue
 			var trap_cell := QuestCast.tuktuk_barrier_cell(label) if label is String else Vector3i.ZERO
 			if trap_cell != Vector3i.ZERO and (not quest_log._owns_glorb_source() \
@@ -10854,6 +10861,7 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 		if not is_valor_guard and (procedure.is_empty() or (int(procedure.get("quest", -1)) != int(state["encounter_quest"]) \
 				and not mine and not _is_sakkara_callback(entry["handle"], callback_offset, callback) \
 				and not _is_prutuk_guard_callback(int(actors[actor_id]["native_type"]), callback_offset, callback) \
+				and not _is_tuktuk_callback(entry["handle"], int(actors[actor_id]["native_type"]), callback_offset, callback) \
 				and not _is_wilbur_champion(entry["handle"], callback_offset, callback))): continue
 		var incoming: Dictionary = actors[actor_id]
 		var consumed: Variant = incoming["native_source"].get("death_consumed")
@@ -10933,6 +10941,7 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 				or (int(procedure.get("quest", -1)) != int(state["encounter_quest"]) \
 					and not mine \
 					and not _is_prutuk_guard_callback(type, row["source_offset"], row["procedure"]) \
+					and not _is_tuktuk_callback(runtime.get("handle", ""), type, row["source_offset"], row["procedure"]) \
 					and not _is_sakkara_callback(runtime.get("handle", ""), row["source_offset"], row["procedure"]) \
 					and not _is_wilbur_champion(runtime.get("handle", ""), row["source_offset"], row["procedure"])):
 			return "native callback lies outside its source quest or mounted Valor association"

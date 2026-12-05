@@ -753,7 +753,9 @@ func source_event_uses_live_births(procedure: Dictionary) -> bool:
 			or (procedure.get("name") == "OMO15start_anim_hq_15" \
 			and procedure.get("offset") == 65365 and procedure.get("length") == 68) \
 			or (procedure.get("name") == "OMO24trg_barrieren_setzen" and procedure.get("quest") == 24 \
-			and procedure.get("offset") == 69491 and procedure.get("length") == 858)
+			and procedure.get("offset") == 69491 and procedure.get("length") == 858) \
+			or (procedure.get("name") == TUKTUK_DEATH and procedure.get("quest") == 24 \
+			and procedure.get("offset") == 68684 and procedure.get("length") == 400)
 	if session == null or not session.campaign.is_empty() or session.start_class != GameSession.START_CLASS:
 		return false
 	if procedure.get("name") == "OMO5002Hinterhalt5002":
@@ -1401,6 +1403,7 @@ static func is_valor_guard(actor: ActorState) -> bool:
 
 const PRUTUK_GUARD_GROUP := 2301
 const PRUTUK_DEATH := "prutuk_befreit"
+const TUKTUK_DEATH := "eq_24"
 const PRUTUK_SIGHT := "attack_hero"
 
 func _prutuk_guard_group(record: Dictionary, apply: bool) -> bool:
@@ -1959,7 +1962,7 @@ func invoke_death_callback(procedure: String, actor_id: int) -> String:
 	var body: Dictionary = dialogue.table.procedure(procedure)
 	if body.is_empty():
 		return "death callback source procedure is unavailable"
-	if procedure in [GameSession.MINE_DEMON_DEATH, "od_sakkara_kap1", PRUTUK_DEATH]:
+	if procedure in [GameSession.MINE_DEMON_DEATH, "od_sakkara_kap1", PRUTUK_DEATH, TUKTUK_DEATH]:
 		return "" if dialogue._run_named_event(body, actor_id) else str(dialogue.last_error)
 	var previous_owner: int = dialogue.owner_id
 	dialogue.owner_id = actor_id
@@ -2877,23 +2880,26 @@ func chapter_pulse(record: Dictionary, apply: bool) -> bool:
 			"support":0, "layer":0, "age":0.0, "selector":0, "rgb":ChapterOne.PULSE_RGB})
 	return true
 
-func mine_effect_cell(handle: String) -> Vector2i:
+func mine_effect_cell(handle: String, ceriri_gate := false) -> Vector2i:
 	if not _owns_glorb_source() or session._source_bootstrap == null: return NO_CELL
-	var source := "pos_vilya_hq_14" if handle == "res:17802" else "pos_dimgate_hq_14"
+	var source := "pos_dimgate_hq_25" if ceriri_gate else "pos_dimgate_hq_14"
+	if handle == "res:17802": source = "pos_vilya_hq_14"
 	var cell: Vector2i = session._source_bootstrap.places.get(source, NO_CELL)
 	if cell == NO_CELL: return NO_CELL
 	# Quest 14's fixed NPC teleport intentionally converts the negative DefPos into ground XY.
 	return cell.abs() if handle == "res:17802" else cell
 
 func mine_effect(args: Array, offset: int, apply: bool) -> bool:
-	if not _owns_glorb_source() or dialogue.current_quest != 14: return false
+	var ceriri_gate := offset == 70937
+	if not _owns_glorb_source() or dialogue.current_quest != (25 if ceriri_gate else 14): return false
 	var prison := offset == 63749
 	var handle := "res:17802" if prison else "res:17803"
 	var type: int = MINE_EFFECTS[handle]
 	var point := "CPOS:res:17790" if prison else "pos_dimgate_hq_14"
+	if ceriri_gate: point = "pos_dimgate_hq_25"
 	if args != [[1, handle], [2, type], [4, point]] or session._native_items.category_of(type) != 12:
 		return false
-	var cell := mine_effect_cell(handle)
+	var cell := mine_effect_cell(handle, ceriri_gate)
 	if not Rect2i(1,1,6399,6399).has_point(cell): return false
 	if prison:
 		var teleport: Array = dialogue.vm.decode(dialogue.code, 63721, 28)
@@ -3162,7 +3168,7 @@ func create_script_object(args: Array, offset: int = -1) -> bool:
 	if not _underworld_door_trigger(offset).is_empty(): return _birth_underworld_door(args, offset, true)
 	if offset == ChapterOne.PORTAL_OFFSET or ChapterOne.dust_index(offset) >= 0:
 		return chapter_effect(args, offset, true)
-	if offset in [63749, 63789]: return mine_effect(args, offset, true)
+	if offset in [63749, 63789, 70937]: return mine_effect(args, offset, true)
 	if args.size() == 3 and args[0] == [1, RITUAL_GATE]: return ritual_gate(args, true)
 	if args.size() in [3, 4] and args[0][0] == 1 and RITUAL_BARRIERS.has(str(args[0][1])):
 		return ritual_barrier(args, true)
@@ -3943,7 +3949,8 @@ func validate_script_record(record: Dictionary) -> bool:
 		if record.get("offset") == ChapterOne.PORTAL_OFFSET or ChapterOne.dust_index(record.get("offset", -1)) >= 0:
 			return record["length"] == (56 if record["offset"] == ChapterOne.PORTAL_OFFSET else 30) \
 				and chapter_effect(record["args"], record["offset"], false)
-		if record.get("offset") in [63749, 63789]:
+		if record.get("offset") in [63749, 63789, 70937]:
+			if record.get("offset") == 70937 and record["length"] != 43: return false
 			return mine_effect(record["args"], record["offset"], false)
 		if record.get("offset") in [63054, 65219]:
 			var glyph := mine_glyph_binding(record["args"], record["offset"])

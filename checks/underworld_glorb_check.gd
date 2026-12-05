@@ -618,6 +618,53 @@ func _check_prutuk_release(s: GameSession, trigger: int) -> void:
 				expect(s._native_alive(follower) and follower.native_runtime["owner_ref"] == warped_hero.native_reference
 					and follower.native_movement.world_position.distance_to(warped_hero.native_movement.world_position) < 1120,
 					"the same companion lands near the hero at either boundary")
+			if not _check_tuktuk_exit(s): return
+
+
+func _check_tuktuk_exit(s: GameSession) -> bool:
+	var arrival := s.snapshot()
+	var reason := s.restore(JSON.parse_string(JSON.stringify(arrival, "", true, true)))
+	if not expect(reason.is_empty() and s.snapshot() == arrival, "cold load retains the actual Tuktuk trap landing: " + reason): return false
+	reason = s.materialize_source_actors(9)
+	if not expect(reason.is_empty(), "ordinary cast materialization admits the trap's source actors: " + reason): return false
+	var cast := s.quest_log
+	var tuktuk_id := int(cast.entry("res:17808").get("actor_id",0))
+	var living := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(living, "", true, true)))
+	if not expect(reason.is_empty() and s.snapshot() == living,
+			"cold load preserves the living Tuktuk and his pending death callback: " + reason): return false
+	var tuktuk := s.registry.get_actor(tuktuk_id)
+	if not expect(tuktuk != null and tuktuk.native_type == 363 and tuktuk.hp > 0,
+			"the original Quest 24 owner is alive after either trap arrival"): return false
+	if not expect(s.native_callbacks.any(func(row):
+			return row["actor_id"]==tuktuk_id and row["procedure"]=="eq_24" and row["source_offset"]==69361),
+			"ordinary cast materialization attaches Tuktuk's installed death callback"): return false
+	var hero := s.registry.get_actor(s.player_id)
+	tuktuk.hp = 0
+	s._consume_native_death(tuktuk,hero)
+	if not expect(s.error.is_empty() and cast.is_done(24) and cast.is_running(25),
+			"Tuktuk's original death advances from Quest 24 into the next setup: " + s.error): return false
+	var effects: Dictionary = s.native_source_context.get("script_ritual_barriers",{})
+	var gate: Dictionary = effects.get("res:17803", {})
+	if not expect(gate.get("raw") == Movement.cell_center(Vector2i(288,1307))
+			and not effects.keys().any(func(handle): return str(handle).begins_with("tp_hq_24"))
+			and not s.native_source_context.get("runtime_base_triggers",[]).any(func(row):
+				return str(row["name"]).begins_with("trg_nuknukwald_")) \
+			and cast.quest_targets[25].get("handle") == "res:17809",
+			"Quest 25 opens Ceriri's portal and removes the spent trap rectangles and barriers"): return false
+	var saved := s.snapshot()
+	var wrong_gate := saved.duplicate(true)
+	var forged_world: Dictionary = ActorState.decode_source_data(wrong_gate["native_world"])
+	forged_world["context"]["script_ritual_barriers"]["res:17803"]["raw"] = Movement.cell_center(Vector2i(1170, 4231))
+	wrong_gate["native_world"] = var_to_bytes(forged_world).hex_encode()
+	reason = s.restore(wrong_gate)
+	if not expect(not reason.is_empty() and s.snapshot() == saved,
+			"a Quest 25 save cannot replace Ceriri's portal with the old mine location"): return false
+	reason = s.restore(JSON.parse_string(JSON.stringify(saved, "", true, true)))
+	if not expect(reason.is_empty() and s.snapshot() == saved,
+			"cold load retains Ceriri's objective and original portal: " + reason): return false
+	s._consume_native_death(s.registry.get_actor(tuktuk_id),s.registry.get_actor(s.player_id))
+	return expect(s.snapshot() == saved,"repeating the old death cannot recreate the gate or replay Quest 25")
 
 func _check_prutuk_sight(s: GameSession, guards: Array[int]) -> bool:
 	var before := s.snapshot()
