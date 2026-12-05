@@ -221,6 +221,8 @@ func choose(index: int, expected_revision: int) -> Dictionary:
 	if choices.is_empty() and texts.is_empty():
 		active_handle = ""
 		active_definition = ""
+	if host.session.dialogue_runtime == self:
+		host.session._after_talk_tick()
 	return result()
 
 func _owner_is_live(actor_id: int) -> bool:

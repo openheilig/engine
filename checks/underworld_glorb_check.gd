@@ -946,7 +946,23 @@ func _check_valor_pirate_handoff(s: GameSession) -> void:
 func _check_pirate_fight(s: GameSession) -> void:
 	var dlg := s.dialogue_runtime
 	var cast := s.quest_log
-	var opened: Dictionary = dlg.open("res:17816")
+	var percy := s.registry.get_actor(int(cast.entry("res:17816")["actor_id"]))
+	var hero := s.registry.get_actor(s.player_id)
+	hero.native_movement.bind_native_position(percy.native_movement.world_position + Vector2i(16, 0), hero.facing)
+	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+	hero.support_ref = percy.support_ref
+	hero.support_layer = percy.support_layer
+	s._stamp_native_cell(hero)
+	if not expect(s.request_talk(percy.id).ok, "request the original Percy talk through the living actor"): return
+	var request: Dictionary = {}
+	for _tick in 90:
+		s.sim.tick_once(s.registry,hero.cell,1.0/60.0)
+		s.after_tick()
+		request = s.take_dialogue_request()
+		if not request.is_empty(): break
+	if not expect(request.get("owner_id") == percy.id, "Percy owns the live dialogue request"): return
+	var opened: Dictionary = dlg.open(request["handle"])
+	s._after_talk_tick()
 	if not expect(opened.ok and opened.choices.size() == 1 and opened.choices[0].procedure == "eq_31",
 			"Percy introduces the original pirate fight: " + opened.error): return
 	var original := s.snapshot()
