@@ -8405,16 +8405,18 @@ func _has_trade_service(type: int, runtime: Dictionary) -> bool:
 	var services := int(runtime.get("flags512", 0)) & 0x7000
 	if services != 0:
 		return (services & 0x2000) != 0
-	if type != 692 or not campaign.is_empty() or runtime.get("origin") != "authored" \
-			or int(runtime.get("source_offset", -1)) < 0:
+	var trader_type := 692 if campaign.is_empty() else 239
+	if type != trader_type or (not campaign.is_empty() and not quest_log._owns_glorb_source()) \
+			or runtime.get("origin") != "authored" or int(runtime.get("source_offset", -1)) < 0:
 		return false
 	var tags: Array = runtime.get("creation_tags", [])
-	if tags.size() != 5 or tags[0] != [1, "NON_UNIQUE"] or tags[1] != [2, 692] \
+	if tags.size() != 5 or tags[0] != [1, "NON_UNIQUE"] or tags[1] != [2, trader_type] \
 			or tags[2] != [36, 0] or tags[3][0] != 4 or not tags[3][1] is Vector3i:
 		return false
 	if not _ordinary_trader_catalog_read:
 		_ordinary_trader_catalog_read = true
-		var source := Sacred.Pak.resolve(install.path_join("bin/merc.bin"))
+		var catalog := "bin/merc.bin" if campaign.is_empty() else "bin/addon/merc.bin"
+		var source := Sacred.Pak.resolve(install.path_join(catalog))
 		for row: Vector3i in Merchants.decode(FileAccess.get_file_as_bytes(source)):
 			if row.z == 0: _ordinary_trader_cells[Vector2i(row.x, row.y)] = true
 	# Resolve stock service at its authored placement, not the NPC's wandered position.

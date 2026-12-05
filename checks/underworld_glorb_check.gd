@@ -480,7 +480,52 @@ func _check_vilya_stale_follow(s: GameSession, hero: ActorState, vilya: ActorSta
 	expect(reason.is_empty() and s.snapshot() == before, "restore after testing the ordinary follow leash: " + reason)
 
 
+func _check_underworld_healing_merchant(s: GameSession) -> bool:
+	var before := s.snapshot()
+	var dlg := s.dialogue_runtime
+	var visit := s.enter_sector(Vector2i(17, 14), dlg.table, dlg.code)
+	if not expect(visit.ok, "the original Underworld market sector enters: " + str(visit.get("error"))): return false
+	var merchant: ActorState
+	for actor_id: int in s.registry.ids():
+		var actor := s.registry.get_actor(actor_id)
+		if actor.native_type == 239 and actor.native_runtime.get("source_offset") == 663128:
+			merchant = actor
+			break
+	if not expect(merchant != null, "the original market sector births the Underworld trader"): return false
+	var hero := s.registry.get_actor(s.player_id)
+	hero.native_movement.bind_native_position(merchant.native_movement.world_position, hero.facing)
+	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+	hero.support_ref = merchant.support_ref
+	hero.support_layer = merchant.support_layer
+	s._stamp_native_cell(hero)
+	var reason := s.open_merchant(merchant.id)
+	if not expect(reason.is_empty(), "the authored Underworld trader opens stock: " + reason): return false
+	var potion: ItemInstances.Instance
+	for item: ItemInstances.Instance in s.items.all_instances():
+		if item.owner_id == merchant.id and item.definition_id in GameSession.HUD_POTIONS[0]:
+			potion = item
+			break
+	if not expect(potion != null, "the stock market offers original healing"): return false
+	var id := potion.instance_id
+	var price := s.merchant_price(merchant.id, id, true)
+	var quoted := s.snapshot()
+	if not expect(price > 0 and not s.merchant_checkout(merchant.id, id, true, price + 1).is_empty()
+			and s.snapshot() == quoted, "a stale Underworld quote changes neither owner nor gold"): return false
+	var gold := s.hero_gold
+	reason = s.merchant_checkout(merchant.id, id, true, price)
+	if not expect(reason.is_empty() and s.hero_gold == gold - price
+			and s.items.instance(id).owner_id == hero.id,
+			"buying stock healing moves one item and debits its exact quote: " + reason): return false
+	var purchased := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(purchased, "", true, true)))
+	if not expect(reason.is_empty() and s.snapshot() == purchased,
+			"cold load preserves the purchased healing item and original stock owner: " + reason): return false
+	return expect(s.restore(JSON.parse_string(JSON.stringify(before, "", true, true))).is_empty(),
+			"restore the ordinary party before the separate prison fixture")
+
+
 func _check_prutuk_door(s: GameSession) -> void:
+	if not _check_underworld_healing_merchant(s): return
 	var dlg := s.dialogue_runtime
 	s.sim.interior._items = s._native_items
 	s.sim.interior._creatures = s._native_creatures
