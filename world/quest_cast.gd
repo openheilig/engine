@@ -670,10 +670,12 @@ func _base_trigger_record(args: Array, offset: int) -> Dictionary:
 		var upper: Vector2i = places[label + "_ur"]
 		a = Vector3i(lower.x, lower.y, 0)
 		b = Vector3i(upper.x, upper.y, 0)
-	elif offset == 66686:
-		if not _owns_glorb_source() or args != [[1,MINE_EXIT],[4,Vector3i(1167,4230,0)]] \
-				or _base_trigger_procedure(MINE_EXIT).get("offset") != 66769: return {}
-		a = Vector3i(1167,4230,0)
+	elif offset in [66686,76055]:
+		var navigator := offset == 76055
+		var label := "trg_hq_33a" if navigator else MINE_EXIT
+		a = Vector3i(3039,5148,0) if navigator else Vector3i(1167,4230,0)
+		if not _owns_glorb_source() or args != [[1,label],[4,a]] \
+				or _base_trigger_procedure(label).get("offset") != (76103 if navigator else 66769): return {}
 		b = a
 	elif offset in [70450,70639]:
 		var name := "tp_dimgate_2a" if offset == 70639 else "tp_dimgate_2b"
@@ -4345,13 +4347,17 @@ func validate_script_record(record: Dictionary) -> bool:
 			if plan.is_empty(): return false
 			record["follow_plan"] = plan
 			return true
-		if record.get("offset") == 67817:
-			var prisoner := entry("res:17807")
-			if not _owns_glorb_source() or dialogue.current_quest != 23 or not is_running(23) \
-					or dialogue.active_definition != "dlg_prutuk_hq_23" or record["length"] != 20 \
-					or args != [[1,"res:17807"],[10,0],[75,0]] or dialogue.owner_id != prisoner.get("actor_id", 0):
+		if record.get("offset") in [67817,75997]:
+			var navigator: bool = record["offset"] == 75997
+			var quest := 33 if navigator else 23
+			var handle := "res:17818" if navigator else "res:17807"
+			var definition := "dlg_wilfotony_hq_33c" if navigator else "dlg_prutuk_hq_23"
+			if not _owns_glorb_source() or dialogue.current_quest != quest or not is_running(quest) \
+					or dialogue.active_definition != definition or record["length"] != 20 \
+					or args != [[1,handle],[10,0],[55 if navigator else 75,0]] \
+					or dialogue.owner_id != entry(handle).get("actor_id",0):
 				return false
-			var plan: Dictionary = session._prepare_companion_recruitment(dialogue.owner_id, 368)
+			var plan: Dictionary = session._prepare_companion_recruitment(dialogue.owner_id, 357 if navigator else 368)
 			if plan.is_empty(): return false
 			record["follow_plan"] = plan
 			return true

@@ -1094,7 +1094,44 @@ func _check_free_navigator(s: GameSession, crab_id: int, navigator_id: int) -> v
 	reason = s.restore(JSON.parse_string(JSON.stringify(freed, "", true, true)))
 	if not expect(reason.is_empty() and s.snapshot() == freed, "cold load retains the opened rescue dialogue: " + reason): return
 	s._consume_native_death(s.registry.get_actor(crab_id), s.registry.get_actor(s.player_id))
-	expect(s.snapshot() == freed, "the spent queen does not replay the rescue")
+	if not expect(s.snapshot() == freed, "the spent queen does not replay the rescue"): return
+	_check_navigator_escort(s, navigator_id)
+
+
+func _check_navigator_escort(s: GameSession, navigator_id: int) -> void:
+	var dlg := s.dialogue_runtime
+	var cast := s.quest_log
+	var navigator := s.registry.get_actor(navigator_id)
+	var hero := s.registry.get_actor(s.player_id)
+	var entered := s.enter_sector(Vector2i(46,81), dlg.table, dlg.code)
+	if not expect(entered.ok, "the navigator's original sector supplies the level limit: " + str(entered.get("error"))): return
+	var party: PackedInt32Array = hero.native_runtime["relations924"].duplicate()
+	var before := s.snapshot()
+	var opcode: int = dlg.code.decode_u16(76055)
+	dlg.code.encode_u16(76055, 0xffff)
+	var refused: Dictionary = dlg.choose(0, dlg.revision)
+	dlg.code.encode_u16(76055, opcode)
+	if not expect(not refused.ok and s.snapshot() == before,
+			"an invalid escort threshold refuses before changing the party or original reply"): return
+	var accepted: Dictionary = dlg.choose(0, dlg.revision)
+	party.append(navigator.native_reference)
+	if not expect(accepted.ok and hero.native_runtime["relations924"] == party
+			and navigator.native_runtime["owner_ref"] == hero.native_reference
+			and (int(navigator.native_runtime["flags500"]) & 0x104) == 4 \
+			and cast.quest_targets[33].get("cell") == Vector2i(3039,5149),
+			"the navigator joins the original party and marks the authored escort rendezvous: " + accepted.error): return
+	var escort := s.snapshot()
+	var reason := s.restore(JSON.parse_string(JSON.stringify(escort, "", true, true)))
+	if not expect(reason.is_empty() and s.snapshot() == escort, "cold load retains the same escorted navigator: " + reason): return
+	hero = s.registry.get_actor(s.player_id)
+	var point := Vector2i(3039,5148)
+	hero.native_movement.bind_native_position(Movement.cell_center(point),hero.facing)
+	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+	s._stamp_native_cell(hero)
+	reason = cast.enter_runtime_base_trigger(point,0,hero.id)
+	expect(reason.is_empty() and cast.quest_targets[33].get("handle") == "res:17816"
+		and cast.entry("res:17816").get("dialogue") == dlg.definition_index("dlg_pottypercy_hq_33b"),
+		"the original escort threshold points back to the same Percy and his final reply: " + reason)
 
 
 func _check_prutuk_door_two(s: GameSession) -> void:

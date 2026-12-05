@@ -737,7 +737,7 @@ func decode(code: PackedByteArray, offset: int, length: int) -> Array[Dictionary
 				OP_CREATE_OBJECT, OP_OBJECT_STATE, OP_TRIGGER_STATE, OP_MOUSEOVER] \
 				or op == OP_ACTOR_WAIT \
 				or (op == OP_NPC_GOTO and p == 1718575) \
-				or (op == OP_SET_NPC_STATE and p in [63607, 63644, 68120, 71305, 73250, 471032, 471091]),
+				or (op == OP_SET_NPC_STATE and p in [63607, 63644, 68120, 71305, 73250, 75997, 471032, 471091]),
 				op == OP_CREATE_NPC, op == OP_MAKE_GROUP)
 		if args == null:
 			return []
@@ -1076,7 +1076,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 				return host.session.commit_region19_morph(rec["region19_morph"])
 			if rec.has("follow_plan"):
 				if not host.session._commit_companion_recruitment(rec["follow_plan"]): return false
-				return host.npc_state(a.slice(0,2)) if rec.get("offset") == 67817 else true
+				return host.npc_state(a.slice(0,2)) if rec.get("offset") in [67817,75997] else true
 			if rec.has("stable_plan"):
 				return host.commit_scripted_stable(rec["stable_plan"])
 			return host.npc_state(a)

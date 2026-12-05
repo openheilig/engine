@@ -6088,7 +6088,7 @@ func _prepare_companion_recruitment(actor_id: int, type: int) -> Dictionary:
 	if (high <= 0 and type != 679) or level <= 0: return {}
 	var inputs := _profile_inputs(actor, equipment)
 	inputs["owner_ref"] = hero.native_reference
-	inputs["flags500"] = (int(inputs["flags500"]) & 0xeff62000) | (4 if type in [83,679] else 0x100)
+	inputs["flags500"] = (int(inputs["flags500"]) & 0xeff62000) | (4 if type in [83,357,679] else 0x100)
 	inputs["level"] = level
 	var profile := ActorStats.native_profile(_native_creatures, actor.native_type, level,
 		_native_balance, ambient.difficulty, equipment["equipped"], inputs)
@@ -7657,7 +7657,9 @@ func _before_actor_tick(actor_id: int) -> void:
 		return
 	if int(actor.native_runtime.get("owner_ref", 0)) != 0 and (
 			((actor.native_type == 83 or (actor.native_type == 679 and actor.native_runtime.get("source_offset") == 1701594 \
-				and quest_log.owns_class_opening("type_npc_vampirelady"))) and (int(actor.native_runtime["flags500"]) & 0x104) == 4)
+				and quest_log.owns_class_opening("type_npc_vampirelady")) \
+				or (actor.native_type == 357 and actor.native_runtime.get("source_offset") == 76485 \
+					and quest_log._owns_glorb_source())) and (int(actor.native_runtime["flags500"]) & 0x104) == 4)
 			or ((actor.native_type == 224 and actor.native_runtime.get("handle") == "res:17790" \
 				or actor.native_type == 368 and actor.native_runtime.get("handle") == "res:17807") \
 				and (int(actor.native_runtime["flags500"]) & 0x104) == 0x100)):
@@ -10454,19 +10456,25 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 	for actor_id: int in actor_runtime:
 		var member: Dictionary = actor_runtime[actor_id]
 		var type := int(member.get("source_type", 0))
-		if type not in [83,224,368,679]: continue
+		if type not in [83,224,357,368,679]: continue
 		var handle: Variant = member.get("handle")
 		var owned := int(member.get("owner_ref", 0)) != 0
 		var in_party: bool = relations is PackedInt32Array and relations.has(member["reference"])
 		if not owned and not in_party: continue
 		var primary := type in [224,368]
 		var expected_handle := "res:17433" if type == 679 else ("res:17807" if type == 368 else ("res:17790" if primary else "Res:18103"))
+		if type == 357: expected_handle = "res:17818"
 		var required := 24 if type == 368 else 22
 		if not handle is String or handle.nocasecmp_to(expected_handle) != 0 \
 				or member["owner_ref"] != leader_ref or (int(member["flags500"]) & 0x104) != (0x100 if primary else 4) \
 				or not in_party or (primary and (not quest_log._owns_glorb_source() \
 					or not snap["quest_entered"].any(func(q): return q == required))):
 			return "saved companion lost its registered hero relation"
+		if type == 357 and (member["source_offset"] != 76485 or not quest_log._owns_glorb_source() \
+				or not snap["quest_entered"].any(func(q): return q == 33) \
+				or not snap["dialogue"] is Dictionary or not snap["dialogue"].get("completed") is Array \
+				or snap["dialogue"]["completed"].any(func(q): return q == 33)):
+			return "saved navigator lost his active authored escort"
 		if type == 679 and (member["source_offset"] != 1701594 or not quest_log.owns_class_opening("type_npc_vampirelady") \
 				or not snap["quest_entered"].any(func(q): return q == 10)):
 			return "saved novice lost the Vampiress Quest 10 recruitment"
