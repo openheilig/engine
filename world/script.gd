@@ -737,7 +737,7 @@ func decode(code: PackedByteArray, offset: int, length: int) -> Array[Dictionary
 				OP_CREATE_OBJECT, OP_OBJECT_STATE, OP_TRIGGER_STATE, OP_MOUSEOVER] \
 				or op == OP_ACTOR_WAIT \
 				or (op == OP_NPC_GOTO and p == 1718575) \
-				or (op == OP_SET_NPC_STATE and p in [63607, 63644, 68120, 471032, 471091]),
+				or (op == OP_SET_NPC_STATE and p in [63607, 63644, 68120, 71305, 73250, 471032, 471091]),
 				op == OP_CREATE_NPC, op == OP_MAKE_GROUP)
 		if args == null:
 			return []
@@ -1023,7 +1023,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 		OP_GROUP_DEAD:
 			return host.group_dead(rec, int(rec["group_dead_stop"])) >= 0
 		OP_OBJECT_STATE:
-			if rec.get("offset") == 64400: return host.close_chapter_portal(rec, true)
+			if rec.get("offset") in [64400,71826]: return host.close_chapter_portal(rec, true)
 			if rec.get("offset") in [67456,67279,68095,73138]: return host.set_prutuk_door(rec, true)
 			if rec.get("offset") in [512446, 508861]: return host.set_region22_door_state(rec, true)
 			return host.set_script_object_state(a, true)
@@ -1038,6 +1038,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 		OP_NPC_GOTO:
 			if rec["offset"] == 1718575:
 				return host.daemon_empty_goto(rec)
+			if rec["offset"] == 71359: return host.chapter_two_vilya_goto(rec, true)
 			# (string handle, VARIANT cell). The cell is the (x, y, z) triple;
 			# z is 0 on every record read so far and is dropped HERE rather than
 			# in the parser, so the tag's real width stays visible above.
@@ -1069,6 +1070,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 			if rec.get("offset") in [63607, 63644]:
 				return host.quest14_npc_state(rec, true)
 			if rec.get("offset") == 68120: return host.prutuk_release_dialogue(rec, true)
+			if rec.get("offset") in [71305, 73250]: return host.chapter_two_vilya_state(rec, true)
 			if rec.has("region19_morph"):
 				return host.session.commit_region19_morph(rec["region19_morph"])
 			if rec.has("follow_plan"):
@@ -1146,6 +1148,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 			if rec.get("offset") == 57855: return host.teleport_ritual_hero(rec, true)
 			if rec.get("offset") == 62511: return host.teleport_mine_hero(rec, true)
 			if rec.get("offset") in [65151,66444,66582]: return host.teleport_chapter_return(rec, true)
+			if rec.get("offset") in [71757,72688]: return host.chapter_two_vilya_warp(rec, true)
 			if rec.get("offset") == 66769: return host.teleport_mine_exit(rec, true)
 			if rec.get("offset") in [70349,70372,70413,73403]: return host.teleport_chapter_two_party(rec, true)
 			if rec.get("offset") == 1700648: return host.daemon_opening_warp(rec,true)
@@ -1153,7 +1156,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 				return host.teleport_stargate_hero(rec, true)
 			return host.script_teleport(a)
 		OP_ATTACK:
-			if rec.get("offset") in [66169,66223,66341]: return host.valor_throne_transfer(rec, true)
+			if rec.get("offset") in [66169,66223,66341,71898,73558]: return host.valor_throne_transfer(rec, true)
 			if a == QuestCast.DEMON_METEOR and (host.script_mode & 1) != 0:
 				return host.queue_demon_meteor(true)
 			if rec.get("offset") == 471116:
@@ -1183,7 +1186,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 			return host.delete_calendar_timer(int(a[0][1]))
 		OP_CAST_EFFECT:
 			if rec.get("offset") == 1701014: return host.daemon_opening_pulse(rec,true)
-			if QuestCast.ChapterOne.pulse_cell(rec.get("offset", -1)) != Vector2i.ZERO:
+			if QuestCast.is_chapter_pulse(rec.get("offset", -1)):
 				return host.chapter_pulse(rec, true)
 			if a.size() == 5: return host.ritual_ground_effect(a, true)
 			return host.queue_ritual_effect(a, true)

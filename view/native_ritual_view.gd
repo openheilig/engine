@@ -132,9 +132,9 @@ func sync(view: SectorView, rows: Array, barriers: Dictionary, models: Sacred.Mo
 				effect_type = 1181
 			elif handle == MINE_EXIT:
 				effect_type = 1180
-			elif handle.begins_with(DUST_PREFIX):
+			elif handle.begins_with(DUST_PREFIX) or QuestCast.second_dust_handle(handle):
 				effect_type = 918
-				dust_id = row.get("subtype", handle.substr(DUST_PREFIX.length()).to_int())
+				dust_id = row.get("subtype", handle.substr(handle.rfind("_") + 1).to_int())
 			else:
 				effect_type = QuestCast.MINE_EFFECTS.get(handle, 854)
 		else:

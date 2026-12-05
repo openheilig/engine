@@ -30,7 +30,10 @@ boundaries, 17 barriers, companion transport and re-entry after save/load.
 Tuktuk's death starts Quest 25. Taking Ceriri's glyph opens the original
 portal to Quest 26. The mounted test cold-loads that arrival without
 replacing the first Sakkara's corpse or duplicating the second Sakkara's
-glyph. Taking that glyph arms the closing trigger; the cutscene is not verified.
+glyph. Both Vilya party choices and both Prutuk replies reach the closing
+scene. The check reloads between its four timer callbacks, rejects a bad
+final update without changing the scene, and verifies that Valor's reply
+starts Quest 31 with Percy and three other pirates.
 The ordinary Dwarf route accepted Jaraduk's Quest 13 reply, cold-loaded that
 save, then chose the solo route at Gargaduk. Walking to the main mine closed
 Quest 13 and started Quest 14. The Dwarf opened eight mine passage doors by
@@ -47,18 +50,24 @@ it. Both original Prutuk replies started Quest 24 from the same cold save.
 The recruit branch reached the trap alive, installed its 17 barriers and
 landed with the same Vilya and Prutuk. The Dwarf defeated Tuktuk and Ceriri
 with ordinary attacks, collected Ceriri's glyph, and used the gate to
-Quest 26. After restarting there, the Dwarf defeated the second Sakkara
-and took his glyph. The Chapter Two closing scene remains unverified.
+Quest 26. After restarting there, the Dwarf defeated the second Sakkara,
+took his glyph and walked onto the closing rectangle. Vilya left the party;
+the same Prutuk stayed. The four timers closed the gate and brought Valor.
+After a cold load, the Dwarf acknowledged Valor's original reply and saved
+with Quest 31 active and Potty Percy on the compass. Travel to Percy is not
+verified.
 
 On Linux, ordinary inputs took the Seraphim from Porto to Treville. The
 `SergantTreville41` reply completed Quest 22 and pointed Quest 43 at Wilbur.
 After a cold load, speaking to Treville again offered `ok40` and left the
 completion journal entry and class rune counts at one each.
 The Seraphim saved alive inside Wilbur's encounter and the original champion
-appeared. On the winged Seraphim route, clicking a roadside well restored
-HP from 25 to 154. Defeating the champion, recruiting Wilbur and reaching the
-court remain unverified. On the OPPO CPH2791 (Mobile/Vulkan), touch
-started Bronze Seraphim and Dwarf campaigns, and the Dwarf crossed the ritual
+appeared. Clicking a roadside well restored HP from 25 to 154. The winged
+Seraphim sold a spare weapon and bought healing from the original merchant,
+then reached the champion with a hammer and 219 HP. The hammer brought the
+champion to 149 HP before the hero died. Defeating the champion, recruiting
+Wilbur and reaching the court remain unverified. On the OPPO CPH2791
+(Mobile/Vulkan), touch started Bronze Seraphim and Dwarf campaigns. The Dwarf crossed the ritual
 portal and saved alive in Quest 11. A Porto save made the Linux → Android →
 Linux round trip with quest flags, gold and all four hero-owned item records
 intact. A Quest 26 checkpoint also made that round trip, preserving quest

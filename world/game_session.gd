@@ -4910,11 +4910,13 @@ func after_tick() -> void:
 			for label: String in ritual_objects:
 				var object: Dictionary = ritual_objects[label]
 				object["age"] += sim.last_elapsed
-				if label == QuestCast.ChapterOne.PORTAL and object.get("closed", false):
+				if label in [QuestCast.ChapterOne.PORTAL,QuestCast.SECOND_DOWN_GATE] and object.get("closed", false):
 					# 84B7646 subtracts accumulated age on each update, not only dt.
 					object["scale"] = maxf(0.0, float(object["scale"]) - 0.25 * float(object["age"]))
 			if float(ritual_objects.get("chapter15_dust_10", {}).get("age", 0.0)) >= QuestCast.ChapterOne.DUST_END_AT:
 				for index in range(10,16): ritual_objects.erase(QuestCast.ChapterOne.dust_handle(index))
+			if float(ritual_objects.get(QuestCast.SECOND_DUST_PREFIX + "10", {}).get("age", 0.0)) >= QuestCast.ChapterOne.DUST_END_AT:
+				for index in range(10,16): ritual_objects.erase(QuestCast.SECOND_DUST_PREFIX + str(index))
 	_after_talk_tick()
 	if game_active:
 		_complete_mount_approach()
@@ -5424,9 +5426,7 @@ func restore(snap: Dictionary) -> String:
 	# (the same path an equipment change takes); remaining starts at 0, ready.
 	for actor_id: int in registry.ids():
 		var actor := registry.get_actor(actor_id)
-		# Older schema-17 writers attached every authored birth, even remote Valor.
-		if actor.native_runtime.get("source_listener8") == 0x80 and _remote_valor_birth(actor, p):
-			actor.native_runtime["source_listener8"] = 0
+		sync_remote_valor_listener(actor, p)
 		var arts: Variant = actor.native_runtime.get("combat_arts") if actor != null else null
 		if arts is Array and arts.any(func(art: Dictionary) -> bool: return not art.has("remaining")):
 			actor.native_profile_revision = -1
@@ -6761,8 +6761,7 @@ func _commit_source_entry(entry: Dictionary, selected: bool, plan: Dictionary) -
 	registry._next_id = actor.id + 1
 	# 81126xx publishes the source object before registering its cListener.
 	actor.native_runtime["source_listener8"] = 0x80
-	if _remote_valor_birth(actor, registry.get_actor(player_id)):
-		actor.native_runtime["source_listener8"] = 0
+	sync_remote_valor_listener(actor, registry.get_actor(player_id))
 	_register_source_group(int(declaration["group"]), actor.native_reference)
 	items = plan["items"]
 	ambient.rng_state = int(plan["rng_state"])
@@ -6790,14 +6789,17 @@ func _commit_source_entry(entry: Dictionary, selected: bool, plan: Dictionary) -
 	return ""
 
 
-## 8283856 leaves a creature born outside loaded sectors detached.
-func _remote_valor_birth(actor: ActorState, hero: ActorState) -> bool:
+## 8283856 leaves a named actor detached when its placement is outside loaded sectors.
+func sync_remote_valor_listener(actor: ActorState, hero: ActorState) -> void:
 	var runtime := actor.native_runtime
-	return campaign == "underworld" and actor.native_type == 223 and runtime.get("origin") == "authored" \
-		and runtime.get("source_offset") == 59173 and runtime.get("handle") == "res:17793" \
-		and not runtime.has(PositionedTeleport.ACTION) and actor.native_movement.positioned \
-		and Movement.native_cell(actor.native_movement.world_position) == Vector2i(2320, 1942) \
-		and hero != null and actor.cell.distance_squared_to(hero.cell) > Sim.R_LOAD * Sim.R_LOAD
+	if campaign != "underworld" or actor.native_type != 223 or runtime.get("source_listener8") != 0x80 \
+			or runtime.get("origin") != "authored" or runtime.get("source_offset") != 59173 \
+			or runtime.get("handle") != "res:17793" or not actor.native_movement.positioned \
+			or hero == null or actor.cell.distance_squared_to(hero.cell) <= Sim.R_LOAD * Sim.R_LOAD:
+		return
+	var cell := Movement.native_cell(actor.native_movement.world_position)
+	if cell == Vector2i(2320,1942) or (cell == Vector2i(2319,1941) and actor.support_ref == 519840):
+		runtime["source_listener8"] = 0
 
 
 ## Original listener byte+8, bit 0x80 (83CF22C). Older saves lack evidence
@@ -7526,6 +7528,7 @@ func observe_authored_listener(actor: ActorState) -> void:
 	if _native_alive(actor) and actor.native_runtime.get("origin") == "authored" \
 			and (actor.native_flags & 0x10) == 0:
 		actor.native_runtime["source_listener8"] = 0x80
+		sync_remote_valor_listener(actor, registry.get_actor(player_id))
 
 
 func _set_authored_sector_listeners(sector: Vector2i, active: bool) -> void:
@@ -9908,7 +9911,7 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 	if state["context"].has("script_ritual_barriers"):
 		var barriers: Variant = state["context"]["script_ritual_barriers"]
 		if not barriers is Dictionary \
-				or barriers.size() > QuestCast.RITUAL_BARRIERS.size() + QuestCast.MINE_EFFECTS.size() + 25:
+				or barriers.size() > QuestCast.RITUAL_BARRIERS.size() + QuestCast.MINE_EFFECTS.size() + 32:
 			return "saved ritual barriers are malformed"
 		for label: Variant in barriers:
 			var class_cell := quest_log.opening_barrier_cell(label) if label is String else QuestCast.NO_CELL
@@ -9922,17 +9925,21 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 					return "saved class opening barrier lost its authored placement"
 				continue
 			var second_gate: bool = label == QuestCast.SECOND_DOWN_GATE
+			var second_dust: bool = label is String and QuestCast.second_dust_handle(label)
 			var chapter_raw := QuestCast.SECOND_DOWN_GATE_RAW if second_gate else \
-				(QuestCast.ChapterOne.effect_raw(label) if label is String else Vector2i.ZERO)
+				(QuestCast.SECOND_DUST_RAW if second_dust else (QuestCast.ChapterOne.effect_raw(label) if label is String else Vector2i.ZERO))
 			if chapter_raw != Vector2i.ZERO:
 				var effect: Variant = barriers[label]
 				var chapter_keys := ["ref","raw","support","layer","age"]
-				var portal: bool = label == QuestCast.ChapterOne.PORTAL
-				var sector := (QuestCast.SECOND_DOWN_GATE_CELL if second_gate else QuestCast.ChapterOne.PORTAL_CELL) / Sacred.SECT
+				var portal: bool = label == QuestCast.ChapterOne.PORTAL or second_gate
+				var sector := (QuestCast.SECOND_DOWN_GATE_CELL if second_gate or second_dust else QuestCast.ChapterOne.PORTAL_CELL) / Sacred.SECT
 				var visited: Array = snap["sector_lifecycle"]["visited"]
 				var found := visited.has([sector.x, sector.y]) or visited.has([float(sector.x), float(sector.y)])
 				if not quest_log._owns_glorb_source() or not effect is Dictionary or not found:
 					return "saved chapter effect lost its source sector or profile"
+				if second_dust and (not snap["quest_entered"].any(func(q): return q == 26) \
+						or not barriers.has(QuestCast.SECOND_DOWN_GATE)):
+					return "saved Chapter Two dust lacks its original portal and quest"
 				var effect_age: Variant = effect.get("age")
 				if not effect_age is float or not is_finite(effect_age) or effect_age < 0.0 or effect_age > 1.0e9:
 					return "saved chapter effect has invalid elapsed time"
@@ -9942,7 +9949,7 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 					var close_age: Variant = effect.get("close_age")
 					if not effect["closed"] is bool or not effect["closed"] or not scale is float or not is_finite(scale) or scale < 0.0 or scale > 1.0 \
 							or not close_age is float or not is_finite(close_age) or close_age < 0.0 or close_age > effect_age \
-							or not snap["quest_entered"].any(func(q): return q == 21 or q == 21.0):
+							or not snap["quest_entered"].any(func(q): return q == (26 if second_gate else 21)):
 						return "saved downward portal closed before the Chapter 2 arrival or has invalid fade"
 				if not SaveState._keys(effect,chapter_keys) or not _save_integer(effect["ref"],17,int(state["next_reference"])-1) \
 						or effect["raw"] != chapter_raw or effect["support"] != 0 or effect["layer"] != 0:
@@ -10007,6 +10014,17 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 						or row.get("selector") != 0 or not row.get("age") is float or row["age"] >= 255.0/104.0:
 					return "saved Daemon opening pulse differs from its source"
 				effect_keys.append("rgb")
+			elif row.has("chapter_two_pulse"):
+				var offset: Variant = row["chapter_two_pulse"]
+				var cell := QuestCast.second_pulse_cell(offset) if offset is int else Vector2i.ZERO
+				var expected_rgb := 255 if offset == 71872 else 0xff0000
+				if not quest_log._owns_glorb_source() or not snap["quest_entered"].any(func(q): return q == 26) \
+						or row.get("rgb") != expected_rgb or row.get("selector") != 0 \
+						or row.get("support") != 0 or row.get("layer") != 0 \
+						or (cell == Vector2i.ZERO and offset != 72622) \
+						or (offset != 72622 and row.get("raw") != Movement.cell_center(cell)):
+					return "saved Chapter Two pulse lost its original color or placement"
+				effect_keys.append_array(["rgb","chapter_two_pulse"])
 			elif row.has("rgb"):
 				if not quest_log._owns_glorb_source() or row.get("rgb") != QuestCast.ChapterOne.PULSE_RGB \
 						or row.get("selector") != 0 or not QuestCast.ChapterOne.owns_pulse(row.get("raw")):
@@ -10131,6 +10149,10 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 			if timer["id"] in [1501,1502,1503,1504] or timer["procedure"].begins_with("timer_hq_150"):
 				if not quest_log._owns_glorb_source() or not QuestCast.ChapterOne.timer_matches(timer["id"],timer["delay"],timer["procedure"]):
 					return "saved Chapter 1 timer lost its ID, delay or source procedure"
+			if timer["id"] in [2601,2602,2603,2604] or timer["procedure"].begins_with("timer_hq_260"):
+				if not quest_log._owns_glorb_source() or not snap["quest_entered"].any(func(q): return q == 26) \
+						or not QuestCast.second_timer_matches(timer["id"],timer["delay"],timer["procedure"]):
+					return "saved Chapter Two timer lost its ID, delay or source procedure"
 			seen[timer["id"]] = true
 	if state["context"].has("runtime_base_triggers") \
 			and not quest_log.validate_runtime_base_triggers(state["context"]["runtime_base_triggers"]):
@@ -10149,7 +10171,7 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 	var references := {}
 	var scripted_effects: Dictionary = state["context"].get("script_ritual_barriers", {})
 	for label: String in scripted_effects:
-		if label != QuestCast.MINE_EXIT and label != QuestCast.SECOND_DOWN_GATE \
+		if label != QuestCast.MINE_EXIT and label != QuestCast.SECOND_DOWN_GATE and not QuestCast.second_dust_handle(label) \
 				and not QuestCast.MINE_EFFECTS.has(label) and QuestCast.ChapterOne.effect_raw(label) == Vector2i.ZERO \
 				and quest_log.opening_barrier_cell(label) == QuestCast.NO_CELL and QuestCast.tuktuk_barrier_cell(label) == Vector3i.ZERO:
 			continue

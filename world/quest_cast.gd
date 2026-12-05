@@ -770,7 +770,9 @@ func source_event_uses_live_births(procedure: Dictionary) -> bool:
 			or (procedure.get("name") == "OMO-1tp_dimgate_2a" and procedure.get("quest") == -1 \
 			and procedure.get("offset") == 70441 and procedure.get("length") == 64) \
 			or (procedure.get("name") == SECOND_SAKKARA_DEATH and procedure.get("quest") == 26 \
-			and procedure.get("offset") == 72954 and procedure.get("length") == 79)
+			and procedure.get("offset") == 72954 and procedure.get("length") == 79) \
+			or (procedure.get("name") == "OMO26start_anim_hq_26" and procedure.get("quest") == 26 \
+			and procedure.get("offset") == 73104 and procedure.get("length") == 184)
 	if session == null or not session.campaign.is_empty() or session.start_class != GameSession.START_CLASS:
 		return false
 	if procedure.get("name") == "OMO5002Hinterhalt5002":
@@ -2760,6 +2762,41 @@ const ChapterOne := preload("res://world/chapter_one.gd")
 const SECOND_DOWN_GATE := "hellgate_down2"
 const SECOND_DOWN_GATE_CELL := Vector2i(2541, 3564)
 const SECOND_DOWN_GATE_RAW := Vector2i(136398, 191299)
+const SECOND_DUST_RAW := Vector2i(136156, 191042)
+const SECOND_DUST_PREFIX := "chapter26_dust_"
+const SECOND_TIMER_OFFSET := 71617
+const SECOND_PULSE_CELLS := {
+	72084: [Vector2i(2539,3552),Vector2i(2538,3553),Vector2i(2540,3556),Vector2i(2532,3559),Vector2i(2532,3560),
+		Vector2i(2534,3561),Vector2i(2533,3562),Vector2i(2541,3555),Vector2i(2544,3558)],
+	72366: [Vector2i(2541,3561),Vector2i(2542,3561),Vector2i(2542,3563),Vector2i(2543,3562),
+		Vector2i(2540,3566),Vector2i(2539,3566),Vector2i(2538,3564),Vector2i(2537,3563)],
+}
+
+static func second_pulse_cell(offset: int) -> Vector2i:
+	if offset == 71872: return Vector2i(2540,3575)
+	if offset == 72662: return Vector2i(2543,3570)
+	if offset >= 72746: offset -= 380
+	for first: int in SECOND_PULSE_CELLS:
+		var delta := offset - first
+		var cells: Array = SECOND_PULSE_CELLS[first]
+		if delta >= 0 and delta < cells.size() * 26 and delta % 26 == 0: return cells[delta / 26]
+	return Vector2i.ZERO
+
+static func is_chapter_pulse(offset: int) -> bool:
+	return offset == 72622 or second_pulse_cell(offset) != Vector2i.ZERO or ChapterOne.pulse_cell(offset) != Vector2i.ZERO
+
+
+static func second_dust_index(offset: int) -> int:
+	var relative := offset - 71437
+	return 10 + relative / 30 if relative >= 0 and relative < 180 and relative % 30 == 0 else -1
+
+static func second_dust_handle(label: String) -> bool:
+	return label.begins_with(SECOND_DUST_PREFIX) and label.substr(SECOND_DUST_PREFIX.length()) in ["10","11","12","13","14","15"]
+
+static func second_timer_matches(id: int, delay: int, procedure: String) -> bool:
+	var index := id - 2601
+	return index >= 0 and index < 4 and delay == ChapterOne.TIMER_DELAYS[index] and procedure == "timer_hq_%d" % id
+
 const CHAPTER_PORTALS := {
 	ChapterOne.PORTAL_OFFSET: [ChapterOne.PORTAL, ChapterOne.PORTAL_CELL, ChapterOne.PORTAL_RAW],
 	1864194: [SECOND_DOWN_GATE, SECOND_DOWN_GATE_CELL, SECOND_DOWN_GATE_RAW],
@@ -2867,13 +2904,15 @@ func _mine_exit_object(args: Array, apply: bool) -> bool:
 	return true
 
 func valor_throne_transfer(record: Dictionary, apply: bool) -> bool:
-	if not _owns_glorb_source() or dialogue.current_quest != 21 or not is_running(21) \
-			or dialogue.active_definition != "dlg_valor_hq_21" or script_mode != 0 \
-			or record["length"] != 54: return false
+	var arriving: bool = record["offset"] == 71898
+	var quest := 26 if arriving or record["offset"] == 73558 else 21
+	if not _owns_glorb_source() or dialogue.current_quest != quest or not is_running(quest) \
+			or (not arriving and (dialogue.active_definition != "dlg_valor_hq_%d" % quest or script_mode != 0)) \
+			or record["length"] != (50 if arriving else 54): return false
 	var vilya: bool = record["offset"] == 66169
 	var handle := "res:17790" if vilya else "res:17793"
-	var name := "pos_vilya_thronsaal" if vilya else "pos_valor_thronsaal"
-	var signed_point := Vector2i(-2321,-1943) if vilya else Vector2i(-2320,-1942)
+	var name := "pos_valor_hq_26" if arriving else ("pos_vilya_thronsaal" if vilya else "pos_valor_thronsaal")
+	var signed_point := Vector2i(-2540,-3575) if arriving else (Vector2i(-2321,-1943) if vilya else Vector2i(-2320,-1942))
 	if record["args"] != [[1,handle],[4,name],[103,"ECS_TELEPORT"]] or positions.get(name) != signed_point:
 		return false
 	var actor: ActorState = session.registry.get_actor(int(entry(handle).get("actor_id", 0)))
@@ -2902,15 +2941,16 @@ func chapter_effect(args: Array, offset: int, apply: bool) -> bool:
 					[32,Vector3i(raw.x,raw.y,0)],[126,0]] or session._native_items.category_of(1181) != 12:
 			return false
 	else:
-		var index := ChapterOne.dust_index(offset)
-		if index < 0 or not is_running(15) \
-				or args != [[2,918],[3,index],[32,Vector3i(ChapterOne.DUST_RAW.x,ChapterOne.DUST_RAW.y,0)],[126,0]] \
+		var second := second_dust_index(offset) >= 0
+		var index := second_dust_index(offset) if second else ChapterOne.dust_index(offset)
+		raw = SECOND_DUST_RAW if second else ChapterOne.DUST_RAW
+		if index < 0 or not is_running(26 if second else 15) \
+				or args != [[2,918],[3,index],[32,Vector3i(raw.x,raw.y,0)],[126,0]] \
 				or session._native_items.category_of(918) != 12:
 			return false
-		label = ChapterOne.dust_handle(index)
-		raw = ChapterOne.DUST_RAW
+		label = SECOND_DUST_PREFIX + str(index) if second else ChapterOne.dust_handle(index)
 	var store: Dictionary = session.native_source_context.get("script_ritual_barriers", {})
-	if portal.is_empty() and not store.has(ChapterOne.PORTAL): return false
+	if portal.is_empty() and not store.has(SECOND_DOWN_GATE if second_dust_handle(label) else ChapterOne.PORTAL): return false
 	if store.has(label): return not portal.is_empty()
 	if not apply:
 		var births: Dictionary = _fill_admission[-1]["births"]
@@ -2922,10 +2962,12 @@ func chapter_effect(args: Array, offset: int, apply: bool) -> bool:
 	return true
 
 func close_chapter_portal(record: Dictionary, apply: bool) -> bool:
-	if not _owns_glorb_source() or not is_done(15) or record["length"] != 33 \
-			or record["args"] != [[1,"HELLGATE_DOWN1"],[60,Vector3i.ZERO]]:
+	var second: bool = record["offset"] == 71826
+	var label := SECOND_DOWN_GATE if second else ChapterOne.PORTAL
+	if not _owns_glorb_source() or (not is_running(26) if second else not is_done(15)) \
+			or record["length"] != 33 or record["args"] != [[1,label.to_upper()],[60,Vector3i.ZERO]]:
 		return false
-	var portal: Dictionary = session.native_source_context.get("script_ritual_barriers", {}).get(ChapterOne.PORTAL, {})
+	var portal: Dictionary = session.native_source_context.get("script_ritual_barriers", {}).get(label, {})
 	if portal.is_empty() or portal.get("closed", false): return false
 	if apply:
 		portal["closed"] = true
@@ -2934,6 +2976,9 @@ func close_chapter_portal(record: Dictionary, apply: bool) -> bool:
 	return true
 
 func chapter_pulse(record: Dictionary, apply: bool) -> bool:
+	var offset: int = record["offset"]
+	if offset == 72622 or second_pulse_cell(offset) != Vector2i.ZERO:
+		return chapter_two_pulse(record, apply)
 	var cell := ChapterOne.pulse_cell(record["offset"])
 	if not _owns_glorb_source() or not is_done(15) or cell == Vector2i.ZERO or record["length"] != 26 \
 			or record["args"] != [[11,cell.x],[11,cell.y],[1,""],[11,ChapterOne.PULSE_RGB],[11,5]]:
@@ -2943,6 +2988,42 @@ func chapter_pulse(record: Dictionary, apply: bool) -> bool:
 		effects.append({"ref":session._allocate_native_reference(), "raw":Movement.cell_center(cell),
 			"support":0, "layer":0, "age":0.0, "selector":0, "rgb":ChapterOne.PULSE_RGB})
 	return true
+
+func chapter_two_pulse(record: Dictionary, apply: bool) -> bool:
+	if not _owns_glorb_source() or dialogue.current_quest != 26 or not is_running(26): return false
+	var offset: int = record["offset"]
+	var cell := second_pulse_cell(offset)
+	var rgb := 255 if offset == 71872 else 0xff0000
+	var mode := 2 if offset == 71872 else (1 if offset in [72622,72662] else 5)
+	var raw := Movement.cell_center(cell)
+	if offset == 72622:
+		if record["length"] != 40 or record["args"] != [[11,-1],[11,-1],[1,"cpos:res:17790"],[11,rgb],[11,mode]]:
+			return false
+		var vilya: ActorState = session.registry.get_actor(int(entry("res:17790").get("actor_id",0)))
+		if not session._native_alive(vilya) or not vilya.native_movement.positioned or vilya.support_layer != 0:
+			return false
+		raw = vilya.native_movement.world_position
+	elif cell == Vector2i.ZERO or record["length"] != 26 \
+			or record["args"] != [[11,cell.x],[11,cell.y],[1,""],[11,rgb],[11,mode]]:
+		return false
+	if apply:
+		var effects: Array = session.native_source_context.get_or_add("script_cast_effect791", [])
+		effects.append({"ref":session._allocate_native_reference(), "raw":raw, "support":0, "layer":0,
+			"age":0.0, "selector":0, "rgb":rgb, "chapter_two_pulse":offset})
+	return true
+
+func chapter_two_vilya_warp(record: Dictionary, apply: bool) -> bool:
+	if not _owns_glorb_source() or dialogue.current_quest != 26 or not is_running(26) or record["length"] != 28:
+		return false
+	var far: bool = record["offset"] == 71757
+	var cell := Vector2i(346,1723) if far else Vector2i(2543,3570)
+	var expected: Variant = "vilya_1" if far else Vector3i(cell.x,cell.y,0)
+	if record["args"] != [[1,"res:17790"],[4,expected]] or (far and positions.get("vilya_1") != cell):
+		return false
+	var args := [[1,"res:17790"],[4,Vector3i(cell.x,cell.y,0)]]
+	return _immediate_npc_teleport(args, apply)
+
+
 
 func mine_effect_cell(handle: String, ceriri_gate := false) -> Vector2i:
 	if not _owns_glorb_source() or session._source_bootstrap == null: return NO_CELL
@@ -3230,7 +3311,7 @@ func create_script_object(args: Array, offset: int = -1) -> bool:
 	if offset in [1702793,1700781]: return _birth_daemon_chest(args,offset,true)
 	if offset == 66664: return _mine_exit_object(args, true)
 	if not _underworld_door_trigger(offset).is_empty(): return _birth_underworld_door(args, offset, true)
-	if offset in CHAPTER_PORTALS or ChapterOne.dust_index(offset) >= 0:
+	if offset in CHAPTER_PORTALS or ChapterOne.dust_index(offset) >= 0 or second_dust_index(offset) >= 0:
 		return chapter_effect(args, offset, true)
 	if offset in [63749, 63789, 70937]: return mine_effect(args, offset, true)
 	if args.size() == 3 and args[0] == [1, RITUAL_GATE]: return ritual_gate(args, true)
@@ -3868,10 +3949,54 @@ func play_sound(name: String) -> bool:
 	effects.append({"kind": "PlaySound", "name": name})
 	return true
 
+func chapter_two_vilya_state(record: Dictionary, apply: bool) -> bool:
+	var first: bool = record["offset"] == 71305
+	var args := [[1,"res:17790"],[57,0],[14,0],[116,0]] if first else [[1,"res:17790"],[57,0]]
+	if not _owns_glorb_source() or dialogue.current_quest != 26 or not is_running(26) \
+			or record["length"] != (18 if first else 16) or record["args"] != args:
+		return false
+	var hero: ActorState = session.registry.get_actor(session.player_id)
+	var vilya: ActorState = session.registry.get_actor(int(entry("res:17790").get("actor_id", 0)))
+	if not session._native_alive(vilya) or vilya.native_type != 224 or not session._native_alive(hero): return false
+	var owner: int = vilya.native_runtime["owner_ref"]
+	var party: PackedInt32Array = hero.native_runtime["relations924"]
+	var slot := party.find(vilya.native_reference)
+	if owner not in [0,hero.native_reference] or (slot >= 0) != (owner != 0): return false
+	if apply:
+		if slot >= 0:
+			party.remove_at(slot)
+			hero.native_runtime["relations924"] = party
+			vilya.native_runtime["owner_ref"] = 0
+			vilya.native_pursuit.clear()
+			session.cancel_attack(vilya.id)
+		var flags := int(vilya.native_runtime["flags500"]) & ~0x104
+		if first: flags = (flags & 0x06682304) | 0x08000000
+		vilya.native_runtime["flags500"] = flags
+		vilya.native_profile["flags500"] = flags
+	return true
+
+func chapter_two_vilya_goto(record: Dictionary, apply: bool) -> bool:
+	if not _owns_glorb_source() or dialogue.current_quest != 26 or not is_running(26) \
+			or record["length"] != 30 or record["args"] != [[1,"res:17790"],[4,"cpos:hero"]]:
+		return false
+	var hero: ActorState = session.registry.get_actor(session.player_id)
+	var vilya: ActorState = session.registry.get_actor(int(entry("res:17790").get("actor_id", 0)))
+	if not session._native_alive(vilya) or not session._native_alive(hero) or hero.support_layer != 0:
+		return false
+	if apply: npc_goto("res:17790", Movement.native_cell(hero.native_movement.world_position))
+	return true
+
+
 ## 82C989A controls automatic music, not player input.
 func court_audio(record: Dictionary, apply: bool) -> bool:
 	var effect: Dictionary
 	match int(record.get("offset", -1)):
+		71323, 71863:
+			var value := int(record["offset"] == 71323)
+			if not _owns_glorb_source() or dialogue.current_quest != 26 \
+					or record["op"] != ScriptVM.OP_MUSIC_CONTROL or record["length"] != 9 or record["args"] != [[11,value]]:
+				return false
+			effect = {"kind": "MusicControl", "value": value}
 		1723494, 1723538:
 			var value := int(record["offset"] == 1723494)
 			if record["op"] != ScriptVM.OP_MUSIC_CONTROL or record["args"] != [[11, value]]:
@@ -3973,7 +4098,7 @@ func validate_script_record(record: Dictionary) -> bool:
 		return prepare_region19_morph(record)
 	if int(record["op"]) == ScriptVM.OP_ATTACK and record.get("offset") == 471116:
 		return region19_attack(record, false)
-	if record["op"] == ScriptVM.OP_ATTACK and record.get("offset") in [66169,66223,66341]:
+	if record["op"] == ScriptVM.OP_ATTACK and record.get("offset") in [66169,66223,66341,71898,73558]:
 		return valor_throne_transfer(record, false)
 	if int(record["op"]) == ScriptVM.OP_ATTACK and record["args"].size() >= 2 \
 			and (record["args"][0][0] == 17 or record["args"][1][0] == 17):
@@ -3982,6 +4107,8 @@ func validate_script_record(record: Dictionary) -> bool:
 		return teleport_ritual_hero(record, false)
 	if record["op"] == ScriptVM.OP_TELEPORT and record.get("offset") == 62511:
 		return teleport_mine_hero(record, false)
+	if record["op"] == ScriptVM.OP_TELEPORT and record.get("offset") in [71757,72688]:
+		return chapter_two_vilya_warp(record, false)
 	if record["op"] == ScriptVM.OP_TELEPORT and record.get("offset") in [65151,66444,66582]:
 		return teleport_chapter_return(record, false)
 	if int(record["op"]) == ScriptVM.OP_TELEPORT and record.get("offset") in [30059, 30204]:
@@ -4010,7 +4137,8 @@ func validate_script_record(record: Dictionary) -> bool:
 			return record["length"] == 53 and _birth_daemon_chest(record["args"],record["offset"],false)
 		if record.get("offset") == 66664:
 			return record["length"] == 22 and _mine_exit_object(record["args"], false)
-		if record.get("offset") in CHAPTER_PORTALS or ChapterOne.dust_index(record.get("offset", -1)) >= 0:
+		if record.get("offset") in CHAPTER_PORTALS or ChapterOne.dust_index(record.get("offset", -1)) >= 0 \
+				or second_dust_index(record.get("offset", -1)) >= 0:
 			return record["length"] == (56 if record["offset"] in CHAPTER_PORTALS else 30) \
 				and chapter_effect(record["args"], record["offset"], false)
 		if record.get("offset") in [63749, 63789, 70937]:
@@ -4092,7 +4220,7 @@ func validate_script_record(record: Dictionary) -> bool:
 		return _birth_cage_door(record["args"], false) if owns_cage_sector_record(record.get("offset", -1)) \
 			else _main_quest_item_record(record["args"]) != Vector2i.ZERO or _script_ground_rune(record["args"], false)
 	if int(record["op"]) == ScriptVM.OP_OBJECT_STATE:
-		if record.get("offset") == 64400: return close_chapter_portal(record, false)
+		if record.get("offset") in [64400,71826]: return close_chapter_portal(record, false)
 		if record.get("offset") in [67456,67279,68095,73138]: return set_prutuk_door(record, false)
 		if record.get("offset") in [512446, 508861]:
 			return set_region22_door_state(record, false)
@@ -4101,10 +4229,11 @@ func validate_script_record(record: Dictionary) -> bool:
 		return set_source_trigger_state(record, false)
 	if int(record["op"]) in [ScriptVM.OP_SCRIPT_MUSIC, ScriptVM.OP_SCRIPT_JINGLE, ScriptVM.OP_MUSIC_CONTROL]:
 		return court_audio(record, false)
-	if record["op"] == ScriptVM.OP_CAST_EFFECT and ChapterOne.pulse_cell(record.get("offset", -1)) != Vector2i.ZERO:
+	if record["op"] == ScriptVM.OP_CAST_EFFECT and is_chapter_pulse(record.get("offset", -1)):
 		return chapter_pulse(record, false)
 	if int(record["op"]) == ScriptVM.OP_NPC_GOTO:
 		if record["offset"] == 1718575: return daemon_empty_goto(record)
+		if record["offset"] == 71359: return chapter_two_vilya_goto(record, false)
 		var args: Array = record["args"]
 		if args == [[1, "res:17801"], [4, "cpos:res:17790"]] and session != null and session.campaign == "underworld":
 			return demon_vilya_cell() != NO_CELL
@@ -4114,6 +4243,7 @@ func validate_script_record(record: Dictionary) -> bool:
 		var args: Array = record["args"]
 		if record.get("offset") in [63607, 63644]: return quest14_npc_state(record, false)
 		if record.get("offset") == 68120: return prutuk_release_dialogue(record, false)
+		if record.get("offset") in [71305, 73250]: return chapter_two_vilya_state(record, false)
 		if record.get("offset") == 1700964:
 			var novice := entry("res:17433")
 			if not owns_class_opening("type_npc_vampirelady") or dialogue.current_quest != 10 \
@@ -4185,6 +4315,13 @@ func validate_script_record(record: Dictionary) -> bool:
 			if not _owns_glorb_source() or not is_running(15) or record["length"] != 29 \
 					or (offset - ChapterOne.TIMER_OFFSET) % 29 != 0 \
 					or args != [[11,id],[56,ChapterOne.TIMER_DELAYS[index]],[1,"timer_hq_%d" % id]]:
+				return false
+		if offset >= SECOND_TIMER_OFFSET and offset < SECOND_TIMER_OFFSET + 116:
+			var relative := offset - SECOND_TIMER_OFFSET
+			var index := relative / 29
+			if not _owns_glorb_source() or not is_running(26) or dialogue.current_quest != 26 \
+					or record["length"] != 29 or relative % 29 != 0 \
+					or args != [[11,2601+index],[56,ChapterOne.TIMER_DELAYS[index]],[1,"timer_hq_%d" % (2601+index)]]:
 				return false
 		return session != null and dialogue != null and session.native_source_context.has("corpse_environment") \
 			and args.size() == 3 and args[0][0] == 11 and args[1][0] == 56 and args[2][0] == 1 \

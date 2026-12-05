@@ -437,13 +437,14 @@ func _check_valor_mine_exit(s: GameSession, offered: Dictionary) -> void:
 		vilya = s.registry.get_actor(vilya_id)
 		hero = s.registry.get_actor(s.player_id)
 		var valor := s.registry.get_actor(int(cast.entry("res:17793")["actor_id"]))
-		for _tick in 80:
+		for _tick in 240:
 			if not valor.native_runtime.has(GameSession.PositionedTeleport.ACTION) \
 					and not vilya.native_runtime.has(GameSession.PositionedTeleport.ACTION): break
 			s.sim.tick_once(s.registry,hero.cell,0.05)
 			s.after_tick()
 		if not expect(Movement.native_cell(valor.native_movement.world_position) == Vector2i(2319,1941)
-				and valor.support_ref == 519840 and s.error.is_empty(),
+				and valor.support_ref == 519840 and s.authored_listener8(valor) == 0 \
+				and not valor.native_runtime.has(GameSession.PositionedTeleport.ACTION) and s.error.is_empty(),
 				"Valor's native cast settles on the throne-room support after reload: " + s.error): continue
 		var prior := vilya.native_movement.world_position
 		if index == 1 and not expect(Movement.native_cell(prior) == Vector2i(2320,1942) and vilya.support_ref == 519840,
@@ -461,8 +462,7 @@ func _check_valor_mine_exit(s: GameSession, offered: Dictionary) -> void:
 			expect(vilya.native_movement.world_position.distance_to(hero.native_movement.world_position) < 1100,
 				"recruited Vilya lands near the hero, not on the old mine floor")
 			_check_vilya_stale_follow(s, hero, vilya)
-		else:
-			_check_prutuk_door(s)
+		_check_prutuk_door(s)
 
 func _check_vilya_stale_follow(s: GameSession, hero: ActorState, vilya: ActorState) -> void:
 	var before := s.snapshot()
@@ -826,6 +826,120 @@ func _check_second_sakkara_glyph(s: GameSession, demon_id: int) -> void:
 	if not expect(reason.is_empty() and s.snapshot() == taken and not s.pickup_item(id).is_empty(),
 			"cold loading and repeating Take cannot recreate the Chapter Two closing trigger: " + reason): return
 	_check_prutuk_door_two(s)
+	reason = s.restore(JSON.parse_string(JSON.stringify(taken, "", true, true)))
+	if not expect(reason.is_empty(), "restore the still-armed closing scene without the independent door test: " + reason): return
+	_check_chapter_two_close(s)
+
+
+func _check_chapter_two_close(s: GameSession) -> void:
+	var cast := s.quest_log
+	var gate := Vector2i(2540, 3564)
+	var hero := s.registry.get_actor(s.player_id)
+	hero.native_movement.bind_native_position(Movement.cell_center(gate), hero.facing)
+	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+	s._stamp_native_cell(hero)
+	var vilya := s.registry.get_actor(int(cast.entry("res:17790")["actor_id"]))
+	var party: PackedInt32Array = hero.native_runtime["relations924"].duplicate()
+	var vilya_index := party.find(vilya.native_reference)
+	if vilya_index >= 0: party.remove_at(vilya_index)
+	var armed := s.snapshot()
+	var dlg := s.dialogue_runtime
+	var operand: int = dlg.code.decode_s32(71709)
+	dlg.code.encode_s32(71709, 2601)
+	var reason := cast.enter_runtime_base_trigger(gate, 0, hero.id)
+	dlg.code.encode_s32(71709, operand)
+	if not expect(not reason.is_empty() and s.snapshot() == armed,
+			"an invalid final timer cannot consume the closing rectangle or separate the party"): return
+	reason = cast.enter_runtime_base_trigger(gate, 0, hero.id)
+	if not expect(reason.is_empty(), "the original Chapter Two close starts: " + reason): return
+	var effects: Dictionary = s.native_source_context["script_ritual_barriers"]
+	var timers: Array = s.native_source_context.get("script_timers", [])
+	if not expect(cast.is_running(26) and cast.script_mode == 3 and not effects.has("res:17803")
+			and effects.keys().filter(func(handle): return str(handle).begins_with("chapter26_dust_")).size() == 6
+			and timers.map(func(timer): return [timer["id"], timer["delay"]]) == [[2601,4],[2602,1],[2603,2],[2604,3]]
+			and vilya.native_runtime["owner_ref"] == 0 and hero.native_runtime["relations924"] == party
+			and float(vilya.hp) > 0.0 and s.native_source_context.get("prutuk_door_two_pending") == true,
+			"the close starts all four authored timers, preserves the party other than Vilya, and retires the entry portal"): return
+	var closing := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(closing, "", true, true)))
+	if not expect(reason.is_empty() and s.snapshot() == closing, "cold load retains the pending Chapter Two close: " + reason): return
+	_check_chapter_two_timers(s, vilya.id, int(timers[0]["start"]))
+
+
+func _check_chapter_two_timers(s: GameSession, vilya_id: int, start: int) -> void:
+	var cast := s.quest_log
+	for n in range(1,4):
+		var before: int = s.native_source_context.get("script_cast_effect791", []).size()
+		s._run_due_script_timers(start + n)
+		var pulses: int = s.native_source_context.get("script_cast_effect791", []).size() - before
+		if not expect(s.error.is_empty() and cast.script_mode == 3 and pulses == [9,8,10][n - 1],
+				"Chapter Two timer phase %d keeps the scene locked and emits the original pulses: %s" % [n,s.error]): return
+		var phase := s.snapshot()
+		var reason := s.restore(JSON.parse_string(JSON.stringify(phase, "", true, true)))
+		if not expect(reason.is_empty() and s.snapshot() == phase, "cold load retains calendar phase %d: %s" % [n, reason]): return
+	var still_locked := s.snapshot()
+	var dlg := s.dialogue_runtime
+	var op: int = dlg.code.decode_u16(72000)
+	dlg.code.encode_u16(72000, 0xffff)
+	s._run_due_script_timers(start + 4)
+	dlg.code.encode_u16(72000, op)
+	if not expect(not s.error.is_empty() and s.snapshot() == still_locked,
+			"an invalid final journal update cannot release input, close the gate or move the actors"): return
+	s.error = ""
+	s._run_due_script_timers(start + 4)
+	var valor := s.registry.get_actor(int(cast.entry("res:17793").get("actor_id",0)))
+	var vilya := s.registry.get_actor(vilya_id)
+	if not expect(s.error.is_empty() and cast.script_mode == 0 and cast.is_running(26)
+			and not s.native_source_context.has("script_timers")
+			and s.native_source_context["script_ritual_barriers"]["hellgate_down2"].get("closed") == true
+			and Movement.native_cell(vilya.native_movement.world_position) == Vector2i(346,1723)
+			and valor != null and cast.quest_targets[26].get("handle") == "res:17793"
+			and Movement.native_cell(valor.native_movement.world_position) == Vector2i(2539,3574)
+			and cast.entry("res:17793").get("dialogue") == s.dialogue_runtime.definition_index("dlg_valor_hq_26"),
+			"the final timer closes the lower gate, delivers both actors and offers Valor without ending Quest 26: " + s.error): return
+	var waiting := s.snapshot()
+	var reason := s.restore(JSON.parse_string(JSON.stringify(waiting, "", true, true)))
+	s._run_due_script_timers(start + 4)
+	if not expect(reason.is_empty() and s.snapshot() == waiting,
+			"cold load cannot replay the spent Chapter Two timers: " + reason): return
+	_check_valor_pirate_handoff(s)
+
+
+func _check_valor_pirate_handoff(s: GameSession) -> void:
+	var dlg := s.dialogue_runtime
+	var cast := s.quest_log
+	var hero := s.registry.get_actor(s.player_id)
+	var hero_raw := hero.native_movement.world_position
+	var party: PackedInt32Array = hero.native_runtime["relations924"].duplicate()
+	var valor := s.registry.get_actor(int(cast.entry("res:17793").get("actor_id",0)))
+	s.observe_authored_listener(valor)
+	var offered: Dictionary = dlg.open("res:17793")
+	if not expect(offered.ok and offered.choices.size() == 1 and offered.choices[0].procedure == "eq_26",
+			"Valor's original acknowledgement is offered before Quest 26 can finish"): return
+	var active := s.snapshot()
+	var op: int = dlg.code.decode_u16(74240)
+	dlg.code.encode_u16(74240, 0xffff)
+	var refused: Dictionary = dlg.choose(0, offered.revision)
+	dlg.code.encode_u16(74240, op)
+	if not expect(not refused.ok and s.snapshot() == active,
+			"an invalid final pirate birth cannot clear Valor's choice or finish Quest 26"): return
+	var chosen: Dictionary = dlg.choose(0, offered.revision)
+	if not expect(chosen.ok and cast.is_done(26) and cast.is_running(31) and not cast.quest_targets.has(26)
+			and cast.quest_targets[31].get("handle") == "res:17816"
+			and cast.quest_targets[31].get("cell") == Vector2i(3040,4115)
+			and hero.native_movement.world_position == hero_raw and hero.native_runtime["relations924"] == party
+			and not s.native_source_context.get("runtime_base_triggers", []).any(func(row): return row.get("offset") in [73684,74302]),
+			"one acknowledgement starts Quest 31 without teleporting the hero, replacing Prutuk or creating a multiplayer portal: " + chosen.error): return
+	var reason := s.materialize_source_actors(31)
+	var pirate_refs: Array = s.native_source_context["groups29968"].get(3101, [])
+	var percy := s.registry.get_actor(int(cast.entry("res:17816").get("actor_id", 0)))
+	if not expect(reason.is_empty() and percy != null and percy.native_type == 171
+			and cast.entry("res:17816").get("dialogue") == dlg.definition_index("dlg_pottypercy_31")
+			and pirate_refs.size() == 4 and pirate_refs.has(percy.native_reference),
+			"Percy and three distinct pirates bind to group 3101: " + reason): return
+	var next := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(next, "", true, true)))
+	expect(reason.is_empty() and s.snapshot() == next, "cold load retains the pirate handoff once: " + reason)
 
 
 func _check_prutuk_door_two(s: GameSession) -> void:

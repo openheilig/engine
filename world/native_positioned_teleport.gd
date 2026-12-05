@@ -105,6 +105,7 @@ static func tick(session, actor: ActorState, elapsed: float) -> void:
 			actor.movement_phase = 0
 			actor.direct_movement = false
 			session._stamp_native_cell(actor)
+			session.sync_remote_valor_listener(actor, session.registry.get_actor(session.player_id))
 		runtime["flags512"] &= ~0x10
 	if phase[0] == Phase.RETIRED: runtime.erase(ACTION)
 
