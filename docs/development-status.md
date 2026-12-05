@@ -29,9 +29,12 @@ The mounted Quest 24 test covers both Prutuk party choices, the two Tuktuk trap
 boundaries, 17 barriers, companion transport and re-entry after save/load.
 The ordinary Dwarf route accepted Jaraduk's Quest 13 reply, cold-loaded that
 save, then chose the solo route at Gargaduk. Walking to the main mine closed
-Quest 13 and started Quest 14. The Dwarf opened seven mine passage doors by
-clicking their rendered models and saved alive beyond the second portal.
-Ordinary travel to Quest 24 is not verified.
+Quest 13 and started Quest 14. The Dwarf opened eight mine passage doors by
+clicking their rendered models, defeated Ssskrak, and took his glyph. A cold
+load retained the glyph; the Dwarf crossed the dimension gate alive and
+started Quest 15. The Dwarf then defeated Sakkara, took the second glyph,
+and reached Chapter Two when the closing timers finished. Ordinary travel to
+Quest 24 is not verified.
 
 On Linux, ordinary inputs took the Seraphim from Porto to Treville. The
 `SergantTreville41` reply completed Quest 22 and pointed Quest 43 at Wilbur.
