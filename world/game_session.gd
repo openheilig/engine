@@ -6124,13 +6124,13 @@ func _tick_companion_follow(actor: ActorState) -> void:
 		return
 	var movement := actor.native_movement
 	var pursuit := actor.native_pursuit
-	if pursuit.moving() and pursuit.substate < 2 \
+	var xy := hero.native_movement.world_position
+	var distance := HandMode.raw_distance(movement.world_position, xy)
+	if distance <= 1500 and pursuit.moving() and pursuit.substate < 2 \
 			and pursuit.layer == actor.support_layer and pursuit.support == actor.support_ref:
 		return
 	pursuit.clear()
 	actor.native_runtime["secondary"] = 0
-	var xy := hero.native_movement.world_position
-	var distance := HandMode.raw_distance(movement.world_position, xy)
 	if distance > 1500:
 		_companion_catch_up(actor, hero)
 		return

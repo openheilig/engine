@@ -460,8 +460,25 @@ func _check_valor_mine_exit(s: GameSession, offered: Dictionary) -> void:
 		if index == 0:
 			expect(vilya.native_movement.world_position.distance_to(hero.native_movement.world_position) < 1100,
 				"recruited Vilya lands near the hero, not on the old mine floor")
+			_check_vilya_stale_follow(s, hero, vilya)
 		else:
 			_check_prutuk_door(s)
+
+func _check_vilya_stale_follow(s: GameSession, hero: ActorState, vilya: ActorState) -> void:
+	var before := s.snapshot()
+	var party: PackedInt32Array = hero.native_runtime["relations924"].duplicate()
+	var landing := hero.native_movement.world_position
+	vilya.native_pursuit.approach(vilya, hero, 270, false)
+	vilya.native_movement.bind_native_position(landing + Vector2i(3200, 0), vilya.facing)
+	vilya.cell = Movement.world_to_cell(vilya.native_movement.world_position)
+	s._tick_companion_follow(vilya)
+	expect(vilya.native_movement.world_position.distance_to(landing) < 1120
+		and not vilya.native_pursuit.moving() and hero.native_runtime["relations924"] == party
+		and vilya.native_runtime["owner_ref"] == hero.native_reference,
+		"a retained old route cannot keep the same Vilya outside the authored follow leash")
+	var reason := s.restore(JSON.parse_string(JSON.stringify(before, "", true, true)))
+	expect(reason.is_empty() and s.snapshot() == before, "restore after testing the ordinary follow leash: " + reason)
+
 
 func _check_prutuk_door(s: GameSession) -> void:
 	var dlg := s.dialogue_runtime
