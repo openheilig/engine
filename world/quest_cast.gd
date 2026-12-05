@@ -824,13 +824,17 @@ func _index_plain_portals() -> void:
 				_plain_portal_sectors[Vector2i(x, y)] = true
 
 
-func _enter_plain_portal(args: Array, actor_id: int) -> void:
+func _enter_plain_portal(args: Array, actor_id: int) -> String:
 	var hero: ActorState = session.registry.get_actor(actor_id)
-	if not session._native_alive(hero): return
+	if not session._native_alive(hero): return ""
 	var facing := hero.facing
 	if args.size() == 2 and int(args[1][1]) >= 0:
 		facing = Movement.heading_from_degrees(float(args[1][1])).normalized()
-	_warp_script_hero(script_position(args[0][1]), facing, true)
+	var destination := script_position(args[0][1])
+	if _owns_glorb_source():
+		return "" if _warp_underworld_party(hero,destination,facing,true) else "the original portal could not place the current party"
+	_warp_script_hero(destination,facing,true)
+	return ""
 
 
 func enter_runtime_base_trigger(cell: Vector2i, layer: int, actor_id: int) -> String:
@@ -861,8 +865,7 @@ func enter_runtime_base_trigger(cell: Vector2i, layer: int, actor_id: int) -> St
 			continue
 		var portal: Array = _plain_portals.get(authored["name"], [])
 		if not portal.is_empty() and actor_id == session.player_id and (script_mode & 1) == 0:
-			_enter_plain_portal(portal, actor_id)
-			return ""
+			return _enter_plain_portal(portal, actor_id)
 		var battle_rect: bool = reciprocal_battle and (authored["id"] == 428 and authored["name"] == "rg2q1_start" \
 			or authored["id"] == 429 and authored["name"] == "rg2q1_setvar")
 		battle_rect = battle_rect or (hero_battle_here and authored["id"] == hero_battle["id"] \
@@ -2679,14 +2682,21 @@ func teleport_chapter_two_party(record: Dictionary, apply: bool) -> bool:
 					or not session.native_source_context.get("runtime_base_triggers", []).any(func(row): return row["offset"] == rectangle):
 				return false
 		_: return false
+	return _warp_underworld_party(hero,destination,hero.facing,apply)
+
+
+func _warp_underworld_party(hero: ActorState, destination: Vector2i, facing: Vector2, apply: bool) -> bool:
 	var followers: Array[ActorState] = []
 	for reference: int in hero.native_runtime["relations924"]:
 		var follower: ActorState = session._actor_by_source_reference(reference)
-		if not session._native_alive(follower) or follower.native_runtime["owner_ref"] != hero.native_reference \
-				or (int(follower.native_runtime["flags500"]) & 0x104) != 0x100:
+		if not session._native_alive(follower) or follower.native_runtime["owner_ref"] != hero.native_reference:
 			return false
+		var flags := int(follower.native_runtime["flags500"]) & 0x104
+		var navigator: bool = follower.native_type == 357 and follower.native_runtime.get("source_offset") == 76485 \
+			and is_running(33)
+		if flags != (4 if navigator else 0x100): return false
 		followers.append(follower)
-	if not _warp_script_hero(destination, hero.facing, apply, true): return false
+	if not _warp_script_hero(destination, facing, apply, true): return false
 	if apply:
 		var raw: Vector2i = hero.native_movement.world_position
 		for follower in followers:

@@ -990,7 +990,34 @@ func _check_pirate_fight(s: GameSession) -> void:
 	var reason := s.restore(JSON.parse_string(JSON.stringify(pending, "", true, true)))
 	if not expect(reason.is_empty() and s.snapshot() == pending and not cast.effects.any(func(row):
 		return row.get("kind") == "MineAutosave"), "cold load retains the twelve enemies without writing another autosave: " + reason): return
+	if not _check_pirate_portals(s): return
 	_check_pirate_victory(s, enemies.duplicate())
+
+
+func _check_pirate_portals(s: GameSession) -> bool:
+	var cast := s.quest_log
+	var hero := s.registry.get_actor(s.player_id)
+	var party: PackedInt32Array = hero.native_runtime["relations924"].duplicate()
+	var reason := cast.enter_runtime_base_trigger(Vector2i(3011,4136),0,hero.id)
+	if not expect(reason.is_empty() and cast.quest_targets[32].get("cell") == Vector2i(3305,368),
+			"the first compass threshold points toward the far dungeon mouth: " + reason): return false
+	for pair: Array in [[Vector2i(3010,4136),Vector2i(3387,674)],[Vector2i(3388,674),Vector2i(3012,4136)],
+			[Vector2i(3307,367),Vector2i(3154,4560)],[Vector2i(3153,4560),Vector2i(3306,367)]]:
+		hero.native_movement.bind_native_position(Movement.cell_center(pair[0]),hero.facing)
+		hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+		s._stamp_native_cell(hero)
+		reason = cast.enter_runtime_base_trigger(pair[0],0,hero.id)
+		if not expect(reason.is_empty() and Movement.native_cell(hero.native_movement.world_position) == pair[1]
+				and hero.native_runtime["relations924"] == party and cast.is_running(32),
+				"the authored portal %s sends the same hero and party to %s: %s" % [pair[0],pair[1],reason]): return false
+		for reference: int in party:
+			var follower := s._actor_by_source_reference(reference)
+			if not expect(s._native_alive(follower) and follower.native_runtime["owner_ref"] == hero.native_reference
+					and follower.native_movement.world_position.distance_to(hero.native_movement.world_position) < 1120,
+					"the same companion follows through the underground passage"): return false
+	var through := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(through, "", true, true)))
+	return expect(reason.is_empty() and s.snapshot() == through, "cold load keeps the party and the original dungeon destination: " + reason)
 
 
 func _check_pirate_victory(s: GameSession, enemies: Array) -> void:

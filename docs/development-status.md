@@ -60,8 +60,9 @@ the same Prutuk stayed. The four timers closed the gate and brought Valor.
 After a cold load, the Dwarf acknowledged Valor's original reply and saved
 with Quest 31 active and Potty Percy on the compass. The Dwarf crossed the archer road,
 used his carried healing potion, reached Percy, and took the original reply.
-Quest 32 started with twelve enemies and wrote `uw_autosave_06`. The ordinary
-pirate fight has not been won.
+Quest 32 started with twelve enemies. A fresh process cold-loaded `uw_autosave_06`
+with those same twelve actor references, then the Dwarf crossed the first
+compass rectangle on foot. The ordinary pirate fight has not been won.
 
 On Linux, ordinary inputs took the Seraphim from Porto to Treville. The
 `SergantTreville41` reply completed Quest 22 and pointed Quest 43 at Wilbur.
@@ -72,8 +73,10 @@ appeared. Clicking a roadside well restored HP from 25 to 154. The winged
 Seraphim sold a spare weapon and bought healing from the original merchant,
 then cleared supporting goblins from the south approach and reached level six.
 Irritation and ordinary hammer strikes defeated the champion. The hero saved
-alive at 250 HP; Quest 43's release bit was set. Recruiting Wilbur and reaching
-the court remain unverified. On the OPPO CPH2791 (Mobile/Vulkan), touch started
+alive at 250 HP; Quest 43's release bit was set. The Seraphim entered through
+the unlocked doorway onto support `658497`, cold-loaded inside the cage,
+and recruited the same Wilbur. The ordinary escort has not reached court.
+On the OPPO CPH2791 (Mobile/Vulkan), touch started
 Bronze Seraphim and Dwarf campaigns. The Dwarf crossed the ritual
 portal and saved alive in Quest 11. A Porto save made the Linux → Android →
 Linux round trip with quest flags, gold and all four hero-owned item records
