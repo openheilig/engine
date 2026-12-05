@@ -711,7 +711,25 @@ func _check_ceriri_gate(s: GameSession) -> void:
 			and hero.native_runtime["relations924"] == party
 			and s.native_source_context["runtime_base_triggers"].filter(func(row): return row["offset"] == 70450).size() == 1,
 			"using the stock gate again transports the same party without restarting Quest 26: " + reason): return
+	if not _check_second_hellgate(s): return
 	_check_second_sakkara_glyph(s, demon.id)
+
+
+func _check_second_hellgate(s: GameSession) -> bool:
+	var dlg := s.dialogue_runtime
+	var result := s.enter_sector(Vector2i(39, 55), dlg.table, dlg.code)
+	var effects: Dictionary = s.native_source_context.get("script_ritual_barriers", {})
+	var gate: Dictionary = effects.get("hellgate_down2", {})
+	if not expect(result.ok and gate.get("raw") == Vector2i(136398, 191299)
+			and gate.get("layer") == 0 and gate.get("support") == 0 and gate.get("ref", 0) > 16,
+			"the owned Chapter Two sector births its original downward portal: " + str(result.get("error"))): return false
+	var opened := s.snapshot()
+	var reason := s.restore(JSON.parse_string(JSON.stringify(opened, "", true, true)))
+	if not expect(reason.is_empty() and s.snapshot() == opened, "cold load retains both original hellgate identities: " + reason): return false
+	dlg = s.dialogue_runtime
+	result = s.enter_sector(Vector2i(39, 55), dlg.table, dlg.code)
+	return expect(result.ok and s.native_source_context["script_ritual_barriers"]["hellgate_down2"]["ref"] == gate["ref"],
+			"re-entering the source sector cannot create a duplicate second hellgate")
 
 
 func _check_second_sakkara_glyph(s: GameSession, demon_id: int) -> void:

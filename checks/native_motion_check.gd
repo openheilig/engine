@@ -173,6 +173,13 @@ func _init() -> void:
 	var refused_mode14: ActorMotion = motion_script.new()
 	_expect(refused_mode14.configure(models, dwarf, 14, 2, 1.25, 1.0) != ""
 		and refused_mode14.active == 0, "configure still refuses weapon_mode14")
+	var snake: ActorMotion = motion_script.new()
+	_expect(snake.configure(models, models.index_of("SNAKE_01.GRN"), 0, 1, 1.0, 1.0).is_empty()
+		and snake.active == 0 and snake.validate_snapshot(snake.snapshot()).is_empty(),
+		"the owned walk-only snake can start and save without an idle control")
+	snake.step(1, false, 0.05, 100, 1.0, 1)
+	_expect(snake.active == 27 and snake.queued == 0 and snake.validate_snapshot(snake.snapshot()).is_empty(),
+		"the first walk creates an active control instead of blending from a nonexistent pose")
 	print("native_motion_check\tfails=%d" % fails)
 	finish(1 if fails else 0)
 

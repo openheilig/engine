@@ -256,6 +256,7 @@ static func restore(snap: Dictionary, session: Dictionary) -> String:
 		if reason != "":
 			return reason
 		if actor.native_motion != null and actor.native_motion.active == 0 \
+				and not (actor.id != snap["player_id"] and actor.native_motion.has_authored_empty_idle()) \
 				and (actor.id != snap["player_id"] or actor.native_type != 1 \
 				or actor.native_movement.state252 != 10 or actor.native_movement.substate254 != 2 \
 				or actor.native_runtime.get("state336") != 7 or actor.native_runtime.get("state338") != 1):

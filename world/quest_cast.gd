@@ -2757,6 +2757,13 @@ const RITUAL_GATE := "res:17794"
 const RITUAL_GATE_RAW := Vector2i(335867, 207767)
 const MINE_EFFECTS := {"res:17802": 853, "res:17803": 1160}
 const ChapterOne := preload("res://world/chapter_one.gd")
+const SECOND_DOWN_GATE := "hellgate_down2"
+const SECOND_DOWN_GATE_CELL := Vector2i(2541, 3564)
+const SECOND_DOWN_GATE_RAW := Vector2i(136398, 191299)
+const CHAPTER_PORTALS := {
+	ChapterOne.PORTAL_OFFSET: [ChapterOne.PORTAL, ChapterOne.PORTAL_CELL, ChapterOne.PORTAL_RAW],
+	1864194: [SECOND_DOWN_GATE, SECOND_DOWN_GATE_CELL, SECOND_DOWN_GATE_RAW],
+}
 const MINE_EXIT := "minenausgangsteleporter"
 const MINE_EXIT_CELL := Vector2i(1167,4230)
 # Handle, item type, door cell, raw position, authored span, threshold cells, deferred state key.
@@ -2885,13 +2892,15 @@ func chapter_effect(args: Array, offset: int, apply: bool) -> bool:
 	if not _owns_glorb_source() or not source_live_births: return false
 	var label: String
 	var raw: Vector2i
-	if offset == ChapterOne.PORTAL_OFFSET:
-		if source_sector != Vector2i(12,79) \
-				or args != [[1,"HELLGATE_DOWN1"],[2,1181],[4,Vector3i(ChapterOne.PORTAL_CELL.x,ChapterOne.PORTAL_CELL.y,0)],
-					[32,Vector3i(ChapterOne.PORTAL_RAW.x,ChapterOne.PORTAL_RAW.y,0)],[126,0]] or session._native_items.category_of(1181) != 12:
+	var portal: Array = CHAPTER_PORTALS.get(offset, [])
+	if not portal.is_empty():
+		label = portal[0]
+		var cell: Vector2i = portal[1]
+		raw = portal[2]
+		if source_sector != cell / Sacred.SECT \
+				or args != [[1,label.to_upper()],[2,1181],[4,Vector3i(cell.x,cell.y,0)],
+					[32,Vector3i(raw.x,raw.y,0)],[126,0]] or session._native_items.category_of(1181) != 12:
 			return false
-		label = ChapterOne.PORTAL
-		raw = ChapterOne.PORTAL_RAW
 	else:
 		var index := ChapterOne.dust_index(offset)
 		if index < 0 or not is_running(15) \
@@ -2901,8 +2910,8 @@ func chapter_effect(args: Array, offset: int, apply: bool) -> bool:
 		label = ChapterOne.dust_handle(index)
 		raw = ChapterOne.DUST_RAW
 	var store: Dictionary = session.native_source_context.get("script_ritual_barriers", {})
-	if label != ChapterOne.PORTAL and not store.has(ChapterOne.PORTAL): return false
-	if store.has(label): return label == ChapterOne.PORTAL
+	if portal.is_empty() and not store.has(ChapterOne.PORTAL): return false
+	if store.has(label): return not portal.is_empty()
 	if not apply:
 		var births: Dictionary = _fill_admission[-1]["births"]
 		if int(births["next_reference"]) >= 0x7fffffff: return false
@@ -3221,7 +3230,7 @@ func create_script_object(args: Array, offset: int = -1) -> bool:
 	if offset in [1702793,1700781]: return _birth_daemon_chest(args,offset,true)
 	if offset == 66664: return _mine_exit_object(args, true)
 	if not _underworld_door_trigger(offset).is_empty(): return _birth_underworld_door(args, offset, true)
-	if offset == ChapterOne.PORTAL_OFFSET or ChapterOne.dust_index(offset) >= 0:
+	if offset in CHAPTER_PORTALS or ChapterOne.dust_index(offset) >= 0:
 		return chapter_effect(args, offset, true)
 	if offset in [63749, 63789, 70937]: return mine_effect(args, offset, true)
 	if args.size() == 3 and args[0] == [1, RITUAL_GATE]: return ritual_gate(args, true)
@@ -3279,8 +3288,8 @@ func owns_cage_sector_record(offset: int) -> bool:
 
 func owns_sector_object_record(offset: int) -> bool:
 	var door := _underworld_door_trigger(offset)
-	return (offset == ChapterOne.PORTAL_OFFSET and _owns_glorb_source() \
-		and source_live_births and source_sector == Vector2i(12,79)) \
+	return (offset in CHAPTER_PORTALS and _owns_glorb_source() \
+		and source_live_births and source_sector == Vector2i(CHAPTER_PORTALS[offset][1]) / Sacred.SECT) \
 		or (not door.is_empty() and _owns_glorb_source() \
 			and source_live_births and source_sector == UNDERWORLD_DOORS[door][2] / Sacred.SECT) \
 		or owns_cage_sector_record(offset) or _owns_bellevue_record(offset) or _owns_porto_door(offset) \
@@ -4001,8 +4010,8 @@ func validate_script_record(record: Dictionary) -> bool:
 			return record["length"] == 53 and _birth_daemon_chest(record["args"],record["offset"],false)
 		if record.get("offset") == 66664:
 			return record["length"] == 22 and _mine_exit_object(record["args"], false)
-		if record.get("offset") == ChapterOne.PORTAL_OFFSET or ChapterOne.dust_index(record.get("offset", -1)) >= 0:
-			return record["length"] == (56 if record["offset"] == ChapterOne.PORTAL_OFFSET else 30) \
+		if record.get("offset") in CHAPTER_PORTALS or ChapterOne.dust_index(record.get("offset", -1)) >= 0:
+			return record["length"] == (56 if record["offset"] in CHAPTER_PORTALS else 30) \
 				and chapter_effect(record["args"], record["offset"], false)
 		if record.get("offset") in [63749, 63789, 70937]:
 			if record.get("offset") == 70937 and record["length"] != 43: return false

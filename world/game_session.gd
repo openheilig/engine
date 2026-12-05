@@ -9919,18 +9919,21 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 						or not effect["age"] is float or not is_finite(effect["age"]) or effect["age"] < 0:
 					return "saved class opening barrier lost its authored placement"
 				continue
-			var chapter_raw := QuestCast.ChapterOne.effect_raw(label) if label is String else Vector2i.ZERO
+			var second_gate: bool = label == QuestCast.SECOND_DOWN_GATE
+			var chapter_raw := QuestCast.SECOND_DOWN_GATE_RAW if second_gate else \
+				(QuestCast.ChapterOne.effect_raw(label) if label is String else Vector2i.ZERO)
 			if chapter_raw != Vector2i.ZERO:
 				var effect: Variant = barriers[label]
 				var chapter_keys := ["ref","raw","support","layer","age"]
 				var portal: bool = label == QuestCast.ChapterOne.PORTAL
-				var sector15: bool = snap["sector_lifecycle"]["visited"].has([12,79]) \
-					or snap["sector_lifecycle"]["visited"].has([12.0,79.0])
-				if not quest_log._owns_glorb_source() or not effect is Dictionary or not sector15:
-					return "saved Chapter 1 effect lost its source sector or profile"
+				var sector := (QuestCast.SECOND_DOWN_GATE_CELL if second_gate else QuestCast.ChapterOne.PORTAL_CELL) / Sacred.SECT
+				var visited: Array = snap["sector_lifecycle"]["visited"]
+				var found := visited.has([sector.x, sector.y]) or visited.has([float(sector.x), float(sector.y)])
+				if not quest_log._owns_glorb_source() or not effect is Dictionary or not found:
+					return "saved chapter effect lost its source sector or profile"
 				var effect_age: Variant = effect.get("age")
 				if not effect_age is float or not is_finite(effect_age) or effect_age < 0.0 or effect_age > 1.0e9:
-					return "saved Chapter 1 effect has invalid elapsed time"
+					return "saved chapter effect has invalid elapsed time"
 				if portal and effect.has("closed"):
 					chapter_keys.append_array(["closed","scale","close_age"])
 					var scale: Variant = effect.get("scale")
@@ -9941,7 +9944,7 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 						return "saved downward portal closed before the Chapter 2 arrival or has invalid fade"
 				if not SaveState._keys(effect,chapter_keys) or not _save_integer(effect["ref"],17,int(state["next_reference"])-1) \
 						or effect["raw"] != chapter_raw or effect["support"] != 0 or effect["layer"] != 0:
-					return "saved Chapter 1 effect differs from its authored raw placement"
+					return "saved chapter effect differs from its authored raw placement"
 				continue
 			if label == QuestCast.MINE_EXIT:
 				var gate: Variant = barriers[label]
@@ -10144,7 +10147,8 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 	var references := {}
 	var scripted_effects: Dictionary = state["context"].get("script_ritual_barriers", {})
 	for label: String in scripted_effects:
-		if label != QuestCast.MINE_EXIT and not QuestCast.MINE_EFFECTS.has(label) and QuestCast.ChapterOne.effect_raw(label) == Vector2i.ZERO \
+		if label != QuestCast.MINE_EXIT and label != QuestCast.SECOND_DOWN_GATE \
+				and not QuestCast.MINE_EFFECTS.has(label) and QuestCast.ChapterOne.effect_raw(label) == Vector2i.ZERO \
 				and quest_log.opening_barrier_cell(label) == QuestCast.NO_CELL and QuestCast.tuktuk_barrier_cell(label) == Vector3i.ZERO:
 			continue
 		var effect: Dictionary = scripted_effects[label]

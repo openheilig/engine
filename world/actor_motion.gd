@@ -40,7 +40,7 @@ var model_entry := -1
 var weapon_mode := 0
 var game_speed := 0.0
 var multiplier := 1.0
-var active_repetitions := 10000
+var active_repetitions := 0
 var queued_repetitions := 0
 var active_start := 0.0
 var queued_start := 0.0
@@ -150,8 +150,17 @@ func select(row: int) -> int:
 	for fallback in [2, 1]:
 		if not _clip(fallback).is_empty():
 			return fallback
+	# Native slot zero leaves the current pose installed. Some owned fauna
+	# have a real walk control but no authored idle (e.g. SNAKE_01).
+	if row == 0 and has_authored_empty_idle():
+		return 0
 	error = "mounted model has no playable native locomotion reference"
 	return 0
+
+func has_authored_empty_idle() -> bool:
+	return weapon_mode == 0 and _models is Sacred.Models \
+		and _models.native_motion_absent(model_entry, 1) and _models.native_motion_absent(model_entry, 2) \
+		and not _clip(27).is_empty()
 
 ## Source 8197C8A row4 for unmounted actors with an authored melee descriptor.
 ## draw returns the parent's ambient integer in [0, RAND_MAX]; it is not a
