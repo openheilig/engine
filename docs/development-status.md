@@ -34,6 +34,10 @@ glyph. Both Vilya party choices and both Prutuk replies reach the closing
 scene. The check reloads between its four timer callbacks, rejects a bad
 final update without changing the scene, and verifies that Valor's reply
 starts Quest 31 with Percy and three other pirates.
+Percy's next reply starts Quest 32 and its named autosave. The mounted check
+covers all twelve death callbacks, the survivor compass, the pirate crew's
+transfer, and the original side quests and stable stock unlocked after the
+last death. It cold-loads a partial fight and the completed fight.
 The ordinary Dwarf route accepted Jaraduk's Quest 13 reply, cold-loaded that
 save, then chose the solo route at Gargaduk. Walking to the main mine closed
 Quest 13 and started Quest 14. The Dwarf opened eight mine passage doors by

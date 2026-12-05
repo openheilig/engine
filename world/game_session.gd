@@ -5776,37 +5776,42 @@ func _unsaddled_mount_profile(type: int, level: int, difficulty: int,
 
 
 const SCRIPT_STABLE := "script_stable_31220"
+const SCRIPT_PIRATE_STABLE := "script_pirate_stable_31220"
+const SOURCE_STABLES := {
+	SCRIPT_STABLE: [368898,369006,301,1,1],
+	SCRIPT_PIRATE_STABLE: [57696,57731,226,40,9],
+}
 
-## 824F354: this tag99/level1000 record associates the parked horse with
-## its named knight, registers one stable entry and sets the sale state.
-func prepare_scripted_stable(placements: Array) -> Dictionary:
+## 824F354: tag99 binds the named keeper, registers a stable entry and sets sale state.
+func prepare_scripted_stable(placements: Array, key: String) -> Dictionary:
+	var spec: Array = SOURCE_STABLES[key]
 	var horse: ActorState
 	var knight: ActorState
 	for actor: ActorState in placements:
-		match int(actor.native_runtime.get("source_offset", -1)):
-			368898: knight = actor
-			369006: horse = actor
-	if not _native_alive(horse) or not _native_alive(knight) or horse.native_type != 551 or knight.native_type != 301 \
+		var offset: int = actor.native_runtime.get("source_offset", -1)
+		if offset == spec[0]: knight = actor
+		elif offset == spec[1]: horse = actor
+	if not _native_alive(horse) or not _native_alive(knight) or horse.native_type != 551 or knight.native_type != spec[2] \
 			or horse.native_runtime.get("horse_relation1384", 0) != 0 \
 			or knight.native_runtime.get("horse_relation1384", 0) != 0 \
 			or horse.native_motion != null or (int(horse.native_runtime["flags512"]) & 0x1c) != 0 \
-			or native_source_context.has(SCRIPT_STABLE):
+			or native_source_context.has(key):
 		return {}
 	var inputs := horse.native_runtime.duplicate()
 	inputs["flags500"] = (int(inputs["flags500"]) | 0x80000) & ~0x200
 	inputs["flags"] = horse.native_flags | 0x80000
-	inputs["level"] = 1
+	inputs["level"] = spec[3]
 	inputs["default_level"] = false
 	inputs["horse_relation1384"] = knight.native_reference
-	var profile := ActorStats.native_profile(_native_creatures, horse.native_type, 1, _native_balance,
+	var profile := ActorStats.native_profile(_native_creatures, horse.native_type, spec[3], _native_balance,
 		ambient.difficulty, [], inputs)
 	if profile.has("error"): return {}
 	inputs["combat_arts"] = profile["combat_arts"]
 	inputs["hp_cache"] = profile["hp_max"]
 	var row := {"horse": horse.native_reference, "keeper": knight.native_reference, "body": horse.native_type,
-		"level": 1, "xp_class": 1, "position": horse.native_movement.world_position,
-		"layer": horse.support_layer, "saddle": 0, "holding_ms": 160000}
-	return {"row": row, "runtime": inputs, "profile": profile, "horse_id": horse.id, "keeper_id": knight.id}
+		"level": spec[3], "xp_class": spec[4], "position": horse.native_movement.world_position,
+		"layer": horse.support_layer, "saddle": 0, "holding_ms": 170000 if knight.native_runtime["flags500"] & 0x4000 else 160000}
+	return {"key":key, "row":row, "runtime":inputs, "profile":profile, "horse_id":horse.id, "keeper_id":knight.id}
 
 
 func commit_scripted_stable(plan: Dictionary) -> bool:
@@ -5817,7 +5822,7 @@ func commit_scripted_stable(plan: Dictionary) -> bool:
 			or horse.native_reference != row["horse"] or knight.native_reference != row["keeper"] \
 			or horse.native_runtime.get("horse_relation1384", 0) != 0 \
 			or knight.native_runtime.get("horse_relation1384", 0) != 0 \
-			or native_source_context.has(SCRIPT_STABLE):
+			or native_source_context.has(plan["key"]):
 		return false
 	horse.native_runtime = plan["runtime"]
 	horse.native_profile = plan["profile"]
@@ -5826,7 +5831,7 @@ func commit_scripted_stable(plan: Dictionary) -> bool:
 	horse.hp_max = horse.native_profile["hp_max"]
 	horse.hp = horse.hp_max
 	knight.native_runtime["horse_relation1384"] = horse.native_reference
-	native_source_context[SCRIPT_STABLE] = row
+	native_source_context[plan["key"]] = row
 	return true
 
 
@@ -6318,7 +6323,8 @@ func materialize_source_actors(quest_id: int) -> String:
 			selected = true
 		if _is_sakkara_callback(entry["handle"], declaration["source_offset"], callback) \
 				or _is_prutuk_guard_callback(int(entry["creature"]), declaration["source_offset"], callback) \
-				or _is_chapter_two_boss_callback(entry["handle"], int(entry["creature"]), declaration["source_offset"], callback):
+				or _is_chapter_two_boss_callback(entry["handle"], int(entry["creature"]), declaration["source_offset"], callback) \
+				or _is_pirate_fight_callback(int(entry["creature"]), declaration["source_offset"], callback):
 			selected = true
 		var executed_creation := not bool(entry.get("bootstrap", false))
 		var command_post_target := not command_post.is_empty() and str(entry["handle"]).to_lower() == command_post
@@ -6412,11 +6418,16 @@ func _is_prutuk_guard(type: int, runtime: Dictionary) -> bool:
 	return runtime.get("origin") == "authored" and runtime.get("group") == QuestCast.PRUTUK_GUARD_GROUP \
 		and _is_prutuk_guard_callback(type, int(runtime.get("source_offset", -1)), QuestCast.PRUTUK_DEATH)
 
+func _is_pirate_fight_callback(type: int, offset: int, callback: String) -> bool:
+	return callback == "od_3201" and quest_log._owns_glorb_source() and QuestCast.pirate_fight_member(type, offset)
+
+
 func source_callback_selected(entry: Dictionary) -> bool:
 	var callback := str(entry["creation"]["death_callback"])
 	if _is_sakkara_callback(entry["handle"], entry["creation"]["source_offset"], callback): return true
 	if _is_prutuk_guard_callback(int(entry["creature"]), entry["creation"]["source_offset"], callback): return true
 	if _is_chapter_two_boss_callback(entry["handle"], int(entry["creature"]), entry["creation"]["source_offset"], callback): return true
+	if _is_pirate_fight_callback(entry["creature"], entry["creation"]["source_offset"], callback): return true
 	var procedure: Dictionary = dialogue_runtime.table.procedure(callback) \
 		if dialogue_runtime != null and not callback.is_empty() else {}
 	return not procedure.is_empty() and int(procedure.get("quest", -1)) == native_encounter_quest
@@ -6981,7 +6992,7 @@ func _fill_group_occupied(group: int) -> bool:
 			return true
 	return false
 
-static func _validate_source_groups(groups: Variant, expected: Dictionary) -> String:
+static func _validate_source_groups(groups: Variant, expected: Dictionary, transitions: Array) -> String:
 	if not groups is Dictionary or groups.size() != expected.size():
 		return "native script29968 group map differs from source actor memberships"
 	var seen: Dictionary = {}
@@ -6997,7 +7008,25 @@ static func _validate_source_groups(groups: Variant, expected: Dictionary) -> St
 				return "native script29968 membership reference is malformed/duplicated"
 			seen[reference] = true
 		var ordered: Array = expected[group]
-		ordered.sort()
+		if group == 3201:
+			# GroupDead swap-removes each consumed pirate; rebuild that order
+			# from the birth references and successful death callback receipts.
+			var deaths: Array[int] = []
+			for row: Variant in transitions:
+				if not row is Dictionary or row.get("kind") != "callback" or row.get("procedure") != "od_3201" \
+						or row.get("error") != "": continue
+				var dead: Variant = row.get("source_ref")
+				if not dead is int or dead <= 16 or ordered.has(dead):
+					return "saved pirate group duplicates its successful death receipt"
+				ordered.append(dead)
+				deaths.append(dead)
+			ordered.sort()
+			for dead: int in deaths:
+				var at := ordered.find(dead)
+				ordered[at] = ordered.back()
+				ordered.pop_back()
+		else:
+			ordered.sort()
 		if members != ordered:
 			return "native script29968 lost original source-reference membership/order"
 	return ""
@@ -7013,7 +7042,7 @@ func _validate_live_source_groups() -> String:
 		if group == 0: continue
 		if not expected.has(group): expected[group] = []
 		expected[group].append(actor.native_reference)
-	return _validate_source_groups(native_source_context.get("groups29968"), expected)
+	return _validate_source_groups(native_source_context.get("groups29968"), expected, native_transitions)
 
 func _actor_by_source_reference(reference: int) -> ActorState:
 	for actor_id: int in registry.ids():
@@ -7033,15 +7062,14 @@ static func _group_dead_alive(actor: ActorState) -> bool:
 
 
 ## -1 refuses the prepared branch, 0 continues, 1 stops. Admission reads only.
-func _valor_group_dead(expected_stop: int) -> int:
-	const GROUP := 1101
+func _valor_group_dead(expected_stop: int, group := 1101) -> int:
 	var groups: Dictionary = native_source_context["groups29968"]
-	var refs: Array = groups.get(GROUP, [])
+	var refs: Array = groups.get(group, [])
 	var pruned: Array[ActorState] = []
 	var last_qualifier := -1
 	for i in refs.size():
 		var actor := _actor_by_source_reference(refs[i])
-		if actor == null or actor.native_runtime.get("group") != GROUP: continue
+		if actor == null or actor.native_runtime.get("group") != group: continue
 		if _group_dead_alive(actor) and (int(actor.native_runtime["flags500"]) & 0x02000000) == 0:
 			if expected_stop < 0: return 1
 			last_qualifier = i
@@ -7074,7 +7102,7 @@ func _valor_group_dead(expected_stop: int) -> int:
 		refs[index] = refs.back()
 		refs.pop_back()
 		actor.native_runtime["group"] = 0
-	if refs.is_empty(): groups.erase(GROUP)
+	if refs.is_empty(): groups.erase(group)
 	return stop
 
 ## 825D1AC/825CB68 read primary+260 before secondary+344. Engine identities
@@ -10025,6 +10053,15 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 						or (offset != 72622 and row.get("raw") != Movement.cell_center(cell)):
 					return "saved Chapter Two pulse lost its original color or placement"
 				effect_keys.append_array(["rgb","chapter_two_pulse"])
+			elif row.has("pirate_transfer"):
+				var raw: Variant = row.get("raw")
+				if not quest_log._owns_glorb_source() or not snap["quest_entered"].any(func(q): return q == 32) \
+						or row["pirate_transfer"] != true or row.get("selector") != 0 or row.get("rgb") != 33023 \
+						or row.get("support") != 0 or row.get("layer") != 0 or not raw is Vector2i \
+						or not Rect2i(3203,4502,7,6).has_point(Movement.native_cell(raw)) \
+						or raw != Movement.cell_center(Movement.native_cell(raw)):
+					return "saved pirate transfer effect lost its original color or placement"
+				effect_keys.append_array(["rgb","pirate_transfer"])
 			elif row.has("rgb"):
 				if not quest_log._owns_glorb_source() or row.get("rgb") != QuestCast.ChapterOne.PULSE_RGB \
 						or row.get("selector") != 0 or not QuestCast.ChapterOne.owns_pulse(row.get("raw")):
@@ -10382,11 +10419,14 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 		var mount_error := _validate_mounted_pair(snap, actors, actor_runtime, mounted_ids, container)
 		if not mount_error.is_empty():
 			return mount_error
-	if state["context"].has(SCRIPT_STABLE):
-		var stable: Variant = state["context"][SCRIPT_STABLE]
+	for key: String in SOURCE_STABLES:
+		if not state["context"].has(key): continue
+		var spec: Array = SOURCE_STABLES[key]
+		var stable: Variant = state["context"][key]
 		if not stable is Dictionary or stable.size() != 9 or stable.get("body") != 551 \
-				or stable.get("level") != 1 or stable.get("xp_class") != 1 or stable.get("saddle") != 0 \
-				or stable.get("holding_ms") != 160000 or not stable.get("position") is Vector2i \
+				or stable.get("level") != spec[3] or stable.get("xp_class") != spec[4] or stable.get("saddle") != 0 \
+				or not stable.get("position") is Vector2i or (key == SCRIPT_PIRATE_STABLE \
+					and (not quest_log._owns_glorb_source() or not snap["quest_entered"].any(func(q): return q == 32))) \
 				or not _save_integer(stable.get("layer"), 0, 15) or not _save_integer(stable.get("horse"), 17, 0x7fffffff) \
 				or not _save_integer(stable.get("keeper"), 17, 0x7fffffff):
 			return "saved stable entry is malformed"
@@ -10395,7 +10435,8 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 		for runtime: Dictionary in actor_runtime.values():
 			if runtime.get("reference") == stable["horse"]: horse = runtime
 			if runtime.get("reference") == stable["keeper"]: knight = runtime
-		if horse.get("source_offset") != 369006 or knight.get("source_offset") != 368898 \
+		if horse.get("source_offset") != spec[1] or knight.get("source_offset") != spec[0] \
+				or stable.get("holding_ms") != (170000 if int(knight.get("flags500",0)) & 0x4000 else 160000) \
 				or horse.get("horse_relation1384") != stable["keeper"] or knight.get("horse_relation1384") != stable["horse"]:
 			return "saved stable entry lost its reciprocal source actors"
 	var saved_leader: Dictionary = actor_runtime.get(int(snap["player_id"]), {})
@@ -10453,7 +10494,7 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 		if actor_id != int(snap["player_id"]) or not actors.has(target_id) \
 				or retired_ids.has(target_id) or action["target_ref"] != actors[target_id]["native_source"]["reference"]:
 			return "Saved Attack lost its current target/reference lifetime."
-	var groups_error := _validate_source_groups(state["context"].get("groups29968"), expected_groups)
+	var groups_error := _validate_source_groups(state["context"].get("groups29968"), expected_groups, state["transitions"])
 	if groups_error != "": return groups_error
 	if state["context"].has(VALOR_GROUP_COMPASS):
 		var marker: Variant = state["context"][VALOR_GROUP_COMPASS]
@@ -10467,6 +10508,9 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 				if runtime["reference"] != marker["reference"]: continue
 				guard = runtime.get("source_type") == 197 and runtime.get("origin") == "authored" \
 					and runtime.get("source_offset") in [59333, 59381]
+				guard = guard or (quest_log._owns_glorb_source() and snap["quest_entered"].any(func(q): return q == 32) \
+					and runtime.get("origin") == "authored" \
+					and QuestCast.pirate_fight_member(runtime.get("source_type",0), runtime.get("source_offset",-1)))
 				break
 			if not guard: return "saved GroupDead compass lost its authored guard reference"
 	if state["context"].has(PositionedMeteor.FLIGHTS) and not PositionedMeteor.valid_flights( \
@@ -10907,6 +10951,10 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 					or (delivered_callbacks.get(actor_id, {}).get("procedure") == "gd_1101" \
 						and delivered_callbacks[actor_id].get("error") == ""))
 			pruned_group = pruned_group or pruned
+			pruned_group = pruned_group or (runtime["group"] == 0 and declared_group["group"] == 3201 \
+				and delivered_callbacks.get(actor_id, {}).get("procedure") == "od_3201" \
+				and delivered_callbacks[actor_id].get("error") == "" \
+				and _is_pirate_fight_callback(actors[actor_id]["native_type"], declaration["source_offset"], declaration["death_callback"]))
 			# The survivor's GroupDead can also prune a legacy corpse that never got its own callback.
 			if not pruned_group and is_valor_guard and runtime["group"] == 0 \
 					and actors[actor_id]["native_source"].get("death_consumed") == true \
@@ -10937,6 +10985,7 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 				and not mine and not _is_sakkara_callback(entry["handle"], callback_offset, callback) \
 				and not _is_prutuk_guard_callback(int(actors[actor_id]["native_type"]), callback_offset, callback) \
 				and not _is_chapter_two_boss_callback(entry["handle"], int(actors[actor_id]["native_type"]), callback_offset, callback) \
+				and not _is_pirate_fight_callback(int(actors[actor_id]["native_type"]), callback_offset, callback) \
 				and not _is_wilbur_champion(entry["handle"], callback_offset, callback))): continue
 		var incoming: Dictionary = actors[actor_id]
 		var consumed: Variant = incoming["native_source"].get("death_consumed")
@@ -11017,6 +11066,7 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 					and not mine \
 					and not _is_prutuk_guard_callback(type, row["source_offset"], row["procedure"]) \
 					and not _is_chapter_two_boss_callback(runtime.get("handle", ""), type, row["source_offset"], row["procedure"]) \
+					and not _is_pirate_fight_callback(type, row["source_offset"], row["procedure"]) \
 					and not _is_sakkara_callback(runtime.get("handle", ""), row["source_offset"], row["procedure"]) \
 					and not _is_wilbur_champion(runtime.get("handle", ""), row["source_offset"], row["procedure"])):
 			return "native callback lies outside its source quest or mounted Valor association"

@@ -772,7 +772,9 @@ func source_event_uses_live_births(procedure: Dictionary) -> bool:
 			or (procedure.get("name") == SECOND_SAKKARA_DEATH and procedure.get("quest") == 26 \
 			and procedure.get("offset") == 72954 and procedure.get("length") == 79) \
 			or (procedure.get("name") == "OMO26start_anim_hq_26" and procedure.get("quest") == 26 \
-			and procedure.get("offset") == 73104 and procedure.get("length") == 184)
+			and procedure.get("offset") == 73104 and procedure.get("length") == 184) \
+			or (procedure.get("name") == "od_3201" and procedure.get("quest") == 32 \
+			and procedure.get("offset") == 74484 and procedure.get("length") == 158)
 	if session == null or not session.campaign.is_empty() or session.start_class != GameSession.START_CLASS:
 		return false
 	if procedure.get("name") == "OMO5002Hinterhalt5002":
@@ -1487,10 +1489,24 @@ func group_dead(record: Dictionary, expected_stop: int = -1) -> int:
 	var offset: int = record.get("offset", -1)
 	if offset == 68050:
 		return _prutuk_group_dead(record, expected_stop)
+	if offset == 74484:
+		if not _owns_glorb_source() or dialogue.current_quest != 32 or not is_running(32) \
+				or record["length"] != 9 or record["args"] != [[11,3201]]:
+			return -1
+		var victim: ActorState = session.registry.get_actor(dialogue.owner_id)
+		if victim == null or not victim.native_death_consumed or victim.native_runtime.get("origin") != "authored" \
+				or not pirate_fight_member(victim.native_type,victim.native_runtime.get("source_offset",-1)) \
+				or not session.native_source_context["groups29968"].get(3201,[]).has(victim.native_reference):
+			return -1
+		return session._valor_group_dead(expected_stop, 3201)
 	if session == null or session.campaign != "underworld" or offset != 58165 \
 			or record.get("length") != 9 or record["args"] != [[11, 1101]]:
 		return -1
 	return session._valor_group_dead(expected_stop)
+
+static func pirate_fight_member(type: int, offset: int) -> bool:
+	return type >= 178 and type <= 181 and (offset - 74855 - (type - 178) * 119) in [0,43,81]
+
 
 
 ## Exact Dwarf guards are already hostile and skip 82B9510's class13 side path.
@@ -1886,6 +1902,48 @@ func group_goto(args: Array) -> bool:
 			"layer": actor.support_layer, "started": false, "attempts": 0, "origin": null})
 	return true
 
+## 82B43EC: selector 123 inserts the group into a 3-wide layout, then
+## scans a 5x5 fallback in x/y order. Selector 138 emits after insertion.
+func pirate_group_transfer(record: Dictionary, apply: bool) -> bool:
+	if not _owns_glorb_source() or dialogue.current_quest != 32 or not is_running(32) \
+			or record["length"] != 24 or record["args"] != [[17,3101],[4,Vector3i(3206,4505,0)],[123,0],[138,0]]:
+		return false
+	var members: Array = session.native_source_context["groups29968"].get(3101,[])
+	if members.size() != 4: return false
+	var landings: Array[Vector2i] = []
+	for i in members.size():
+		var actor: ActorState = session._actor_by_source_reference(members[i])
+		if not session._native_alive(actor) or actor.native_runtime.get("origin") != "authored" \
+				or actor.native_type != (171 if i == 0 else 172) \
+				or actor.native_runtime.get("source_offset") != ([74109,74184,74212,74240][i]):
+			return false
+		var base := Vector2i(3205 + i % 3, 4504 + i / 3)
+		var cell := base
+		if not session.sim.native_recovery_position(actor,cell,0).get("accepted",false):
+			cell = NO_CELL
+			for dx in range(-2,3):
+				for dy in range(-2,3):
+					var candidate := base + Vector2i(dx,dy)
+					if session.sim.native_recovery_position(actor,candidate,0).get("accepted",false):
+						cell = candidate
+						break
+				if cell != NO_CELL: break
+		if cell == NO_CELL: return false
+		landings.append(cell)
+	if not apply: return true
+	var effects: Array = session.native_source_context.get_or_add("script_cast_effect791", [])
+	for i in members.size():
+		var actor: ActorState = session._actor_by_source_reference(members[i])
+		var handle := str(actor.native_runtime["handle"])
+		var cell := landings[i]
+		if not _immediate_npc_teleport([[1,handle],[4,Vector3i(cell.x,cell.y,0)]], true): return false
+		entry(handle)["cell"] = cell
+		effects.append({"ref":session._allocate_native_reference(),"raw":actor.native_movement.world_position,
+			"support":0,"layer":0,"age":0.0,"selector":0,"rgb":33023,"pirate_transfer":true})
+	return true
+
+
+
 
 func _apply_goto(entry: Dictionary, preference: int = 0, raw: Vector2i = NO_CELL) -> void:
 	if session == null or not entry["goto_set"]:
@@ -1995,7 +2053,7 @@ func invoke_death_callback(procedure: String, actor_id: int) -> String:
 	if body.is_empty():
 		return "death callback source procedure is unavailable"
 	if procedure in [GameSession.MINE_DEMON_DEATH, "od_sakkara_kap1", PRUTUK_DEATH,
-			TUKTUK_DEATH, CERIRI_DEATH, SECOND_SAKKARA_DEATH]:
+			TUKTUK_DEATH, CERIRI_DEATH, SECOND_SAKKARA_DEATH, "od_3201"]:
 		return "" if dialogue._run_named_event(body, actor_id) else str(dialogue.last_error)
 	var previous_owner: int = dialogue.owner_id
 	dialogue.owner_id = actor_id
@@ -3669,6 +3727,15 @@ func commit_scripted_stable(plan: Dictionary) -> bool:
 	return session.commit_scripted_stable(plan)
 
 
+func pirate_pawnbroker_state(record: Dictionary, apply: bool) -> bool:
+	if not _owns_glorb_source() or dialogue.current_quest != 9515 or record["length"] != 36 \
+			or record["args"] != [[1,"res:19519"],[9,"dlg_Pfandleiher9515"]]:
+		return false
+	# 824F354 returns without writing when this setup runs before the pawnbroker's birth.
+	var broker: ActorState = session.registry.get_actor(int(entry("res:19519").get("actor_id",0)))
+	return not session._native_alive(broker) or not apply or npc_state(record["args"])
+
+
 func npc_state(args: Array) -> bool:
 	if dialogue == null or args.size() != 2 or int(args[0][0]) != 1:
 		return false
@@ -4246,6 +4313,7 @@ func validate_script_record(record: Dictionary) -> bool:
 			return args.size() == 2 and args[0][0] == 1 and _position_operand(args[1]) != NO_CELL
 	if int(record["op"]) == ScriptVM.OP_SET_NPC_STATE:
 		var args: Array = record["args"]
+		if record.get("offset") == 10554: return pirate_pawnbroker_state(record, false)
 		if record.get("offset") in [63607, 63644]: return quest14_npc_state(record, false)
 		if record.get("offset") == 68120: return prutuk_release_dialogue(record, false)
 		if record.get("offset") in [71305, 73250]: return chapter_two_vilya_state(record, false)
@@ -4278,11 +4346,17 @@ func validate_script_record(record: Dictionary) -> bool:
 			if plan.is_empty(): return false
 			record["follow_plan"] = plan
 			return true
-		if record.get("offset") == 369047 and args == [[1, "res:17452"], [99, "res:17136"], [31, 1000]]:
-			if session == null or not source_live_births: return false
+		if record.get("offset") in [369047,57769]:
+			var pirate: bool = record["offset"] == 57769
+			var expected := [[1,"res:19598"],[99,"res:19597"],[31,40]] if pirate \
+				else [[1,"res:17452"],[99,"res:17136"],[31,1000]]
+			if session == null or not source_live_births or args != expected \
+					or (pirate and (not _owns_glorb_source() or not is_running(32) or record["length"] != 31)):
+				return false
 			var birth: Dictionary = _fill_admission[-1]["births"]
 			if birth.has("stable_plan"): return false
-			var plan: Dictionary = session.prepare_scripted_stable(birth["placements"])
+			var plan: Dictionary = session.prepare_scripted_stable(birth["placements"],
+				GameSession.SCRIPT_PIRATE_STABLE if pirate else GameSession.SCRIPT_STABLE)
 			if plan.is_empty(): return false
 			birth["stable_plan"] = true
 			record["stable_plan"] = plan
@@ -4302,6 +4376,7 @@ func validate_script_record(record: Dictionary) -> bool:
 		if args.size() == 2 and args[1][0] == 77:
 			return _hero_recovery_cell(args).z >= 0
 	if int(record["op"]) == ScriptVM.OP_GROUP_GOTO:
+		if record["offset"] == 74525: return pirate_group_transfer(record, false)
 		if _group_goto_cell(record["args"]) == NO_CELL: return false
 		var members: Array = session.native_source_context["groups29968"].get(record["args"][0][1], [])
 		for reference: int in members:

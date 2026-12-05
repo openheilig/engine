@@ -973,8 +973,60 @@ func _check_pirate_fight(s: GameSession) -> void:
 			"Quest 32 publishes the twelve original enemy bodies: " + reason): return
 	var pending := s.snapshot()
 	reason = s.restore(JSON.parse_string(JSON.stringify(pending, "", true, true)))
-	expect(reason.is_empty() and s.snapshot() == pending and not cast.effects.any(func(row):
-		return row.get("kind") == "MineAutosave"), "cold load retains the twelve enemies without writing another autosave: " + reason)
+	if not expect(reason.is_empty() and s.snapshot() == pending and not cast.effects.any(func(row):
+		return row.get("kind") == "MineAutosave"), "cold load retains the twelve enemies without writing another autosave: " + reason): return
+	_check_pirate_victory(s, enemies.duplicate())
+
+
+func _check_pirate_victory(s: GameSession, enemies: Array) -> void:
+	var cast := s.quest_log
+	var percy := s.registry.get_actor(int(cast.entry("res:17816")["actor_id"]))
+	var before := percy.native_movement.world_position
+	var hero := s.registry.get_actor(s.player_id)
+	hero.native_movement.bind_native_position(Movement.cell_center(Vector2i(3203,4495)), hero.facing)
+	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+	s._stamp_native_cell(hero)
+	for index in enemies.size():
+		var foe := s._actor_by_source_reference(enemies[index])
+		hero = s.registry.get_actor(s.player_id)
+		foe.hp = 0
+		s._consume_native_death(foe, hero)
+		var remaining: Array = s.native_source_context["groups29968"].get(3201, [])
+		if not expect(s.error.is_empty() and remaining.size() == enemies.size() - index - 1 and cast.is_running(32),
+				"pirate death %d must be delivered once while Quest 32 stays active: %s" % [index+1,s.error]): return
+		if index == 0:
+			var marker: Dictionary = s.native_source_context.get(GameSession.VALOR_GROUP_COMPASS, {})
+			if not expect(remaining.has(marker.get("reference")) and s.compass_slots()["temporary"] != null,
+					"the native survivor compass points to one of the eleven remaining pirates"): return
+			var progress := s.snapshot()
+			var forged := progress.duplicate(true)
+			var world: Dictionary = ActorState.decode_source_data(forged["native_world"])
+			world["context"]["groups29968"][3201].sort()
+			forged["native_world"] = var_to_bytes(world).hex_encode()
+			if not expect(not s.restore(forged).is_empty() and s.snapshot() == progress,
+					"reordering surviving pirates would change their original compass selection"): return
+			var restored := s.restore(JSON.parse_string(JSON.stringify(progress, "", true, true)))
+			if not expect(restored.is_empty() and s.snapshot() == progress,
+					"cold load retains the remaining group and closest survivor marker: " + restored): return
+			percy = s.registry.get_actor(percy.id)
+		if index < enemies.size() - 1:
+			if not expect(not cast.entry("res:17816").get("dialogue_enabled") and percy.native_movement.world_position == before,
+					"surviving enemies keep Percy in place and silent"): return
+			continue
+		if not expect(cast.quest_targets[32].get("handle") == "res:17816"
+				and cast.entry("res:17816")["dialogue"] == s.dialogue_runtime.definition_index("dlg_pottypercy_hq_32")
+				and Movement.native_cell(percy.native_movement.world_position).distance_squared_to(Vector2i(3206,4505)) <= 18,
+				"the final death moves the same Percy and exposes his Quest 32 acknowledgement"): return
+	var stable: Dictionary = s.native_source_context.get(GameSession.SCRIPT_PIRATE_STABLE, {})
+	var setup: Dictionary = s.native_source_context.get(QuestCast.QUEST_SETUP, {})
+	if not expect(stable.get("level") == 40 and stable.get("xp_class") == 9 \
+			and setup.has(7620) and setup.has(7622) and setup.has(9515),
+			"pirate victory turns on the original side quests and level-40 horse stock"): return
+	var after := s.snapshot()
+	var reason := s.restore(JSON.parse_string(JSON.stringify(after, "", true, true)))
+	if not expect(reason.is_empty() and s.snapshot() == after, "cold load retains the pirate victory: " + reason): return
+	s._consume_native_death(s._actor_by_source_reference(enemies.back()), s.registry.get_actor(s.player_id))
+	expect(s.snapshot() == after, "repeating the last dead body cannot move the party or wake another encounter")
 
 
 func _check_prutuk_door_two(s: GameSession) -> void:

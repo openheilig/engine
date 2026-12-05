@@ -349,7 +349,7 @@ func prepare_records(recs: Array, host: Object,
 					or not _visit_record(r, host, true):
 				refused_op = op
 				if host.has_method("end_script_validation"): host.end_script_validation()
-				return {"ok": false, "error": "%s refuses operand for opcode %d" % [r.get("procedure", "hook"), op]}
+				return {"ok": false, "error": "%s refuses operand for opcode %d at %d" % [r.get("procedure", "hook"), op, r.get("offset",-1)]}
 			continue
 		if not IMPLEMENTED.has(op) or not HOST_METHOD.has(op) or not host.has_method(HOST_METHOD[op]):
 			refused_op = op
@@ -358,7 +358,7 @@ func prepare_records(recs: Array, host: Object,
 		if host.has_method("validate_script_record") and not _visit_record(r, host, true):
 			refused_op = op
 			if host.has_method("end_script_validation"): host.end_script_validation()
-			return {"ok": false, "error": "%s refuses operand for opcode %d" % [r.get("procedure", "hook"), op]}
+			return {"ok": false, "error": "%s refuses operand for opcode %d at %d" % [r.get("procedure", "hook"), op, r.get("offset",-1)]}
 	if host.has_method("end_script_validation"):
 		host.end_script_validation()
 	return {"ok": true, "records": path}
@@ -1067,6 +1067,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 		OP_NOP:
 			pass
 		OP_SET_NPC_STATE:
+			if rec.get("offset") == 10554: return host.pirate_pawnbroker_state(rec, true)
 			if rec.get("offset") in [63607, 63644]:
 				return host.quest14_npc_state(rec, true)
 			if rec.get("offset") == 68120: return host.prutuk_release_dialogue(rec, true)
@@ -1121,6 +1122,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 		OP_BASE_TRIGGER:
 			return host.set_runtime_base_trigger(a, int(rec.get("offset", -1)))
 		OP_GROUP_GOTO:
+			if rec["offset"] == 74525: return host.pirate_group_transfer(rec, true)
 			return host.group_goto(a)
 		OP_GROUP_STATE:
 			return host.group_state(rec, true)
