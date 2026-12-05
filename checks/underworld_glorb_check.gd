@@ -706,11 +706,45 @@ func _check_ceriri_gate(s: GameSession) -> void:
 	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
 	s._stamp_native_cell(hero)
 	reason = cast.enter_runtime_base_trigger(gate, 0, hero.id)
-	expect(reason.is_empty() and cast.entry("res:17792")["actor_id"] == demon.id
+	if not expect(reason.is_empty() and cast.entry("res:17792")["actor_id"] == demon.id
 			and hero.native_movement.world_position == Movement.cell_center(Vector2i(2540, 3565))
 			and hero.native_runtime["relations924"] == party
 			and s.native_source_context["runtime_base_triggers"].filter(func(row): return row["offset"] == 70450).size() == 1,
-			"using the stock gate again transports the same party without restarting Quest 26: " + reason)
+			"using the stock gate again transports the same party without restarting Quest 26: " + reason): return
+	_check_second_sakkara_glyph(s, demon.id)
+
+
+func _check_second_sakkara_glyph(s: GameSession, demon_id: int) -> void:
+	var cast := s.quest_log
+	var demon := s.registry.get_actor(demon_id)
+	var hero := s.registry.get_actor(s.player_id)
+	hero.native_movement.bind_native_position(demon.native_movement.world_position, hero.facing)
+	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+	hero.support_ref = demon.support_ref
+	hero.support_layer = demon.support_layer
+	s._stamp_native_cell(hero)
+	demon.hp = 0
+	s._consume_native_death(demon, hero)
+	var drops := s.items.all_instances().filter(func(item): return item.definition_id == 4942)
+	if not expect(s.error.is_empty() and drops.size() == 1 and drops[0].cell == Vector2i(2540, 3575)
+			and cast.quest_targets[26].get("handle") == "res:17822",
+			"the second Sakkara drops his own glyph after the previously consumed identity: " + s.error): return
+	var id: int = drops[0].instance_id
+	var loose := s.snapshot()
+	var reason := s.restore(JSON.parse_string(JSON.stringify(loose, "", true, true)))
+	if not expect(reason.is_empty() and s.snapshot() == loose,
+			"cold load retains the second Sakkara's uncollected glyph: " + reason): return
+	reason = s.pickup_item(id)
+	if not expect(reason.is_empty() and s.items.instance(id) == null and cast.is_running(26)
+			and cast.quest_targets[26]["cell"] == Vector2i(2540, 3564)
+			and s.native_source_context.get("runtime_base_triggers", []).filter(func(row):
+				return row["offset"] == 73037 and row["cell"] == Vector2i(2540, 3564) \
+					and row["end"] == Vector2i(2541, 3565) and row["layer"] == 0).size() == 1,
+			"taking the second Sakkara's glyph arms the original Chapter Two close once: " + reason): return
+	var taken := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(taken, "", true, true)))
+	expect(reason.is_empty() and s.snapshot() == taken and not s.pickup_item(id).is_empty(),
+			"cold loading and repeating Take cannot recreate the Chapter Two closing trigger: " + reason)
 
 
 func _check_tuktuk_exit(s: GameSession) -> bool:

@@ -4157,7 +4157,7 @@ func _ground_quest_take(item: ItemInstances.Instance) -> String:
 	var records: Array = dialogue_runtime.vm.decode(code, offset, length)
 	if records.size() != 1: return ""
 	var binding := QuestCast.ground_quest_binding(records[0]["args"])
-	if offset in [63054, 65219, 70540]:
+	if offset in QuestCast.SOURCE_GLYPH_OFFSETS:
 		binding = quest_log.mine_glyph_binding(records[0]["args"], offset)
 		return binding.get("take", "") if binding.get("definition") == item.definition_id else ""
 	if binding.is_empty() and item.definition_id == 6081:
@@ -6395,7 +6395,8 @@ func _is_wilbur_champion(handle: String, offset: int, callback: String) -> bool:
 
 func _is_sakkara_callback(handle: String, offset: int, callback: String) -> bool:
 	return quest_log._owns_glorb_source() and handle == "res:17792" \
-		and offset == 65551 and callback == "od_sakkara_kap1"
+		and ((offset == 65551 and callback == "od_sakkara_kap1") \
+			or (offset == 73454 and callback == QuestCast.SECOND_SAKKARA_DEATH))
 
 func _is_prutuk_guard_callback(type: int, offset: int, callback: String) -> bool:
 	return quest_log._owns_glorb_source() and type == 187 and offset in [68337,68410] \
