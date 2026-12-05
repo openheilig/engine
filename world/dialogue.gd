@@ -720,7 +720,8 @@ func _validate_source(state: Variant, bindings: Dictionary) -> String:
 			if handle.nocasecmp_to(command["handle"]) == 0:
 				binding = bindings[handle]
 		if (binding.is_empty() or binding.get("deleted", true)) \
-				and not (int(command["kind"]) == 14 and command["handle"] == "HERO"):
+				and not (command["handle"] == "HERO" and (int(command["kind"]) == 14 \
+					or int(command["kind"]) == 2 and host._owns_glorb_source() and command.has("deadline"))):
 			return "source actor task has no live cast identity"
 		var kind := int(command["kind"])
 		if kind == 14:
@@ -739,7 +740,7 @@ func _validate_source(state: Variant, bindings: Dictionary) -> String:
 			continue
 		if kind == 2:
 			if command.has("deadline"):
-				if command.size() != 3 or command["handle"] != "res:17801" \
+				if command.size() != 3 or command["handle"] not in ["res:17801","HERO"] \
 						or not command["deadline"] is float or not is_finite(command["deadline"]) or command["deadline"] < 0.0:
 					return "invalid saved actor deadline"
 				continue

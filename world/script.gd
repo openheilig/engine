@@ -960,6 +960,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 			if a.size() >= 2:
 				host.set_script_var(str(a[0][1]), int(a[1][1]))
 		OP_CREATE_NPC:
+			if rec.get("offset") == 79662: return host.rebind_volcano_percy(rec, true)
 			var giver: Variant = dynamic_quest_giver(a)
 			if giver == null: return false
 			var handle := ""
@@ -1124,7 +1125,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 			if rec["offset"] == 78820: return host.vernon_unnamed_trigger(rec)
 			return host.set_runtime_base_trigger(a, int(rec.get("offset", -1)))
 		OP_GROUP_GOTO:
-			if rec["offset"] in [74525,78796]: return host.pirate_group_transfer(rec, true)
+			if rec["offset"] in [74525,78796,79639]: return host.pirate_group_transfer(rec, true)
 			return host.group_goto(a)
 		OP_GROUP_STATE:
 			return host.group_state(rec, true)

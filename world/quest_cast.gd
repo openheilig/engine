@@ -977,6 +977,12 @@ func is_demon_missing_motion(actor: ActorState, motion: int) -> bool:
 		and session.native_models().native_motion_absent(actor.native_motion.model_entry, motion)
 
 func queue_actor_wait(args: Array, apply: bool) -> bool:
+	if args == [[1,"HERO"],[95,3]] and _owns_glorb_source() and dialogue.current_quest == 35:
+		if not session._native_alive(session.registry.get_actor(session.player_id)): return false
+		if apply:
+			if (script_mode & 1) == 0: return false
+			source_commands.append({"handle":"HERO","kind":2,"deadline":session.sim.native_ring_dispatch_clock + 3.0})
+		return true
 	var wait := 0.0
 	if args == [[1, "res:17801"], [95, -250]]: wait = 2.5
 	elif args == [[1, "res:17801"], [1, "res:17801"], [95, -150]]: wait = 1.5
@@ -1927,15 +1933,42 @@ func group_goto(args: Array) -> bool:
 
 ## 82B43EC: selector 123 inserts the group into a 3-wide layout, then
 ## scans a 5x5 fallback in x/y order. Selector 138 emits after insertion.
-func pirate_group_transfer(record: Dictionary, apply: bool) -> bool:
-	var shore: bool = record["offset"] == 78796
-	var center := Vector3i(2695,4980,0) if shore else Vector3i(3206,4505,0)
-	if not _owns_glorb_source() or dialogue.current_quest != (34 if shore else 32) \
-			or not is_running(33 if shore else 32) or record["length"] != 24 \
-			or record["args"] != [[17,3101],[4,center],[123,0],[138,0]]:
+const PERCY_VOLCANO_POSITION := Vector3i(4780,5971,0)
+const PERCY_VOLCANO_BINDING := [[1,"res:17816"],[2,171],[9,"dlg_pottypercy_hq_35"],[107,1],[14,0],
+	[4,PERCY_VOLCANO_POSITION],[17,3101]]
+
+func rebind_volcano_percy(record: Dictionary, apply: bool) -> bool:
+	if not _owns_glorb_source() or dialogue.current_quest != 35 or record["length"] != 64 \
+			or record["args"] != PERCY_VOLCANO_BINDING: return false
+	var percy: ActorState = session.registry.get_actor(int(entry("res:17816").get("actor_id",0)))
+	var index: int = dialogue.definition_index("dlg_pottypercy_hq_35")
+	var teleport := [[1,"res:17816"],[4,PERCY_VOLCANO_POSITION]]
+	if not session._native_alive(percy) or percy.native_type != 171 \
+			or percy.native_runtime.get("source_offset") != 74109 or percy.native_runtime["group"] != 3101 \
+			or not session.native_source_context["groups29968"].get(3101, []).has(percy.native_reference) \
+			or session.is_hostile(percy.id) or index <= 0 or not _immediate_npc_teleport(teleport, false):
 		return false
+	if not apply: return true
+	if not _immediate_npc_teleport(teleport, true) or not dialogue.bind_dialogue("res:17816", index):
+		return false
+	percy.native_runtime["flags695"] |= 8
+	percy.native_runtime["flags512"] &= ~0x40
+	percy.native_runtime["dialogue581"] = index
+	entry("res:17816")["cell"] = Vector2i(PERCY_VOLCANO_POSITION.x,PERCY_VOLCANO_POSITION.y)
+	return true
+
+
+func pirate_group_transfer(record: Dictionary, apply: bool) -> bool:
+	var volcano: bool = record["offset"] == 79639
+	var shore: bool = record["offset"] == 78796
+	var center := PERCY_VOLCANO_POSITION if volcano else (Vector3i(2695,4980,0) if shore else Vector3i(3206,4505,0))
+	if not _owns_glorb_source() or dialogue.current_quest != (35 if volcano else (34 if shore else 32)) \
+			or record["length"] != (23 if volcano else 24) \
+			or record["args"] != ([[17,3101],[4,center],[123,0]] if volcano else [[17,3101],[4,center],[123,0],[138,0]]):
+		return false
+	if not (is_running(34) or is_done(34) if volcano else is_running(33 if shore else 32)): return false
 	var members: Array = session.native_source_context["groups29968"].get(3101,[])
-	if members.size() != (5 if shore else 4): return false
+	if members.size() != (5 if shore or volcano else 4): return false
 	var landings: Array[Vector2i] = []
 	for i in members.size():
 		var actor: ActorState = session._actor_by_source_reference(members[i])
@@ -1957,17 +1990,18 @@ func pirate_group_transfer(record: Dictionary, apply: bool) -> bool:
 		if cell == NO_CELL: return false
 		landings.append(cell)
 	if not apply:
-		if source_live_births: _fill_admission[-1]["births"]["next_reference"] += members.size()
+		if source_live_births and not volcano: _fill_admission[-1]["births"]["next_reference"] += members.size()
 		return true
-	var effects: Array = session.native_source_context.get_or_add("script_cast_effect791", [])
+	var effects: Array = [] if volcano else session.native_source_context.get_or_add("script_cast_effect791", [])
 	for i in members.size():
 		var actor: ActorState = session._actor_by_source_reference(members[i])
 		var handle := str(actor.native_runtime["handle"])
 		var cell := landings[i]
 		if not _immediate_npc_teleport([[1,handle],[4,Vector3i(cell.x,cell.y,0)]], true): return false
 		entry(handle)["cell"] = cell
-		effects.append({"ref":session._allocate_native_reference(),"raw":actor.native_movement.world_position,
-			"support":0,"layer":0,"age":0.0,"selector":0,"rgb":33023,"pirate_transfer":true})
+		if not volcano:
+			effects.append({"ref":session._allocate_native_reference(),"raw":actor.native_movement.world_position,
+				"support":0,"layer":0,"age":0.0,"selector":0,"rgb":33023,"pirate_transfer":true})
 	return true
 
 
@@ -4521,7 +4555,7 @@ func validate_script_record(record: Dictionary) -> bool:
 		if args.size() == 2 and args[1][0] == 77:
 			return _hero_recovery_cell(args).z >= 0
 	if int(record["op"]) == ScriptVM.OP_GROUP_GOTO:
-		if record["offset"] in [74525,78796]: return pirate_group_transfer(record, false)
+		if record["offset"] in [74525,78796,79639]: return pirate_group_transfer(record, false)
 		if _group_goto_cell(record["args"]) == NO_CELL: return false
 		var members: Array = session.native_source_context["groups29968"].get(record["args"][0][1], [])
 		for reference: int in members:
@@ -4560,6 +4594,8 @@ func validate_script_record(record: Dictionary) -> bool:
 	# Every authored CreateNPC reserves one body across combined Init/Enter.
 	# This explicit port ceiling does not borrow capacity from future deletes/
 	# cache retirement or silently omit duplicate declarations.
+	if record["op"] == ScriptVM.OP_CREATE_NPC and record["offset"] == 79662:
+		return rebind_volcano_percy(record, false)
 	if int(record["op"]) == ScriptVM.OP_CREATE_NPC and ScriptVM.dynamic_quest_giver(record["args"]) == null:
 		return false
 	if int(record["op"]) == ScriptVM.OP_CREATE_NPC and session != null:

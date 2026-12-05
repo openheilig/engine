@@ -1279,8 +1279,47 @@ func _check_vernon_amulet(s: GameSession) -> void:
 	vernon = s.registry.get_actor(vernon_id)
 	vernon.hp = 0
 	s._consume_native_death(vernon,s.registry.get_actor(s.player_id))
-	expect(s.error.is_empty() and _vernon_volcano_route(s),
-		"Vernon’s original combat death opens the same volcano approach: " + s.error)
+	if not expect(s.error.is_empty() and _vernon_volcano_route(s),
+			"Vernon’s original combat death opens the same volcano approach: " + s.error): return
+	_check_volcano_waypoints(s)
+
+
+func _check_volcano_waypoints(s: GameSession) -> void:
+	var cast := s.quest_log
+	var dlg := s.dialogue_runtime
+	for boundary: Array in [[Vector2i(2589,4883),Vector2i(3656,6303),"trg_hq_34b"],
+			[Vector2i(3656,6303),Vector2i(4752,5979),"trg_eq_34"]]:
+		var reason := cast.enter_runtime_base_trigger(boundary[0],0,s.player_id)
+		if not expect(reason.is_empty() and cast.quest_targets[34].get("cell") == boundary[1] \
+				and s.native_source_context.get("runtime_base_triggers", []).filter(func(row): \
+					return row.get("name") == boundary[2]).size() == 1,
+				"the named volcano threshold installs exactly its next approach: " + reason): return
+		var advanced := s.snapshot()
+		if not expect(cast.enter_runtime_base_trigger(boundary[0],0,s.player_id).is_empty() \
+				and s.snapshot() == advanced, "recrossing an old volcano threshold is inert"): return
+	var prior := s.snapshot()
+	var opcode: int = dlg.code.decode_u16(79662)
+	dlg.code.encode_u16(79662,0xffff)
+	var refused := cast.enter_runtime_base_trigger(Vector2i(4752,5979),0,s.player_id)
+	dlg.code.encode_u16(79662,opcode)
+	if not expect(not refused.is_empty() and s.snapshot() == prior,
+			"a malformed Percy arrival refuses before deleting the Quest 34 goal or moving the crew"): return
+	var percy_id := int(cast.entry("res:17816")["actor_id"])
+	var percy := s.registry.get_actor(percy_id)
+	var crew: Array = s.native_source_context["groups29968"][3101].duplicate()
+	var reason := cast.enter_runtime_base_trigger(Vector2i(4752,5979),0,s.player_id)
+	if not expect(reason.is_empty() and cast.is_done(34) and cast.is_running(35) \
+			and cast.quest_targets[35].get("handle") == "res:17816",
+			"the final volcano threshold closes Quest 34 and starts Percy’s original encounter: " + reason): return
+	if not expect(int(cast.entry("res:17816")["actor_id"]) == percy.id \
+			and s.native_source_context["groups29968"][3101] == crew \
+			and cast.entry("res:17816")["dialogue"] == dlg.definition_index("dlg_pottypercy_hq_35") \
+			and cast.source_commands.any(func(row): return row.get("handle") == "HERO" and row.has("deadline")),
+			"the volcano moves and rebinds the existing Percy and crew, with the original Hero wait"): return
+	var arrived := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(arrived, "", true, true)))
+	expect(reason.is_empty() and s.snapshot() == arrived,
+		"cold load preserves the arrived crew, dialogue and destination without replay: " + reason)
 
 
 func _vernon_volcano_route(s: GameSession) -> bool:
