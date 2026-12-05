@@ -141,8 +141,8 @@ static func validate(args: Array) -> String:
 				if triple == null:
 					return "FillSector tag0x%02x requires its complete signed i32 triple" % tag
 				if tag == 0x19:
-					if triple.x <= 0 or triple.y <= 0:
-						return "FillSector population entry requires positive type and weight"
+					if triple.x <= 0 or triple.y < 0:
+						return "FillSector population entry requires positive type and nonnegative weight"
 					entries += 1
 					weight += triple.y
 				else:

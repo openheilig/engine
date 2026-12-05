@@ -124,8 +124,26 @@ func _init() -> void:
 	result = _plan(_args(), ctx, tuning, draws, terrain)
 	expect(not result["ok"] and draws.count == 0, "unsupported equipment pools refuse before RNG")
 	expect(Fill.validate([[0x19, 516]]) != "", "lossy VM triple refuses instead of inventing weight and membership")
+	_check_zero_weight_rows(tuning)
 	_more_invariants()
 	finish()
+
+func _check_zero_weight_rows(tuning: Tuning) -> void:
+	var args := [[0x19, Vector3i(520, 0, 3)], [0x19, Vector3i(521, 100, 1)], [0x19, Vector3i(520, 0, 2)]]
+	for roll in [0, 99]:
+		var draws := Draws.new()
+		draws.values = [0, 0, roll]
+		var result := _plan(args, _ctx(), tuning, draws, Terrain.new())
+		var births: Array = result["births"]
+		var expected := 3 if roll == 0 else 1
+		expect(result["ok"] and births.size() == 1 and births[0]["membership"] == expected,
+				"authored zero-weight rows retain the native inclusive choice at roll %d" % roll)
+	var invalid := args.duplicate()
+	invalid[2] = [0x19, Vector3i(520, -1, 2)]
+	var draws := Draws.new()
+	var result := _plan(invalid, _ctx(), tuning, draws, Terrain.new())
+	expect(not result["ok"] and draws.count == 0, "negative weight still refuses before any draw")
+
 
 func _more_invariants() -> void:
 	var tuning := Tuning.new()
