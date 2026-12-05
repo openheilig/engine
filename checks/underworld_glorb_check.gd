@@ -1332,8 +1332,33 @@ func _check_volcano_waypoints(s: GameSession) -> void:
 				"each original crew reference becomes a hostile attacker"): return
 	var pending := s.snapshot()
 	reason = s.restore(JSON.parse_string(JSON.stringify(pending, "", true, true)))
-	expect(reason.is_empty() and s.snapshot() == pending,
-		"cold load resumes the same pirate battle without repeating its choice: " + reason)
+	if not expect(reason.is_empty() and s.snapshot() == pending,
+			"cold load resumes the same pirate battle without repeating its choice: " + reason): return
+	_check_volcano_door(s, percy_id, crew)
+
+
+func _check_volcano_door(s: GameSession, percy_id: int, crew: Array) -> void:
+	var dlg := s.dialogue_runtime
+	var cast := s.quest_log
+	var entered := s.enter_sector(Vector2i(74,93),dlg.table,dlg.code)
+	var store := cast._trigger_store()
+	var trigger := int(store.script_trigger_names().get("962",-1))
+	if not expect(entered.ok and trigger >= 0 and store.script_trigger_reference("962") > 16 \
+			and store.state(trigger) & 0x8000, "the native volcano sector owns its closed door: " + entered.get("error","")): return
+	var percy := s.registry.get_actor(percy_id)
+	percy.hp = 0
+	s._consume_native_death(percy,s.registry.get_actor(s.player_id))
+	if not expect(s.error.is_empty() and cast.is_done(35) and cast.is_running(36) \
+			and store.state(trigger) & 1 and not store.state(trigger) & 0x8000,
+			"Percy’s death alone opens the authored door and starts the next Sakkara quest: " + s.error): return
+	for ref: int in crew:
+		if ref != percy.native_reference:
+			if not expect(s._native_alive(s._actor_by_source_reference(ref)),
+					"the door does not require the other four pirates to die"): return
+	var after := s.snapshot()
+	var reason := s.restore(JSON.parse_string(JSON.stringify(after, "", true, true)))
+	expect(reason.is_empty() and s.snapshot() == after,
+		"cold load preserves the open volcano passage and the next quest: " + reason)
 
 
 func _vernon_volcano_route(s: GameSession) -> bool:

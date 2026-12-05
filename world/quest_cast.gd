@@ -764,6 +764,9 @@ func named_checkpoint_entry_births(procedure: Dictionary, quest: int) -> bool:
 		74642:
 			return quest == 32 and procedure.get("name") == "QIS_OnEnter32" \
 				and procedure.get("length") == 689 and _owns_glorb_source()
+		80033:
+			return quest == 36 and procedure.get("name") == "QIS_OnEnter36" \
+				and procedure.get("length") == 267 and _owns_glorb_source()
 		78601:
 			return quest == 34 and procedure.get("name") == "QIS_OnEnter34" \
 				and procedure.get("length") == 363 and _owns_glorb_source()
@@ -1850,9 +1853,10 @@ func create_npc(handle: String, creature: int, name: String, task: String,
 		if session != null and session.campaign == "underworld" \
 				and key in ["res:17801", "res:17790"] and entry(key).get("deleted", false):
 			index = int(_by_handle[key])
-		elif key == "res:17792" and source_offset == 73454 and creature == 94 \
+		elif key == "res:17792" and source_offset in SAKKARA_PREDECESSOR and creature == 94 \
 				and session != null and session.quest_log._owns_glorb_source() \
-				and _is_consumed_first_sakkara(session.registry.get_actor(int(entry(key)["actor_id"])), entry(key)["creation"]):
+				and is_consumed_sakkara(session.registry.get_actor(int(entry(key)["actor_id"])), \
+					entry(key)["creation"], SAKKARA_PREDECESSOR[source_offset].x):
 			# Native CreateNPC binds the name to a new referent and keeps the corpse.
 			pass
 		elif key != "non_unique":
@@ -1878,9 +1882,11 @@ func create_npc(handle: String, creature: int, name: String, task: String,
 	return true
 
 
-static func _is_consumed_first_sakkara(actor: ActorState, declaration: Dictionary) -> bool:
+const SAKKARA_PREDECESSOR := {73454: Vector2i(65551,26), 80212: Vector2i(73454,36)}
+
+static func is_consumed_sakkara(actor: ActorState, declaration: Dictionary, offset: int) -> bool:
 	return actor != null and actor.native_type == 94 and actor.native_death_consumed \
-		and declaration.get("source_offset") == 65551
+		and declaration.get("source_offset") == offset
 
 
 ## Goto is a command, not a placement. Preserve the creation point even when
@@ -1948,6 +1954,14 @@ static func is_volcano_pirate(type: int, runtime: Dictionary) -> bool:
 	var i := PERCY_CREW_BIRTHS.find(runtime.get("source_offset"))
 	return i >= 0 and PERCY_CREW_TYPES[i] == type and runtime.get("group") == 3101 \
 		and runtime.get("origin") == "authored"
+
+func close_volcano_percy(record: Dictionary) -> bool:
+	if not _owns_glorb_source() or dialogue.current_quest != 35 or not is_running(35) \
+			or record["length"] != 16 or record["args"] != [[1,"res:17816"]]: return false
+	var body: ActorState = session.registry.get_actor(dialogue.owner_id)
+	# A bare NPCstate leaves bindings and options at their sentinels.
+	return body != null and body.native_death_consumed and session._is_percy_betrayal(body.native_type,body.native_runtime)
+
 
 func volcano_percy_state(record: Dictionary, apply: bool) -> bool:
 	if not _owns_glorb_source() or dialogue.current_quest != 35 or not is_running(35) \
@@ -2188,6 +2202,9 @@ func invoke_death_callback(procedure: String, actor_id: int) -> String:
 	if _vernon_amulet_death(body):
 		return "" if dialogue._run_named_event(body, actor_id) else str(dialogue.last_error)
 	var victim: ActorState = session.registry.get_actor(actor_id)
+	if procedure == "od_pottypercy" and body.get("quest") == 35 and body.get("offset") == 79428 \
+			and body.get("length") == 120 and victim != null and session._is_percy_betrayal(victim.native_type,victim.native_runtime):
+		return "" if dialogue._run_named_event(body, actor_id) else str(dialogue.last_error)
 	if procedure == "od_vernon" and body.get("quest") == 34 and body.get("offset") == 78096 \
 			and body.get("length") == 103 and victim != null and session._is_vernon_duel(victim.native_type,victim.native_runtime):
 		return "" if dialogue._run_named_event(body, actor_id) else str(dialogue.last_error)
@@ -2662,6 +2679,7 @@ func mine_glyph_binding(args: Array, offset: int) -> Dictionary:
 const UNDERWORLD_AUTOSAVES := {
 	61326: [13,1,30], 61629: [13,1,30], 63353: [14,2,30],
 	67187: [22,3,30], 70619: [25,5,30], 74651: [32,6,1], 78631: [34,7,1],
+	80042: [36,8,1],
 }
 
 func mine_autosave(record: Dictionary, apply: bool) -> bool:
@@ -3061,6 +3079,7 @@ const UNDERWORLD_DOORS := {
 	"94": ["PRUTUK_DOOR_2",5783,Vector2i(1200,712),Vector2i(64437,38372),54,
 		[Vector2i(1200,713),Vector2i(1200,714),Vector2i(1200,715),Vector2i(1200,716)],"prutuk_door_two_pending"],
 	"95": ["HQ_MINE_01_ENDRAUM",5704,Vector2i(1199,4288),Vector2i(64374,230162),59,[Vector2i(1198,4288)],""],
+	"962": ["VULKAN_DOOR",5709,Vector2i(4753,5979),Vector2i(255082,320879),53,[Vector2i(4753,5980)],""],
 }
 
 func _underworld_door_trigger(offset: int) -> String:
@@ -3076,6 +3095,7 @@ func _underworld_door_trigger(offset: int) -> String:
 		2006040: return "67"
 		593363: return "94"
 		2067144: return "95"
+		2398974: return "962"
 	return ""
 
 func set_prutuk_door(record: Dictionary, apply: bool) -> bool:
@@ -3098,6 +3118,42 @@ func set_prutuk_door(record: Dictionary, apply: bool) -> bool:
 	if releasing: return false
 	if apply: session.native_source_context.get_or_add(door[6], true)
 	return true
+
+func set_volcano_door(record: Dictionary, apply: bool) -> bool:
+	if not _owns_glorb_source() or dialogue.current_quest != 35 or not is_running(35) \
+			or record["length"] != 19 or record["args"] != [[1,"VULKAN_DOOR"],[7,0],[15,0]]:
+		return false
+	var percy: ActorState = session.registry.get_actor(dialogue.owner_id)
+	if percy == null or not percy.native_death_consumed \
+			or not session._is_percy_betrayal(percy.native_type,percy.native_runtime):
+		return false
+	var store := _trigger_store()
+	if store == null or store.script_trigger_reference("962") <= 16: return false
+	var id := int(store.script_trigger_names()["962"])
+	return not apply or _apply_prutuk_door(store,id,false)
+
+
+const VOLCANO_GATE := "volcano_gate_source"
+const VOLCANO_GATE_CELL := Vector2i(4673,5997)
+
+func _birth_volcano_gate(args: Array, apply: bool) -> bool:
+	if not _owns_glorb_source() or not source_live_births or dialogue.current_quest != 36 \
+			or args != [[1,"res:17803"],[2,1161],[4,"pos_dimgate_hq_36"]] \
+			or script_position("pos_dimgate_hq_36") != VOLCANO_GATE_CELL \
+			or session._native_items.category_of(1161) != 12:
+		return false
+	var barriers: Dictionary = session.native_source_context.get("script_ritual_barriers",{})
+	if barriers.has(VOLCANO_GATE): return false
+	if not apply:
+		var births: Dictionary = _fill_admission[-1]["births"]
+		if int(births["next_reference"]) >= 0x7fffffff: return false
+		births["next_reference"] += 1
+		return true
+	barriers[VOLCANO_GATE] = {"ref":session._allocate_native_reference(),
+		"raw":Movement.cell_center(VOLCANO_GATE_CELL),"support":0,"layer":0,"age":0.0}
+	session.native_source_context["script_ritual_barriers"] = barriers
+	return true
+
 
 func _apply_prutuk_door(store: RefCounted, id: int, locking: bool) -> bool:
 	if locking:
@@ -3556,6 +3612,7 @@ func create_script_object(args: Array, offset: int = -1) -> bool:
 	if _opening_barrier_offset(offset): return _opening_barrier(args,offset,true)
 	if offset in [1702793,1700781]: return _birth_daemon_chest(args,offset,true)
 	if offset == 66664: return _mine_exit_object(args, true)
+	if offset == 80169: return _birth_volcano_gate(args,true)
 	if not _underworld_door_trigger(offset).is_empty(): return _birth_underworld_door(args, offset, true)
 	if offset in CHAPTER_PORTALS or ChapterOne.dust_index(offset) >= 0 or second_dust_index(offset) >= 0:
 		return chapter_effect(args, offset, true)
@@ -4436,6 +4493,8 @@ func validate_script_record(record: Dictionary) -> bool:
 		return group_state(record, false)
 	if record["op"] == ScriptVM.OP_SET_NPC_STATE and record["offset"] == VERNON_DECLINE_STATE:
 		return vernon_decline_state(record, false)
+	if record["op"] == ScriptVM.OP_SET_NPC_STATE and record["offset"] == 79428:
+		return close_volcano_percy(record)
 	if record["op"] == ScriptVM.OP_SET_NPC_STATE and record["offset"] == PERCY_BETRAYAL_STATE:
 		return volcano_percy_state(record, false)
 	if int(record["op"]) == ScriptVM.OP_SET_NPC_STATE and record.get("offset") in [471032, 471091]:
@@ -4483,6 +4542,8 @@ func validate_script_record(record: Dictionary) -> bool:
 			return record["length"] == 53 and _birth_daemon_chest(record["args"],record["offset"],false)
 		if record.get("offset") == 66664:
 			return record["length"] == 22 and _mine_exit_object(record["args"], false)
+		if record["offset"] == 80169:
+			return record["length"] == 43 and _birth_volcano_gate(record["args"],false)
 		if record.get("offset") in CHAPTER_PORTALS or ChapterOne.dust_index(record.get("offset", -1)) >= 0 \
 				or second_dust_index(record.get("offset", -1)) >= 0:
 			return record["length"] == (56 if record["offset"] in CHAPTER_PORTALS else 30) \
@@ -4592,6 +4653,7 @@ func validate_script_record(record: Dictionary) -> bool:
 	if int(record["op"]) == ScriptVM.OP_OBJECT_STATE:
 		if record.get("offset") in [64400,71826]: return close_chapter_portal(record, false)
 		if record.get("offset") in [67456,67279,68095,73138]: return set_prutuk_door(record, false)
+		if record["offset"] == 79476: return set_volcano_door(record,false)
 		if record.get("offset") in [512446, 508861]:
 			return set_region22_door_state(record, false)
 		return set_script_object_state(record["args"], false)
@@ -4722,6 +4784,13 @@ func validate_script_record(record: Dictionary) -> bool:
 	if int(record["op"]) == ScriptVM.OP_CREATE_NPC and ScriptVM.dynamic_quest_giver(record["args"]) == null:
 		return false
 	if int(record["op"]) == ScriptVM.OP_CREATE_NPC and session != null:
+		if record["offset"] == 80212:
+			var previous := entry("res:17792")
+			if not _owns_glorb_source() or dialogue.current_quest != 36 or record["length"] != 68 \
+					or record["args"] != [[1,"res:17792"],[2,94],[4,"pos_sakkara_hq_36"],[5,"od_sakkara_hq_36"],[31,1000],[8,0],[18,0]] \
+					or script_position("pos_sakkara_hq_36") != Vector2i(4672,5988) \
+					or not is_consumed_sakkara(session.registry.get_actor(int(previous.get("actor_id",0))),previous.get("creation",{}),73454):
+				return false
 		if record["offset"] == 73454 and (not _owns_glorb_source() or dialogue.current_quest != 26 \
 				or record["length"] != 66 or record["args"] != [[1,"res:17792"],[2,94],[31,1000],
 					[4,"pos_sakkara_hq_26"],[8,0],[18,0],[5,"drop_glyphe_2b"]] \

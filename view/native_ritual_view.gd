@@ -126,7 +126,7 @@ func sync(view: SectorView, rows: Array, barriers: Dictionary, models: Sacred.Mo
 		var effect_type: int
 		var dust_id := 0
 		if barrier:
-			if handle == QuestCast.RITUAL_GATE:
+			if handle == QuestCast.RITUAL_GATE or handle == QuestCast.VOLCANO_GATE:
 				effect_type = 1161
 			elif handle == DOWN_GATE or handle == QuestCast.SECOND_DOWN_GATE:
 				effect_type = 1181

@@ -334,11 +334,13 @@ static func restore(snap: Dictionary, session: Dictionary) -> String:
 			var source: QuestCast = session.get("quest_log") as QuestCast
 			var first: Dictionary = handles[key]
 			var second := staged.get_actor(int(e["actor_id"]))
+			var source_offset := int(declaration["source_offset"])
+			var predecessor: Vector2i = QuestCast.SAKKARA_PREDECESSOR.get(source_offset,Vector2i.ZERO)
 			if key != "res:17792" or source == null or not source._owns_glorb_source() \
-					or not entered.has(26) or declaration["source_offset"] != 73454 or e["creature"] != 94 \
+					or not entered.has(predecessor.y) or e["creature"] != 94 \
 					or second == null or second.native_type != 94 or e["actor_id"] == first["actor_id"] \
-					or not QuestCast._is_consumed_first_sakkara(staged.get_actor(int(first["actor_id"])),
-						ActorState.decode_source_data(first["creation"])):
+					or not QuestCast.is_consumed_sakkara(staged.get_actor(int(first["actor_id"])), \
+						ActorState.decode_source_data(first["creation"]), predecessor.x):
 				return "invalid/duplicate cast identity"
 		handles[key] = e
 	var reason := _validate_sim(snap["sim"], snap, session, ids)

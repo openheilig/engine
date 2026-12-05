@@ -1026,6 +1026,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 		OP_OBJECT_STATE:
 			if rec.get("offset") in [64400,71826]: return host.close_chapter_portal(rec, true)
 			if rec.get("offset") in [67456,67279,68095,73138]: return host.set_prutuk_door(rec, true)
+			if rec.get("offset") == 79476: return host.set_volcano_door(rec, true)
 			if rec.get("offset") in [512446, 508861]: return host.set_region22_door_state(rec, true)
 			return host.set_script_object_state(a, true)
 		OP_TRIGGER_STATE:
@@ -1074,6 +1075,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 			if rec.get("offset") == 68120: return host.prutuk_release_dialogue(rec, true)
 			if rec.get("offset") == 77770: return host.vernon_decline_state(rec, true)
 			if rec.get("offset") == 79370: return host.volcano_percy_state(rec, true)
+			if rec.get("offset") == 79428: return host.close_volcano_percy(rec)
 			if rec.get("offset") == 1727797: return host.prepare_court_wilbur(rec, true)
 			if rec.get("offset") in [71305,73250,76139]: return host.authored_companion_release(rec, true)
 			if rec.has("region19_morph"):

@@ -6424,7 +6424,8 @@ func _is_wilbur_champion(handle: String, offset: int, callback: String) -> bool:
 func _is_sakkara_callback(handle: String, offset: int, callback: String) -> bool:
 	return quest_log._owns_glorb_source() and handle == "res:17792" \
 		and ((offset == 65551 and callback == "od_sakkara_kap1") \
-			or (offset == 73454 and callback == QuestCast.SECOND_SAKKARA_DEATH))
+			or (offset == 73454 and callback == QuestCast.SECOND_SAKKARA_DEATH) \
+			or (offset == 80212 and callback == "od_sakkara_hq_36"))
 
 func _is_prutuk_guard_callback(type: int, offset: int, callback: String) -> bool:
 	return quest_log._owns_glorb_source() and type == 187 and offset in [68337,68410] \
@@ -10003,6 +10004,16 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 						or not effect["age"] is float or not is_finite(effect["age"]) or effect["age"] < 0:
 					return "saved class opening barrier lost its authored placement"
 				continue
+			if label == QuestCast.VOLCANO_GATE:
+				var gate: Variant = barriers[label]
+				if not quest_log._owns_glorb_source() or not snap["quest_entered"].any(func(q): return q == 36 or q == 36.0) \
+						or not SaveState._keys(gate,["ref","raw","support","layer","age"]) \
+						or not _save_integer(gate["ref"],17,int(state["next_reference"])-1) \
+						or gate["raw"] != Movement.cell_center(QuestCast.VOLCANO_GATE_CELL) \
+						or gate["support"] != 0 or gate["layer"] != 0 or not gate["age"] is float \
+						or not is_finite(gate["age"]) or gate["age"] < 0:
+					return "saved volcano gate lacks its authored Quest 36 placement"
+				continue
 			var second_gate: bool = label == QuestCast.SECOND_DOWN_GATE
 			var second_dust: bool = label is String and QuestCast.second_dust_handle(label)
 			var chapter_raw := QuestCast.SECOND_DOWN_GATE_RAW if second_gate else \
@@ -10262,7 +10273,7 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 	var references := {}
 	var scripted_effects: Dictionary = state["context"].get("script_ritual_barriers", {})
 	for label: String in scripted_effects:
-		if label != QuestCast.MINE_EXIT and label != QuestCast.SECOND_DOWN_GATE and not QuestCast.second_dust_handle(label) \
+		if label not in [QuestCast.MINE_EXIT,QuestCast.SECOND_DOWN_GATE,QuestCast.VOLCANO_GATE] and not QuestCast.second_dust_handle(label) \
 				and not QuestCast.MINE_EFFECTS.has(label) and QuestCast.ChapterOne.effect_raw(label) == Vector2i.ZERO \
 				and quest_log.opening_barrier_cell(label) == QuestCast.NO_CELL and QuestCast.tuktuk_barrier_cell(label) == Vector3i.ZERO:
 			continue

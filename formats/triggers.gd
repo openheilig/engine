@@ -11,7 +11,7 @@ const RECORD_SIZE := 16
 ## Authored Porto door triggers: the Sector53039/53040 batch plus the
 ## Sector49043 shop door. Only these hold a live door reference.
 const PORTO_DOOR_NAMES := ["770", "771", "772", "773", "774", "775", "776", "735"]
-const UNDERWORLD_DOOR_NAMES := ["83", "43", "38", "50", "51", "64", "65", "66", "67", "94", "95"]
+const UNDERWORLD_DOOR_NAMES := ["83", "43", "38", "50", "51", "64", "65", "66", "67", "94", "95", "962"]
 var _records := PackedByteArray()
 ## Script-created cTrigger records share the raw identity/state namespace.
 ## LGP 080EFC44/082A42B4 allocate type|0x80; 0825244E keys layer0/1 alike.
