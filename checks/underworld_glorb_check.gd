@@ -1060,7 +1060,41 @@ func _check_pirate_navigator(s: GameSession) -> void:
 			"the navigator, his cage and the crab queen keep their exact authored placements: " + reason): return
 	var pending := s.snapshot()
 	reason = s.restore(JSON.parse_string(JSON.stringify(pending, "", true, true)))
-	expect(reason.is_empty() and s.snapshot() == pending, "cold load retains the caged navigator and crab queen: " + reason)
+	if not expect(reason.is_empty() and s.snapshot() == pending, "cold load retains the caged navigator and crab queen: " + reason): return
+	_check_free_navigator(s, crab.id, navigator.id)
+
+
+func _check_free_navigator(s: GameSession, crab_id: int, navigator_id: int) -> void:
+	var cast := s.quest_log
+	var hero := s.registry.get_actor(s.player_id)
+	var crab := s.registry.get_actor(crab_id)
+	var navigator := s.registry.get_actor(navigator_id)
+	var gate := Vector2i(3173,4481)
+	hero.native_movement.bind_native_position(Movement.cell_center(gate), hero.facing)
+	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+	s._stamp_native_cell(hero)
+	var reason := cast.enter_runtime_base_trigger(gate, 0, hero.id)
+	if not expect(reason.is_empty() and cast.quest_targets[33].get("handle") == "res:17813",
+			"the navigator route points to the exact crab queen: " + reason): return
+	hero.native_movement.bind_native_position(crab.native_movement.world_position, hero.facing)
+	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+	s._stamp_native_cell(hero)
+	crab.hp = 0
+	s._consume_native_death(crab, hero)
+	if not expect(s.error.is_empty() and cast.is_running(33)
+			and not s.native_source_context["groups29968"].has(3301)
+			and not s.native_source_context.get("script_ritual_barriers", {}).has("res:17833")
+			and cast.quest_targets[33].get("handle") == "res:17818"
+			and s._native_alive(navigator) and navigator.native_runtime["owner_ref"] == 0,
+			"the original crab death frees but does not recruit the same navigator: " + s.error): return
+	var offered: Dictionary = s.dialogue_runtime.open("res:17818")
+	if not expect(offered.ok and offered.choices.size() == 1 and offered.choices[0].procedure == "btn_ok_wilfotony_hq_33c",
+			"the freed navigator offers the original escort reply"): return
+	var freed := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(freed, "", true, true)))
+	if not expect(reason.is_empty() and s.snapshot() == freed, "cold load retains the opened rescue dialogue: " + reason): return
+	s._consume_native_death(s.registry.get_actor(crab_id), s.registry.get_actor(s.player_id))
+	expect(s.snapshot() == freed, "the spent queen does not replay the rescue")
 
 
 func _check_prutuk_door_two(s: GameSession) -> void:

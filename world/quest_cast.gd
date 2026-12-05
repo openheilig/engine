@@ -1489,23 +1489,26 @@ func group_dead(record: Dictionary, expected_stop: int = -1) -> int:
 	var offset: int = record.get("offset", -1)
 	if offset == 68050:
 		return _prutuk_group_dead(record, expected_stop)
-	if offset == 74484:
-		if not _owns_glorb_source() or dialogue.current_quest != 32 or not is_running(32) \
-				or record["length"] != 9 or record["args"] != [[11,3201]]:
+	if offset in [74484,76208]:
+		var quest := 32 if offset == 74484 else 33
+		var group := 3201 if quest == 32 else 3301
+		if not _owns_glorb_source() or dialogue.current_quest != quest or not is_running(quest) \
+				or record["length"] != 9 or record["args"] != [[11,group]]:
 			return -1
 		var victim: ActorState = session.registry.get_actor(dialogue.owner_id)
 		if victim == null or not victim.native_death_consumed or victim.native_runtime.get("origin") != "authored" \
-				or not pirate_fight_member(victim.native_type,victim.native_runtime.get("source_offset",-1)) \
-				or not session.native_source_context["groups29968"].get(3201,[]).has(victim.native_reference):
+				or pirate_fight_group(victim.native_type,victim.native_runtime.get("source_offset",-1)) != group \
+				or not session.native_source_context["groups29968"].get(group,[]).has(victim.native_reference):
 			return -1
-		return session._valor_group_dead(expected_stop, 3201)
+		return session._valor_group_dead(expected_stop, group)
 	if session == null or session.campaign != "underworld" or offset != 58165 \
 			or record.get("length") != 9 or record["args"] != [[11, 1101]]:
 		return -1
 	return session._valor_group_dead(expected_stop)
 
-static func pirate_fight_member(type: int, offset: int) -> bool:
-	return type >= 178 and type <= 181 and (offset - 74855 - (type - 178) * 119) in [0,43,81]
+static func pirate_fight_group(type: int, offset: int) -> int:
+	if type == 348 and offset == 76607: return 3301
+	return 3201 if type >= 178 and type <= 181 and (offset - 74855 - (type - 178) * 119) in [0,43,81] else 0
 
 
 
@@ -2053,7 +2056,7 @@ func invoke_death_callback(procedure: String, actor_id: int) -> String:
 	if body.is_empty():
 		return "death callback source procedure is unavailable"
 	if procedure in [GameSession.MINE_DEMON_DEATH, "od_sakkara_kap1", PRUTUK_DEATH,
-			TUKTUK_DEATH, CERIRI_DEATH, SECOND_SAKKARA_DEATH, "od_3201"]:
+			TUKTUK_DEATH, CERIRI_DEATH, SECOND_SAKKARA_DEATH, "od_3201", "od_3301"]:
 		return "" if dialogue._run_named_event(body, actor_id) else str(dialogue.last_error)
 	var previous_owner: int = dialogue.owner_id
 	dialogue.owner_id = actor_id

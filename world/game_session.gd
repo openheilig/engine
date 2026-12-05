@@ -6419,7 +6419,8 @@ func _is_prutuk_guard(type: int, runtime: Dictionary) -> bool:
 		and _is_prutuk_guard_callback(type, int(runtime.get("source_offset", -1)), QuestCast.PRUTUK_DEATH)
 
 func _is_pirate_fight_callback(type: int, offset: int, callback: String) -> bool:
-	return callback == "od_3201" and quest_log._owns_glorb_source() and QuestCast.pirate_fight_member(type, offset)
+	if callback not in ["od_3201", "od_3301"] or not quest_log._owns_glorb_source(): return false
+	return QuestCast.pirate_fight_group(type, offset) == (3201 if callback == "od_3201" else 3301)
 
 
 func source_callback_selected(entry: Dictionary) -> bool:
@@ -10511,7 +10512,7 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 					and runtime.get("source_offset") in [59333, 59381]
 				guard = guard or (quest_log._owns_glorb_source() and snap["quest_entered"].any(func(q): return q == 32) \
 					and runtime.get("origin") == "authored" \
-					and QuestCast.pirate_fight_member(runtime.get("source_type",0), runtime.get("source_offset",-1)))
+					and QuestCast.pirate_fight_group(runtime.get("source_type",0), runtime.get("source_offset",-1)) == 3201)
 				break
 			if not guard: return "saved GroupDead compass lost its authored guard reference"
 	if state["context"].has(PositionedMeteor.FLIGHTS) and not PositionedMeteor.valid_flights( \
@@ -10952,8 +10953,9 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 					or (delivered_callbacks.get(actor_id, {}).get("procedure") == "gd_1101" \
 						and delivered_callbacks[actor_id].get("error") == ""))
 			pruned_group = pruned_group or pruned
-			pruned_group = pruned_group or (runtime["group"] == 0 and declared_group["group"] == 3201 \
-				and delivered_callbacks.get(actor_id, {}).get("procedure") == "od_3201" \
+			var pirate_callback := "od_3201" if declared_group["group"] == 3201 else "od_3301"
+			pruned_group = pruned_group or (runtime["group"] == 0 and declared_group["group"] in [3201,3301] \
+				and delivered_callbacks.get(actor_id, {}).get("procedure") == pirate_callback \
 				and delivered_callbacks[actor_id].get("error") == "" \
 				and _is_pirate_fight_callback(actors[actor_id]["native_type"], declaration["source_offset"], declaration["death_callback"]))
 			# The survivor's GroupDead can also prune a legacy corpse that never got its own callback.
