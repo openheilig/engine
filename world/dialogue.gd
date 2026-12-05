@@ -563,6 +563,7 @@ func validate_record(record: Dictionary) -> bool:
 			if record.get("offset") == 471116:
 				return not _admission_modes.is_empty() and (_admission_modes[-1] & 1) != 0 \
 					and host.region19_attack(record, false)
+			if record.get("offset") == 77809: return host.vernon_decline_attack(record, false)
 			if ((host.script_mode if _admission_modes.is_empty() else _admission_modes[-1]) & 1) == 0 \
 					and host.has_method("validate_positioned_attack") \
 					and ScriptVM.positioned_attack(args).size() == 3:

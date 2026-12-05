@@ -1217,6 +1217,8 @@ func _check_vernon_handoff(s: GameSession, navigator_id: int, party: PackedInt32
 func _check_vernon_amulet(s: GameSession) -> void:
 	var dlg := s.dialogue_runtime
 	var cast := s.quest_log
+	var meeting := s.snapshot()
+	var vernon_id := int(cast.entry("res:17811").get("actor_id",0))
 	var opened: Dictionary = dlg.open("res:17811")
 	if not expect(opened.ok and opened.choices.map(func(row): return row["procedure"]) \
 			== ["btn_accept_dlg_vernon_hq_34","btn_decline_dlg_vernon_hq_34"],
@@ -1249,6 +1251,42 @@ func _check_vernon_amulet(s: GameSession) -> void:
 		if not expect(reason.is_empty() and (taken == null or taken.location != ItemInstances.Location.GROUND)
 				and (marker.get("cell") == spec[3] if spec[3] is Vector2i else marker.get("handle") == spec[3]),
 				"taking the part once advances the original quest marker: " + reason): return
+	var resolved: Dictionary = dlg.open("res:17811")
+	if not expect(resolved.ok and resolved.choices.size() == 1 \
+			and resolved.choices[0].procedure == "btn_ok_vernon_hq_34b",
+			"the same Vernon acknowledges the three completed parts: " + resolved.error): return
+	chosen = dlg.choose(0, resolved.revision)
+	if not expect(chosen.ok and not s._native_alive(s.registry.get_actor(vernon_id)) \
+			and _vernon_volcano_route(s), "accepting retires Vernon without combat: " + chosen.error): return
+	var reason := s.restore(meeting)
+	if not expect(reason.is_empty(), "reload the real pre-choice state: " + reason): return
+	opened = dlg.open("res:17811")
+	chosen = dlg.choose(1, opened.revision)
+	var request := s.take_dialogue_request()
+	if not expect(chosen.ok and request.get("definition","").nocasecmp_to("dlg_vernon_hq_34d") == 0 \
+			and request.get("owner_id") == s.player_id, "declining queues the original player-owned dialogue: " + chosen.error): return
+	chosen = dlg.open_definition(request["definition"], request["owner_id"])
+	if not expect(chosen.ok and dlg.choices.size() == 1 and dlg.choices[0].procedure == "btn_ok_vernon_hq_34d",
+			"declining opens Vernon’s installed acknowledgement: " + chosen.error): return
+	chosen = dlg.choose(0, dlg.revision)
+	var vernon := s.registry.get_actor(vernon_id)
+	if not expect(chosen.ok and s._native_alive(vernon) and s.is_hostile(vernon_id) \
+			and vernon.native_target_id == s.player_id and not _vernon_volcano_route(s),
+			"declining makes the same Vernon attack; the volcano must wait for his death: " + chosen.error): return
+	var pending := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(pending, "", true, true)))
+	if not expect(reason.is_empty() and s.snapshot() == pending, "cold load keeps Vernon’s hostile source identity: " + reason): return
+	vernon = s.registry.get_actor(vernon_id)
+	vernon.hp = 0
+	s._consume_native_death(vernon,s.registry.get_actor(s.player_id))
+	expect(s.error.is_empty() and _vernon_volcano_route(s),
+		"Vernon’s original combat death opens the same volcano approach: " + s.error)
+
+
+func _vernon_volcano_route(s: GameSession) -> bool:
+	return s.quest_log.quest_targets.get(34, {}).get("cell") == Vector2i(2589,4883) \
+		and s.native_source_context.get("runtime_base_triggers", []).filter(func(row): \
+			return str(row.get("name","")).nocasecmp_to("trg_hq_34a") == 0).size() == 1
 
 
 func _check_prutuk_door_two(s: GameSession) -> void:

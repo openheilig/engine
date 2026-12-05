@@ -737,7 +737,7 @@ func decode(code: PackedByteArray, offset: int, length: int) -> Array[Dictionary
 				OP_CREATE_OBJECT, OP_OBJECT_STATE, OP_TRIGGER_STATE, OP_MOUSEOVER] \
 				or op == OP_ACTOR_WAIT \
 				or (op == OP_NPC_GOTO and p == 1718575) \
-				or (op == OP_SET_NPC_STATE and p in [63607, 63644, 68120, 71305, 73250, 75997, 76139, 471032, 471091]),
+				or (op == OP_SET_NPC_STATE and p in [63607, 63644, 68120, 71305, 73250, 75997, 76139, 77770, 471032, 471091]),
 				op == OP_CREATE_NPC, op == OP_MAKE_GROUP)
 		if args == null:
 			return []
@@ -1071,6 +1071,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 			if rec.get("offset") in [63607, 63644]:
 				return host.quest14_npc_state(rec, true)
 			if rec.get("offset") == 68120: return host.prutuk_release_dialogue(rec, true)
+			if rec.get("offset") == 77770: return host.vernon_decline_state(rec, true)
 			if rec.get("offset") in [71305,73250,76139]: return host.authored_companion_release(rec, true)
 			if rec.has("region19_morph"):
 				return host.session.commit_region19_morph(rec["region19_morph"])
@@ -1160,6 +1161,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 			return host.script_teleport(a)
 		OP_ATTACK:
 			if rec.get("offset") in [66169,66223,66341,71898,73558]: return host.valor_throne_transfer(rec, true)
+			if rec.get("offset") == 77809: return host.vernon_decline_attack(rec, true)
 			if a == QuestCast.DEMON_METEOR and (host.script_mode & 1) != 0:
 				return host.queue_demon_meteor(true)
 			if rec.get("offset") == 471116:

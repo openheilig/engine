@@ -2079,6 +2079,10 @@ func invoke_death_callback(procedure: String, actor_id: int) -> String:
 		return "death callback source procedure is unavailable"
 	if _vernon_amulet_death(body):
 		return "" if dialogue._run_named_event(body, actor_id) else str(dialogue.last_error)
+	var victim: ActorState = session.registry.get_actor(actor_id)
+	if procedure == "od_vernon" and body.get("quest") == 34 and body.get("offset") == 78096 \
+			and body.get("length") == 103 and victim != null and session._is_vernon_duel(victim.native_type,victim.native_runtime):
+		return "" if dialogue._run_named_event(body, actor_id) else str(dialogue.last_error)
 	if procedure in [GameSession.MINE_DEMON_DEATH, "od_sakkara_kap1", PRUTUK_DEATH,
 			TUKTUK_DEATH, CERIRI_DEATH, SECOND_SAKKARA_DEATH, "od_3201", "od_3301"]:
 		return "" if dialogue._run_named_event(body, actor_id) else str(dialogue.last_error)
@@ -3821,6 +3825,49 @@ func npc_state(args: Array) -> bool:
 	return dialogue.bind_dialogue(str(args[0][1]), index)
 
 
+const VERNON_DECLINE_STATE := 77770
+const VERNON_DECLINE_ARGS := [[1,"res:17811"],[10,0],[107,0],[8,0],[18,0],[31,1000],[5,"od_vernon"]]
+const VERNON_ATTACK_ARGS := [[1,"res:17811"],[1,"HERO"]]
+
+static func is_vernon_duel(type: int, runtime: Dictionary) -> bool:
+	return type == 356 and runtime.get("source_offset") == 78876 \
+		and runtime.get("handle") == "res:17811" and runtime.get("origin") == "authored" \
+		and runtime.get("vernon_decline_state") == VERNON_DECLINE_STATE \
+		and runtime.get("level") == 1 and (int(runtime.get("flags500",0)) & 0x80000) != 0 \
+		and (int(runtime.get("flags695",0)) & 8) == 0
+
+
+func vernon_decline_state(record: Dictionary, apply: bool) -> bool:
+	if not _owns_glorb_source() or dialogue.current_quest != 34 or not is_running(34) \
+			or record["length"] != 39 or record["args"] != VERNON_DECLINE_ARGS \
+			or dialogue.table.procedure("od_vernon").get("offset") != 78096:
+		return false
+	var vernon: ActorState = session.registry.get_actor(int(entry("res:17811").get("actor_id",0)))
+	if not session._native_alive(vernon) or vernon.native_type != 356 \
+			or vernon.native_runtime.get("source_offset") != 78876 \
+			or vernon.native_runtime.has("vernon_decline_state"):
+		return false
+	if not apply:
+		var plan: Dictionary = session._prepare_scripted_boss_state(vernon.id, VERNON_DECLINE_STATE)
+		if plan.is_empty(): return false
+		record["vernon_plan"] = plan
+		return true
+	return dialogue.bind_dialogue("res:17811", 0) and session._commit_scripted_boss_state(record["vernon_plan"], VERNON_DECLINE_STATE)
+
+
+func vernon_decline_attack(record: Dictionary, apply: bool) -> bool:
+	if not _owns_glorb_source() or dialogue.current_quest != 34 or not is_running(34) \
+			or record["length"] != 21 or record["args"] != VERNON_ATTACK_ARGS:
+		return false
+	var vernon: ActorState = session.registry.get_actor(int(entry("res:17811").get("actor_id",0)))
+	var hero: ActorState = session.registry.get_actor(session.player_id)
+	if not session._native_alive(vernon) or vernon.native_type != 356 \
+			or vernon.native_runtime.get("source_offset") != 78876 or not session._native_alive(hero) \
+			or vernon.native_motion == null or vernon.native_flags & 2 or vernon.native_runtime["linked_ref"] != 0:
+		return false
+	return not apply or session._is_vernon_duel(vernon.native_type, vernon.native_runtime) and script_attack(record["args"], true)
+
+
 # 8294750 -> 824F354; these are changes to the existing actors, not births.
 func quest14_npc_state(record: Dictionary, apply: bool) -> bool:
 	if not _owns_glorb_source() or dialogue.current_quest != 14:
@@ -3841,11 +3888,12 @@ func quest14_npc_state(record: Dictionary, apply: bool) -> bool:
 					or dialogue.table.procedure("od_ssskrak").get("offset") != 62948:
 				return false
 			if not apply:
-				var plan: Dictionary = session._prepare_mine_demon(int(entry("res:17801").get("actor_id", 0)))
+				var plan: Dictionary = session._prepare_scripted_boss_state(
+					int(entry("res:17801").get("actor_id", 0)), GameSession.MINE_DEMON_STATE)
 				if plan.is_empty(): return false
 				record["mine_demon"] = plan
 				return true
-			return session._commit_mine_demon(record["mine_demon"])
+			return session._commit_scripted_boss_state(record["mine_demon"], GameSession.MINE_DEMON_STATE)
 	return false
 
 func set_script_facing(args: Array, apply: bool) -> bool:
@@ -4238,6 +4286,8 @@ func validate_script_record(record: Dictionary) -> bool:
 		return script_hotspot(record, false)
 	if int(record["op"]) == ScriptVM.OP_GROUP_STATE:
 		return group_state(record, false)
+	if record["op"] == ScriptVM.OP_SET_NPC_STATE and record["offset"] == VERNON_DECLINE_STATE:
+		return vernon_decline_state(record, false)
 	if int(record["op"]) == ScriptVM.OP_SET_NPC_STATE and record.get("offset") in [471032, 471091]:
 		return prepare_region19_morph(record)
 	if int(record["op"]) == ScriptVM.OP_ATTACK and record.get("offset") == 471116:

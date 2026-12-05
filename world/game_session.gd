@@ -6638,7 +6638,8 @@ func _materialize_source_entry(entry: Dictionary, selected: bool,
 			source_class = (14 if guarded else 2) if disposition == 1 else (7 if guarded else 3)
 			actor.native_runtime["class"] = source_class
 		actor.native_runtime["flags512"] &= ~0x40
-	if opening_speaker and declaration["tags"].has([107,1]):
+	if (opening_speaker or (type == 356 and declaration["source_offset"] == 78876 \
+			and entry["handle"] == "res:17811" and quest_log._owns_glorb_source())) and declaration["tags"].has([107,1]):
 		actor.native_runtime["flags695"] |= 8
 	var profile_hero_class: int = ambient.hero_source_class
 	var invert_relation := false
@@ -6890,21 +6891,35 @@ const MINE_DEMON_STATE := 63644
 const MINE_DEMON_DEATH := "od_ssskrak"
 const MINE_DEMON_SIGHT := "os_ssskrak"
 
-func _prepare_mine_demon(actor_id: int) -> Dictionary:
+func _prepare_scripted_boss_state(actor_id: int, state_offset: int) -> Dictionary:
+	var vernon := state_offset == QuestCast.VERNON_DECLINE_STATE
 	var actor := registry.get_actor(actor_id)
-	if not quest_log._owns_glorb_source() or not _native_alive(actor) or actor.native_type != 185 \
-			or actor.native_runtime.get("handle") != "res:17801" or actor.native_runtime.has("mine_demon_state"):
+	if not quest_log._owns_glorb_source() or not _native_alive(actor):
 		return {}
+	if not vernon and (actor.native_type != 185 or actor.native_runtime.get("handle") != "res:17801" \
+			or actor.native_runtime.has("mine_demon_state")): return {}
 	var equipment := _native_equipment(actor)
 	if equipment.has("error"): return {}
 	var runtime := _profile_inputs(actor, equipment)
 	# NPCstate activates the existing body, installs See/Dead and applies literal level 1000 as level 1.
-	runtime["flags500"] = (int(runtime["flags500"]) & 0x6682304 & ~0x200) | 0x480001
-	runtime["flags512"] &= ~0x40
+	if vernon:
+		runtime["flags500"] = (int(runtime["flags500"]) & 0x6682304 & ~0x200) | 0x80001
+		var hero := registry.get_actor(player_id)
+		if not _native_alive(hero): return {}
+		var source_class := int(runtime["class"])
+		var hero_class := int(hero.native_runtime["class"])
+		if not _native_factions.hostile(source_class,hero_class) or source_class == 6:
+			runtime["class"] = 14 if source_class == 7 or (int(runtime["flags500"]) & 0x4000) != 0 else 2
+		runtime["flags512"] &= ~0x40
+		runtime["dialogue581"] = 0
+		runtime["vernon_decline_state"] = QuestCast.VERNON_DECLINE_STATE
+	else:
+		runtime["flags500"] = (int(runtime["flags500"]) & 0x6682304 & ~0x200) | 0x480001
+		runtime["flags512"] &= ~0x40
+		runtime["mine_demon_state"] = MINE_DEMON_STATE
 	runtime["flags695"] &= ~8
 	runtime["level"] = 1
 	runtime["default_level"] = false
-	runtime["mine_demon_state"] = MINE_DEMON_STATE
 	var profile := ActorStats.native_profile(_native_creatures, actor.native_type, 1, _native_balance,
 		ambient.difficulty, equipment["equipped"], runtime)
 	if profile.has("error"): return {}
@@ -6915,7 +6930,8 @@ func _prepare_mine_demon(actor_id: int) -> Dictionary:
 	return {"actor":actor.id, "reference":actor.native_reference, "runtime":runtime, "profile":profile,
 		"first":equipment["first"], "second":equipment["second"]}
 
-func _commit_mine_demon(plan: Dictionary) -> bool:
+func _commit_scripted_boss_state(plan: Dictionary, state_offset: int) -> bool:
+	var vernon := state_offset == QuestCast.VERNON_DECLINE_STATE
 	var actor := registry.get_actor(plan["actor"])
 	if not _native_alive(actor) or actor.native_reference != plan["reference"]: return false
 	var profile: Dictionary = plan["profile"]
@@ -6930,8 +6946,13 @@ func _commit_mine_demon(plan: Dictionary) -> bool:
 	actor.hp = actor.hp_max
 	_wake_source_group_member(actor)
 	native_callbacks.append({"actor_id":actor.id, "source_ref":actor.native_reference,
-		"procedure":MINE_DEMON_DEATH, "source_offset":MINE_DEMON_STATE})
+		"procedure":"od_vernon" if vernon else MINE_DEMON_DEATH,
+		"source_offset":state_offset})
 	return true
+
+func _is_vernon_duel(type: int, runtime: Dictionary) -> bool:
+	return quest_log._owns_glorb_source() and QuestCast.is_vernon_duel(type,runtime)
+
 
 func _is_mine_demon_state(type: int, runtime: Dictionary) -> bool:
 	return quest_log._owns_glorb_source() and type == 185 and runtime.get("handle") == "res:17801" \
@@ -10994,12 +11015,22 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 		var mine := _is_mine_demon_state(int(actors[actor_id]["native_type"]), runtime)
 		if runtime.has("mine_demon_state") and (not mine or not snap.get("quest_entered", []).any(func(q): return q == 14 or q == 14.0)):
 			return "saved Ssskrak lost the authored Quest 14 state"
-		var callback := MINE_DEMON_DEATH if mine else str(declaration.get("death_callback", ""))
-		var callback_offset := MINE_DEMON_STATE if mine else int(declaration["source_offset"])
+		var vernon := _is_vernon_duel(int(actors[actor_id]["native_type"]), runtime)
+		if runtime.has("vernon_decline_state"):
+			if not vernon or not snap.get("quest_entered", []).any(func(q): return q == 34 or q == 34.0) \
+					or snap["dialogue"]["cast_bindings"].get(entry["handle"],{}).get("dialogue",-1) != 0:
+				return "saved Vernon lost his original decline transition"
+			var source: Array = dialogue_runtime.vm.decode(dialogue_runtime.code, QuestCast.VERNON_DECLINE_STATE, 60)
+			if source.size() != 2 or source[0]["op"] != ScriptVM.OP_SET_NPC_STATE \
+					or source[0]["args"] != QuestCast.VERNON_DECLINE_ARGS or source[1]["op"] != ScriptVM.OP_ATTACK \
+					or source[1]["args"] != QuestCast.VERNON_ATTACK_ARGS:
+				return "saved Vernon lost his installed state and attack records"
+		var callback := "od_vernon" if vernon else (MINE_DEMON_DEATH if mine else str(declaration.get("death_callback", "")))
+		var callback_offset := QuestCast.VERNON_DECLINE_STATE if vernon else (MINE_DEMON_STATE if mine else int(declaration["source_offset"]))
 		if callback.is_empty(): continue
 		var procedure: Dictionary = dialogue_runtime.table.procedure(callback) if dialogue_runtime != null else {}
 		if not is_valor_guard and (procedure.is_empty() or (int(procedure.get("quest", -1)) != int(state["encounter_quest"]) \
-				and not mine and not _is_sakkara_callback(entry["handle"], callback_offset, callback) \
+				and not mine and not vernon and not _is_sakkara_callback(entry["handle"], callback_offset, callback) \
 				and not _is_prutuk_guard_callback(int(actors[actor_id]["native_type"]), callback_offset, callback) \
 				and not _is_chapter_two_boss_callback(entry["handle"], int(actors[actor_id]["native_type"]), callback_offset, callback) \
 				and not _is_pirate_fight_callback(int(actors[actor_id]["native_type"]), callback_offset, callback) \
@@ -11078,9 +11109,11 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 		var type := int(actors[actor_id]["native_type"])
 		var mine: bool = row["source_offset"] == MINE_DEMON_STATE and row["procedure"] == MINE_DEMON_DEATH \
 			and _is_mine_demon_state(type, runtime)
+		var vernon: bool = row["source_offset"] == QuestCast.VERNON_DECLINE_STATE and row["procedure"] == "od_vernon" \
+			and _is_vernon_duel(type, runtime)
 		if procedure.is_empty() or (dwarf_valor and row["procedure"] == "gd_1101") \
 				or (int(procedure.get("quest", -1)) != int(state["encounter_quest"]) \
-					and not mine \
+					and not mine and not vernon \
 					and not _is_prutuk_guard_callback(type, row["source_offset"], row["procedure"]) \
 					and not _is_chapter_two_boss_callback(runtime.get("handle", ""), type, row["source_offset"], row["procedure"]) \
 					and not _is_pirate_fight_callback(type, row["source_offset"], row["procedure"]) \
