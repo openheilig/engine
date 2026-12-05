@@ -743,8 +743,46 @@ func _check_second_sakkara_glyph(s: GameSession, demon_id: int) -> void:
 			"taking the second Sakkara's glyph arms the original Chapter Two close once: " + reason): return
 	var taken := s.snapshot()
 	reason = s.restore(JSON.parse_string(JSON.stringify(taken, "", true, true)))
-	expect(reason.is_empty() and s.snapshot() == taken and not s.pickup_item(id).is_empty(),
-			"cold loading and repeating Take cannot recreate the Chapter Two closing trigger: " + reason)
+	if not expect(reason.is_empty() and s.snapshot() == taken and not s.pickup_item(id).is_empty(),
+			"cold loading and repeating Take cannot recreate the Chapter Two closing trigger: " + reason): return
+	_check_prutuk_door_two(s)
+
+
+func _check_prutuk_door_two(s: GameSession) -> void:
+	var dlg := s.dialogue_runtime
+	var cast := s.quest_log
+	var record: Dictionary = dlg.vm.decode(dlg.code, 73138, 21)[0]
+	var before := s.snapshot()
+	var wrong := record.duplicate(true)
+	wrong["args"][0][1] = "PRUTUK_DOOR_1"
+	dlg.current_quest = 26
+	var refused := not cast.set_prutuk_door(wrong, true)
+	dlg.current_quest = -1
+	if not expect(refused and s.snapshot() == before,
+			"the Chapter Two door operand cannot reopen Prutuk's first door"): return
+	dlg.current_quest = 26
+	var deferred := cast.set_prutuk_door(record, true)
+	dlg.current_quest = -1
+	if not expect(deferred and s.underworld_door("94").is_empty(),
+			"the original Chapter Two closure can defer the absent second door"): return
+	var pending := s.snapshot()
+	var reason := s.restore(JSON.parse_string(JSON.stringify(pending, "", true, true)))
+	if not expect(reason.is_empty() and s.snapshot() == pending,
+			"cold load preserves the off-sector door request: " + reason): return
+	dlg = s.dialogue_runtime
+	var entered := s.enter_sector(Vector2i(18, 11), dlg.table, dlg.code)
+	var door := s.underworld_door("94")
+	var store := s.sim.interior.triggers
+	if not expect(entered.ok and not door.is_empty() and (store.state(door["trigger_id"]) & 0x8001) == 1
+			and door["cell"] == Vector2i(1200, 712),
+			"the original door birth consumes its deferred opening: " + str(entered.get("error"))): return
+	for y in range(713, 717):
+		if not expect(store.script_trigger_at(Vector2i(1200, y), 0) == door["trigger_id"],
+				"the four original threshold cells belong to door 94"): return
+	var opened := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(opened, "", true, true)))
+	expect(reason.is_empty() and s.snapshot() == opened and s.underworld_door("94") == door,
+			"cold load retains the same opened second door without another birth: " + reason)
 
 
 func _check_tuktuk_exit(s: GameSession) -> bool:

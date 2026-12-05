@@ -4472,7 +4472,8 @@ func region22_door() -> Dictionary:
 		"reference": reference, "trigger_id": id}
 
 func underworld_door(trigger: String) -> Dictionary:
-	if not quest_log._owns_glorb_source() or sim.interior == null or sim.interior.triggers == null: return {}
+	if not QuestCast.UNDERWORLD_DOORS.has(trigger) or not quest_log._owns_glorb_source() \
+			or sim.interior == null or sim.interior.triggers == null: return {}
 	var store := sim.interior.triggers
 	var source: Array = QuestCast.UNDERWORLD_DOORS[trigger]
 	var cell: Vector2i = source[2]
@@ -10494,7 +10495,7 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 	for name: String in QuestCast.UNDERWORLD_DOORS:
 		var source: Array = QuestCast.UNDERWORLD_DOORS[name]
 		var pending: Variant = state["context"].get(source[6]) if not source[6].is_empty() else null
-		var required := 22 if name == "83" else 23
+		var required := 22 if name == "83" else (26 if name == "94" else 23)
 		if pending != null and (not pending is bool or not pending \
 				or not quest_log._owns_glorb_source() or not snap["quest_entered"].any(func(q): return q == required)):
 			return "saved Prutuk door pending state is malformed"

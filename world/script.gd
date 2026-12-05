@@ -1024,7 +1024,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 			return host.group_dead(rec, int(rec["group_dead_stop"])) >= 0
 		OP_OBJECT_STATE:
 			if rec.get("offset") == 64400: return host.close_chapter_portal(rec, true)
-			if rec.get("offset") in [67456,67279,68095]: return host.set_prutuk_door(rec, true)
+			if rec.get("offset") in [67456,67279,68095,73138]: return host.set_prutuk_door(rec, true)
 			if rec.get("offset") in [512446, 508861]: return host.set_region22_door_state(rec, true)
 			return host.set_script_object_state(a, true)
 		OP_TRIGGER_STATE:

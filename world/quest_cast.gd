@@ -2772,6 +2772,8 @@ const UNDERWORLD_DOORS := {
 	"65": ["NON_UNIQUE",5704,Vector2i(857,4002),Vector2i(46021,214814),51,[Vector2i(856,4002)],""],
 	"66": ["NON_UNIQUE",5704,Vector2i(890,4078),Vector2i(47792,218892),51,[Vector2i(889,4078)],""],
 	"67": ["NON_UNIQUE",5704,Vector2i(890,4089),Vector2i(47792,219482),51,[Vector2i(889,4089)],""],
+	"94": ["PRUTUK_DOOR_2",5783,Vector2i(1200,712),Vector2i(64437,38372),54,
+		[Vector2i(1200,713),Vector2i(1200,714),Vector2i(1200,715),Vector2i(1200,716)],"prutuk_door_two_pending"],
 	"95": ["HQ_MINE_01_ENDRAUM",5704,Vector2i(1199,4288),Vector2i(64374,230162),59,[Vector2i(1198,4288)],""],
 }
 
@@ -2786,16 +2788,19 @@ func _underworld_door_trigger(offset: int) -> String:
 		1987788: return "65"
 		2005937: return "66"
 		2006040: return "67"
+		593363: return "94"
 		2067144: return "95"
 	return ""
 
 func set_prutuk_door(record: Dictionary, apply: bool) -> bool:
 	var locking: bool = record["offset"] == 67279
 	var releasing: bool = record["offset"] == 68095
-	var trigger := "43" if locking or releasing else "83"
+	var chapter_two: bool = record["offset"] == 73138
+	var trigger := "94" if chapter_two else ("43" if locking or releasing else "83")
+	var quest := 26 if chapter_two else (23 if releasing else 22)
 	var door: Array = UNDERWORLD_DOORS[trigger]
-	if not _owns_glorb_source() or dialogue.current_quest != (23 if releasing else 22) \
-			or (locking and not is_running(22)) or (releasing and not is_running(23)) \
+	if not _owns_glorb_source() or dialogue.current_quest != quest \
+			or ((locking or releasing or chapter_two) and not is_running(quest)) \
 			or record["length"] != (25 if locking or releasing else 21) \
 			or record["args"] != [[1,door[0]],[6 if locking else 7,0],[16 if locking else 15,0]]:
 		return false
@@ -4079,7 +4084,7 @@ func validate_script_record(record: Dictionary) -> bool:
 			else _main_quest_item_record(record["args"]) != Vector2i.ZERO or _script_ground_rune(record["args"], false)
 	if int(record["op"]) == ScriptVM.OP_OBJECT_STATE:
 		if record.get("offset") == 64400: return close_chapter_portal(record, false)
-		if record.get("offset") in [67456,67279,68095]: return set_prutuk_door(record, false)
+		if record.get("offset") in [67456,67279,68095,73138]: return set_prutuk_door(record, false)
 		if record.get("offset") in [512446, 508861]:
 			return set_region22_door_state(record, false)
 		return set_script_object_state(record["args"], false)
