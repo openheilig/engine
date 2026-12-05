@@ -2715,6 +2715,10 @@ const UNDERWORLD_DOORS := {
 	"38": ["NON_UNIQUE",5704,Vector2i(654,4086),Vector2i(35126,219321),51,[Vector2i(653,4086)],""],
 	"50": ["NON_UNIQUE",5704,Vector2i(778,4076),Vector2i(41781,218785),51,[Vector2i(777,4076)],""],
 	"51": ["NON_UNIQUE",5704,Vector2i(778,4086),Vector2i(41781,219321),51,[Vector2i(777,4086)],""],
+	"64": ["NON_UNIQUE",5705,Vector2i(865,3995),Vector2i(46405,214371),51,[Vector2i(864,3995)],""],
+	"65": ["NON_UNIQUE",5704,Vector2i(857,4002),Vector2i(46021,214814),51,[Vector2i(856,4002)],""],
+	"66": ["NON_UNIQUE",5704,Vector2i(890,4078),Vector2i(47792,218892),51,[Vector2i(889,4078)],""],
+	"67": ["NON_UNIQUE",5704,Vector2i(890,4089),Vector2i(47792,219482),51,[Vector2i(889,4089)],""],
 }
 
 func _underworld_door_trigger(offset: int) -> String:
@@ -2724,6 +2728,10 @@ func _underworld_door_trigger(offset: int) -> String:
 		2003122: return "38"
 		2005058: return "50"
 		2005161: return "51"
+		1987737: return "64"
+		1987788: return "65"
+		2005937: return "66"
+		2006040: return "67"
 	return ""
 
 func set_prutuk_door(record: Dictionary, apply: bool) -> bool:

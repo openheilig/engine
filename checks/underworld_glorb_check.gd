@@ -166,13 +166,19 @@ func _check_main_mine_route(s: GameSession) -> void:
 		"a saved portal cannot borrow the living NPC's native reference"): return
 	reason = s.restore(JSON.parse_string(JSON.stringify(next)))
 	if not expect(reason.is_empty() and s.snapshot() == next, "cold load retains the Mine–Quest 14 handoff: " + reason): return
-	if not _check_mine_passage_door(s, next, "38", Vector2i(654,4086), Vector2i(35126,219321), Vector2i(653,4085)) \
-			or not _check_mine_passage_door(s, next, "51", Vector2i(778,4086), Vector2i(41781,219321), Vector2i(777,4087)) \
-			or not _check_mine_passage_door(s, next, "50", Vector2i(778,4076), Vector2i(41781,218785), Vector2i(777,4077)):
-		return
+	for row: Array in [
+			["38",5704,Vector2i(654,4086),Vector2i(35126,219321),Vector2i(653,4085)],
+			["51",5704,Vector2i(778,4086),Vector2i(41781,219321),Vector2i(777,4087)],
+			["50",5704,Vector2i(778,4076),Vector2i(41781,218785),Vector2i(777,4077)],
+			["67",5704,Vector2i(890,4089),Vector2i(47792,219482),Vector2i(889,4090)],
+			["66",5704,Vector2i(890,4078),Vector2i(47792,218892),Vector2i(889,4079)],
+			["64",5705,Vector2i(865,3995),Vector2i(46405,214371),Vector2i(864,3996)],
+			["65",5704,Vector2i(857,4002),Vector2i(46021,214814),Vector2i(856,4001)],
+	]:
+		if not _check_mine_passage_door(s, next, row[0], row[1], row[2], row[3], row[4]): return
 	_check_ssskrak_glyph(s)
 
-func _check_mine_passage_door(s: GameSession, before: Dictionary, name: String,
+func _check_mine_passage_door(s: GameSession, before: Dictionary, name: String, model: int,
 		cell: Vector2i, raw: Vector2i, approach: Vector2i) -> bool:
 	var dlg := s.dialogue_runtime
 	s.sim.interior._items = s._native_items
@@ -186,7 +192,7 @@ func _check_mine_passage_door(s: GameSession, before: Dictionary, name: String,
 	if not expect(reference > 16 and store.record(id).get("ref") == reference
 			and not s.sim.walk.is_open_at_support(threshold.x,threshold.y,0,0),
 			"the closed passage must have its authored usable door " + name + ", not only a blocker"): return false
-	var door := {"cell":cell, "raw":raw, "model":5704, "layer":0,
+	var door := {"cell":cell, "raw":raw, "model":model, "layer":0,
 		"trigger":name, "reference":reference, "trigger_id":id}
 	var hero := s.registry.get_actor(s.player_id)
 	hero.native_movement.bind_native_position(Movement.cell_center(approach), hero.facing)
