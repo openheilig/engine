@@ -37,7 +37,9 @@ On Linux, ordinary inputs took the Seraphim from Porto to Treville. The
 `SergantTreville41` reply completed Quest 22 and pointed Quest 43 at Wilbur.
 After a cold load, speaking to Treville again offered `ok40` and left the
 completion journal entry and class rune counts at one each.
-Wilbur and the court remain open. On the OPPO CPH2791 (Mobile/Vulkan), touch
+The Seraphim saved alive inside Wilbur's encounter and the original champion
+appeared. Defeating the champion, recruiting Wilbur and reaching the court
+remain unverified. On the OPPO CPH2791 (Mobile/Vulkan), touch
 started Bronze Seraphim and Dwarf campaigns, and the Dwarf crossed the ritual
 portal and saved alive in Quest 11. A Porto save made the Linux → Android →
 Linux round trip with quest flags, gold and all four hero-owned item records
