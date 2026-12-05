@@ -70,8 +70,8 @@ static func key_of(sx: int, sy: int) -> Vector2i:
 ## there, which is exactly why the wrong one survives testing.
 static func sector_of(cell: Vector2) -> Vector2i:
 	return Vector2i(
-		floori(cell.x / float(Sacred.SECT)),
-		floori(cell.y / float(Sacred.SECT)))
+		floori(cell.x / float(Common.SECT)),
+		floori(cell.y / float(Common.SECT)))
 
 
 func _init(install: String) -> void:
@@ -91,7 +91,7 @@ func _init(install: String) -> void:
 		var o := HEADER + i * REC
 		var cx := int(round((float(_b.decode_s32(o + O_X)) + CELL_BIAS) * CELL_SCALE))
 		var cy := int(round((float(_b.decode_s32(o + O_Y)) + CELL_BIAS) * CELL_SCALE))
-		var key := key_of(cx / Sacred.SECT, cy / Sacred.SECT)
+		var key := key_of(cx / Common.SECT, cy / Common.SECT)
 		# The class doc claims every record lands on a DISTINCT sector. Check it
 		# rather than state it: a collision would silently keep the last writer.
 		if _by_sector.has(key):
