@@ -10006,8 +10006,9 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 				var effect: Variant = barriers[label]
 				var ceriri_gate: bool = label == "res:17803" and snap["quest_entered"].any(func(q): return q == 25)
 				var cell := quest_log.mine_effect_cell(label, ceriri_gate)
+				var owner_quest := 33 if label == QuestCast.NAVIGATOR_CAGE else (25 if ceriri_gate else 14)
 				if not Rect2i(1,1,6399,6399).has_point(cell) \
-						or (not ceriri_gate and not snap["quest_entered"].any(func(q): return q == 14)) \
+						or not snap["quest_entered"].any(func(q): return q == owner_quest) \
 						or not SaveState._keys(effect, ["ref", "raw", "support", "layer", "age"]) \
 						or not _save_integer(effect["ref"], 17, int(state["next_reference"]) - 1) \
 						or effect["raw"] != Movement.cell_center(cell) or effect["support"] != 0 or effect["layer"] != 0 \

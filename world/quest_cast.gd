@@ -2820,7 +2820,8 @@ func commit_quest_ground(plan: Dictionary) -> bool:
 
 const RITUAL_GATE := "res:17794"
 const RITUAL_GATE_RAW := Vector2i(335867, 207767)
-const MINE_EFFECTS := {"res:17802": 853, "res:17803": 1160}
+const NAVIGATOR_CAGE := "res:17833"
+const MINE_EFFECTS := {"res:17802": 853, "res:17803": 1160, NAVIGATOR_CAGE: 853}
 const ChapterOne := preload("res://world/chapter_one.gd")
 const SECOND_DOWN_GATE := "hellgate_down2"
 const SECOND_DOWN_GATE_CELL := Vector2i(2541, 3564)
@@ -3092,6 +3093,7 @@ func mine_effect_cell(handle: String, ceriri_gate := false) -> Vector2i:
 	if not _owns_glorb_source() or session._source_bootstrap == null: return NO_CELL
 	var source := "pos_dimgate_hq_25" if ceriri_gate else "pos_dimgate_hq_14"
 	if handle == "res:17802": source = "pos_vilya_hq_14"
+	if handle == NAVIGATOR_CAGE: source = "pos_wilfotony_hq_33"
 	var cell: Vector2i = session._source_bootstrap.places.get(source, NO_CELL)
 	if cell == NO_CELL: return NO_CELL
 	# Quest 14's fixed NPC teleport intentionally converts the negative DefPos into ground XY.
@@ -3099,16 +3101,19 @@ func mine_effect_cell(handle: String, ceriri_gate := false) -> Vector2i:
 
 func mine_effect(args: Array, offset: int, apply: bool) -> bool:
 	var ceriri_gate := offset == 70937
-	if not _owns_glorb_source() or dialogue.current_quest != (25 if ceriri_gate else 14): return false
+	var navigator := offset == 76562
+	if not _owns_glorb_source() or dialogue.current_quest != (33 if navigator else (25 if ceriri_gate else 14)): return false
 	var prison := offset == 63749
-	var handle := "res:17802" if prison else "res:17803"
+	var handle := NAVIGATOR_CAGE if navigator else ("res:17802" if prison else "res:17803")
 	var type: int = MINE_EFFECTS[handle]
 	var point := "CPOS:res:17790" if prison else "pos_dimgate_hq_14"
 	if ceriri_gate: point = "pos_dimgate_hq_25"
+	if navigator: point = "pos_wilfotony_hq_33"
 	if args != [[1, handle], [2, type], [4, point]] or session._native_items.category_of(type) != 12:
 		return false
 	var cell := mine_effect_cell(handle, ceriri_gate)
 	if not Rect2i(1,1,6399,6399).has_point(cell): return false
+	if navigator and cell != Vector2i(2960,5202): return false
 	if prison:
 		var teleport: Array = dialogue.vm.decode(dialogue.code, 63721, 28)
 		if teleport.size() != 1 or teleport[0]["op"] != ScriptVM.OP_TELEPORT \
@@ -3376,7 +3381,7 @@ func create_script_object(args: Array, offset: int = -1) -> bool:
 	if not _underworld_door_trigger(offset).is_empty(): return _birth_underworld_door(args, offset, true)
 	if offset in CHAPTER_PORTALS or ChapterOne.dust_index(offset) >= 0 or second_dust_index(offset) >= 0:
 		return chapter_effect(args, offset, true)
-	if offset in [63749, 63789, 70937]: return mine_effect(args, offset, true)
+	if offset in [63749, 63789, 70937, 76562]: return mine_effect(args, offset, true)
 	if args.size() == 3 and args[0] == [1, RITUAL_GATE]: return ritual_gate(args, true)
 	if args.size() in [3, 4] and args[0][0] == 1 and RITUAL_BARRIERS.has(str(args[0][1])):
 		return ritual_barrier(args, true)
@@ -4213,8 +4218,9 @@ func validate_script_record(record: Dictionary) -> bool:
 				or second_dust_index(record.get("offset", -1)) >= 0:
 			return record["length"] == (56 if record["offset"] in CHAPTER_PORTALS else 30) \
 				and chapter_effect(record["args"], record["offset"], false)
-		if record.get("offset") in [63749, 63789, 70937]:
+		if record.get("offset") in [63749, 63789, 70937, 76562]:
 			if record.get("offset") == 70937 and record["length"] != 43: return false
+			if record.get("offset") == 76562 and record["length"] != 45: return false
 			return mine_effect(record["args"], record["offset"], false)
 		if record.get("offset") in SOURCE_GLYPH_OFFSETS:
 			var glyph := mine_glyph_binding(record["args"], record["offset"])

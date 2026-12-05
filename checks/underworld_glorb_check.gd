@@ -1026,7 +1026,41 @@ func _check_pirate_victory(s: GameSession, enemies: Array) -> void:
 	var reason := s.restore(JSON.parse_string(JSON.stringify(after, "", true, true)))
 	if not expect(reason.is_empty() and s.snapshot() == after, "cold load retains the pirate victory: " + reason): return
 	s._consume_native_death(s._actor_by_source_reference(enemies.back()), s.registry.get_actor(s.player_id))
-	expect(s.snapshot() == after, "repeating the last dead body cannot move the party or wake another encounter")
+	if not expect(s.snapshot() == after, "repeating the last dead body cannot move the party or wake another encounter"): return
+	_check_pirate_navigator(s)
+
+
+func _check_pirate_navigator(s: GameSession) -> void:
+	var dlg := s.dialogue_runtime
+	var cast := s.quest_log
+	var offered: Dictionary = dlg.open("res:17816")
+	if not expect(offered.ok and offered.choices.size() == 1 and offered.choices[0].procedure == "eq_32",
+			"Percy offers the original end of the pirate fight: " + offered.error): return
+	var original := s.snapshot()
+	var opcode: int = dlg.code.decode_u16(76562)
+	dlg.code.encode_u16(76562, 0xffff)
+	var refused: Dictionary = dlg.choose(0, offered.revision)
+	dlg.code.encode_u16(76562, opcode)
+	if not expect(not refused.ok and s.snapshot() == original,
+			"a malformed cage must not advance Percy or the quest chain"): return
+	var chosen: Dictionary = dlg.choose(0, offered.revision)
+	if not expect(chosen.ok and cast.is_done(32) and cast.is_running(33)
+			and cast.quest_targets[33].get("cell") == Vector2i(3173,4483)
+			and cast.named_variable("atmos_rg54").get("value",0) == 1,
+			"Percy starts the original navigator rescue: " + chosen.error): return
+	var reason := s.materialize_source_actors(33)
+	var navigator := s.registry.get_actor(int(cast.entry("res:17818").get("actor_id",0)))
+	var crab := s.registry.get_actor(int(cast.entry("res:17813").get("actor_id",0)))
+	var cage: Dictionary = s.native_source_context.get("script_ritual_barriers", {}).get("res:17833", {})
+	if not expect(reason.is_empty() and s._native_alive(navigator) and navigator.native_type == 357
+			and Movement.native_cell(navigator.native_movement.world_position) == Vector2i(2960,5202)
+			and cage.get("raw") == navigator.native_movement.world_position
+			and s._native_alive(crab) and crab.native_type == 348
+			and Movement.native_cell(crab.native_movement.world_position) == Vector2i(2947,5183),
+			"the navigator, his cage and the crab queen keep their exact authored placements: " + reason): return
+	var pending := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(pending, "", true, true)))
+	expect(reason.is_empty() and s.snapshot() == pending, "cold load retains the caged navigator and crab queen: " + reason)
 
 
 func _check_prutuk_door_two(s: GameSession) -> void:
