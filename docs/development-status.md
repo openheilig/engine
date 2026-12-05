@@ -27,8 +27,10 @@ still refuses before replacing live state.
 
 The mounted Quest 24 test covers both Prutuk party choices, the two Tuktuk trap
 boundaries, 17 barriers, companion transport and re-entry after save/load.
-Tuktuk's death removes the barriers and starts Quest 25. Cold loads retain
-Tuktuk's pending callback before the fight and Ceriri's portal afterward.
+Tuktuk's death starts Quest 25. Taking Ceriri's glyph opens the original
+portal to Quest 26. The mounted test cold-loads that arrival without
+replacing the first Sakkara's corpse or duplicating the second Sakkara's
+glyph. Taking that glyph arms the closing trigger; the cutscene is not verified.
 The ordinary Dwarf route accepted Jaraduk's Quest 13 reply, cold-loaded that
 save, then chose the solo route at Gargaduk. Walking to the main mine closed
 Quest 13 and started Quest 14. The Dwarf opened eight mine passage doors by
@@ -38,9 +40,11 @@ started Quest 15. The Dwarf then defeated Sakkara, took the second glyph,
 and reached Chapter Two when the closing timers finished. From that cold
 save, both Valor replies started Quest 22 and led out of the mine. The
 recruit reply brought the same Vilya; the solo reply left her behind.
-The recruited Dwarf reached Ashanti, started Quest 23 and saved alive in the
-outer prison sector with its access door open. The walk to the inner
-prison and ordinary travel to Quest 24 are not verified.
+The recruited Dwarf reached Ashanti, crossed the three supported sections
+of the stone bridge and defeated both Prutuk guards by clicking their
+rendered actors. The first death left the prison locked; the second opened
+it. Both original Prutuk replies started Quest 24 from the same cold save.
+The ordinary walk from the prison to the trap remains unverified.
 
 On Linux, ordinary inputs took the Seraphim from Porto to Treville. The
 `SergantTreville41` reply completed Quest 22 and pointed Quest 43 at Wilbur.
@@ -54,6 +58,9 @@ started Bronze Seraphim and Dwarf campaigns, and the Dwarf crossed the ritual
 portal and saved alive in Quest 11. A Porto save made the Linux → Android →
 Linux round trip with quest flags, gold and all four hero-owned item records
 intact. Neither campaign ending is verified.
+
+The Linux Bronze campaign menu opened a living hero for all eight classes.
+The Dark Elf now uses `DARKELVE.GRN`, the rig that owns his native controls.
 
 - Bounded Seraphim opening: movement, ordinary NPC approach/dialogue, quest
   progression, source-driven encounters, combat, generated loot and equipment.
