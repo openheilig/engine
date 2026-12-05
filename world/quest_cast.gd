@@ -753,6 +753,17 @@ const HERO_AMBUSHES := {
 }
 
 
+func named_checkpoint_entry_births(procedure: Dictionary, quest: int) -> bool:
+	match int(procedure.get("offset",-1)):
+		74642:
+			return quest == 32 and procedure.get("name") == "QIS_OnEnter32" \
+				and procedure.get("length") == 689 and _owns_glorb_source()
+		78601:
+			return quest == 34 and procedure.get("name") == "QIS_OnEnter34" \
+				and procedure.get("length") == 363 and _owns_glorb_source()
+	return false
+
+
 func source_event_uses_live_births(procedure: Dictionary) -> bool:
 	if _owns_glorb_source():
 		return (procedure.get("name") == GameSession.MINE_DEMON_DEATH \
@@ -1938,7 +1949,9 @@ func pirate_group_transfer(record: Dictionary, apply: bool) -> bool:
 				if cell != NO_CELL: break
 		if cell == NO_CELL: return false
 		landings.append(cell)
-	if not apply: return true
+	if not apply:
+		if source_live_births: _fill_admission[-1]["births"]["next_reference"] += members.size()
+		return true
 	var effects: Array = session.native_source_context.get_or_add("script_cast_effect791", [])
 	for i in members.size():
 		var actor: ActorState = session._actor_by_source_reference(members[i])
@@ -4121,19 +4134,19 @@ func begin_script_validation() -> void:
 		_fill_admission.append({"scratch": source_spawn_values, "environment": {}, "positions": {},
 			"state": session.ambient_admission() if session != null else null,
 			"actors": session.registry.count() if session != null else 0, "groups": [] as Array[Dictionary]})
-		if source_live_births and session != null:
-			var admission: Dictionary = _fill_admission[-1]
-			admission["births"] = session.source_birth_admission(admission["state"])
-			var declarations := QuestCast.new()
-			declarations.bind_runtime(session)
-			declarations.positions = positions.duplicate()
-			declarations.quest_origin = quest_origin
-			# Only newly appended entries are configured during admission;
-			# duplicate named handles refuse before touching an existing entry.
-			declarations.cast = cast.duplicate()
-			admission["declarations"] = declarations
 	else:
 		_fill_admission.append(_fill_admission[-1].duplicate(true))
+	var admission: Dictionary = _fill_admission[-1]
+	if source_live_births and session != null and not admission.has("births"):
+		admission["births"] = session.source_birth_admission(admission["state"])
+		var declarations := QuestCast.new()
+		declarations.bind_runtime(session)
+		declarations.positions = positions.duplicate()
+		declarations.quest_origin = quest_origin
+		# Only newly appended entries are configured during admission;
+		# duplicate named handles refuse before touching an existing entry.
+		declarations.cast = cast.duplicate()
+		admission["declarations"] = declarations
 	var store := _trigger_store()
 	_trigger_admission.append(store.script_trigger_names() if _trigger_admission.is_empty() and store != null else (_trigger_admission[-1].duplicate() if not _trigger_admission.is_empty() else {}))
 	if dialogue != null: dialogue.begin_validation()

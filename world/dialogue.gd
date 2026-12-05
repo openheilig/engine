@@ -403,7 +403,10 @@ func _prepare_procedure(procedure: Dictionary) -> Dictionary:
 		return {"ok": false}
 	var previous_quest := current_quest
 	current_quest = int(table.procedure(str(procedure["name"])).get("quest", current_quest))
+	var previous_births: bool = host.source_live_births
+	host.source_live_births = previous_births or host.named_checkpoint_entry_births(procedure, current_quest)
 	var prepared := vm.prepare_records(records, host, PackedInt32Array(), _resolve_named_call)
+	host.source_live_births = previous_births
 	current_quest = previous_quest
 	if not prepared["ok"] and last_error.is_empty():
 		_fail("%s: %s" % [procedure["name"], prepared.get("error", "condition refused")])
@@ -453,7 +456,10 @@ func _run(procedure: Dictionary) -> bool:
 	_depth += 1
 	var previous_quest := current_quest
 	current_quest = int(table.procedure(str(procedure["name"])).get("quest", current_quest))
+	var previous_births: bool = host.source_live_births
+	host.source_live_births = previous_births or host.named_checkpoint_entry_births(procedure, current_quest)
 	var ok := vm.run_prepared(prepared["records"], host)
+	host.source_live_births = previous_births
 	_depth -= 1
 	current_quest = previous_quest
 	if not ok and last_error.is_empty():

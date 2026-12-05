@@ -961,7 +961,6 @@ func _check_pirate_fight(s: GameSession) -> void:
 			and cast.quest_targets[32].get("cell") == Vector2i(3010,4136)
 			and cast.effects.any(func(row): return row == {"kind":"MineAutosave", "slot":"uw_autosave_06"}),
 			"Percy's reply starts Quest 32 and offers the installed autosave: " + chosen.error): return
-	var reason := s.materialize_source_actors(32)
 	var enemies: Array = s.native_source_context["groups29968"].get(3201, [])
 	var types: Array[int] = []
 	for reference: int in enemies:
@@ -969,10 +968,10 @@ func _check_pirate_fight(s: GameSession) -> void:
 		if not expect(s._native_alive(foe), "each authored pirate enemy has a live identity"): return
 		types.append(foe.native_type)
 	types.sort()
-	if not expect(reason.is_empty() and types == [178,178,178,179,179,179,180,180,180,181,181,181],
-			"Quest 32 publishes the twelve original enemy bodies: " + reason): return
+	if not expect(types == [178,178,178,179,179,179,180,180,180,181,181,181],
+			"the named autosave boundary already owns all twelve original enemy bodies"): return
 	var pending := s.snapshot()
-	reason = s.restore(JSON.parse_string(JSON.stringify(pending, "", true, true)))
+	var reason := s.restore(JSON.parse_string(JSON.stringify(pending, "", true, true)))
 	if not expect(reason.is_empty() and s.snapshot() == pending and not cast.effects.any(func(row):
 		return row.get("kind") == "MineAutosave"), "cold load retains the twelve enemies without writing another autosave: " + reason): return
 	_check_pirate_victory(s, enemies.duplicate())
@@ -1162,13 +1161,12 @@ func _check_vernon_handoff(s: GameSession, navigator_id: int, party: PackedInt32
 		var pirate := s._actor_by_source_reference(ref)
 		if not expect(pirate != null and Movement.native_cell(pirate.native_movement.world_position).distance_squared_to(Vector2i(2695,4980)) <= 18,
 				"each original pirate moved into the authored five-body formation"): return
-	var reason := s.materialize_source_actors(34)
 	var vernon := s.registry.get_actor(int(cast.entry("res:17811").get("actor_id",0)))
-	if not expect(reason.is_empty() and s._native_alive(vernon)
+	if not expect(s._native_alive(vernon)
 			and cast.effects.any(func(row): return row == {"kind":"MineAutosave", "slot":"uw_autosave_07"}),
-			"the Vernon handoff brings its live quest actor and original named autosave: " + reason): return
+			"the named autosave boundary already owns the live Vernon actor"): return
 	var pending := s.snapshot()
-	reason = s.restore(JSON.parse_string(JSON.stringify(pending, "", true, true)))
+	var reason := s.restore(JSON.parse_string(JSON.stringify(pending, "", true, true)))
 	expect(reason.is_empty() and s.snapshot() == pending, "cold load keeps the delivered Vernon objective and the released party: " + reason)
 
 
