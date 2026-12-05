@@ -8,7 +8,7 @@ const CLASSES := {
 	"type_npc_zwerg": "Dwarf", "type_npc_daemonin": "Daemon"}
 const MODELS := {
 	"type_npc_daemonin": "DAEMONIA.GRN",
-	"type_npc_darkelve": "DUNKELELVE.GRN",
+	"type_npc_darkelve": "DARKELVE.GRN",
 	"type_npc_elve": "ELVE_SORCERESS.GRN",
 	"type_npc_gladiator": "GLADIATOR.GRN",
 	"type_npc_magician": "MAGICIAN.GRN",

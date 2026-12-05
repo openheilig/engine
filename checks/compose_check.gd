@@ -346,13 +346,7 @@ func _init() -> void:
 		"class body meshes collapsed: %d distinct over %d classes" % [
 			seen_models.size(), MainScript.CampaignStart.MODELS.size()])
 
-	# RESOLVING IS NOT BUILDING, and the first version of this block asserted
-	# only the former -- which passed a map containing two names that produce no
-	# body at all. DUNKELELVE.GRN and MAGICIAN.GRN are correctly NAMED and fail
-	# in the mesh decoder, so the map is right and the renderer is short. Pinned
-	# as a measured count so both directions are caught: a regression that
-	# breaks a third, and a decoder fix that repairs one of these (at which
-	# point this number should be raised deliberately, not silently).
+	# Resolving a name does not prove that the playable rig can build.
 	var built := 0
 	var unbuilt: Array[String] = []
 	for cls in MainScript.CampaignStart.MODELS:

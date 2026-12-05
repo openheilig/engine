@@ -21,11 +21,11 @@ func _init() -> void:
 			expect(session.error.is_empty(), "%s difficulty %d: %s" % [hero_class, difficulty, session.error])
 			expect(session.start_class == hero_class and session.ambient.difficulty == difficulty,
 				"selected hero and difficulty reach authoritative session state")
-			if hero_class == "type_npc_elve" and session.error.is_empty():
-				var elf := session.registry.get_actor(session.player_id)
+			if session.error.is_empty():
+				var actor := session.registry.get_actor(session.player_id)
 				var view_body := session.native_models().index_of(app._player_model)
-				expect(view_body >= 0 and view_body == elf.native_motion.model_entry,
-					"the Wood Elf gameplay rig must play the equipped bow controls on the same body")
+				expect(view_body >= 0 and view_body == actor.native_motion.model_entry,
+					"%s renders the owned gameplay controls on the same actor body" % hero_class)
 			if hero_class == "type_npc_darkelve" and difficulty == 0 and session.error.is_empty():
 				_check_dark_elf_crowd(session)
 			expect(Start.validate({"campaign": "underworld", "class": hero_class,
