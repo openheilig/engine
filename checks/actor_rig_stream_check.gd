@@ -37,11 +37,22 @@ func _exercise() -> void:
 	for i in 8:
 		distant_ids.append(_trader(s, far + Vector2(0, i)))
 	var nearby_id := _trader(s, near)
+	host._startup_ready = false
+	host._restored_on_boot = true
+	host._cam.look_at_cell(far)
+	host._reconcile_restored_session()
+	expect(host._scripted_views.has(nearby_id) and not distant_ids.any(func(id): return host._scripted_views.has(id)),
+		"cold restore builds against the restored hero's view, not the old camera or every saved actor")
+	expect(distant_ids.all(func(id): return s.registry.get_actor(id) != null),
+		"culling restored rigs preserves all offscreen actor identities")
+	host._startup_ready = true
 	var started := Time.get_ticks_usec()
 	host._spawn_sector_views(s.registry.ids(), host._scripted_models, host._shadow_items, host._tex_pak_ref)
 	print("Bellevue first rig slice: ", Time.get_ticks_usec() - started, " us; rigs=", host._scripted_views.size())
 	expect(host._scripted_views.has(nearby_id), "visible trader can render despite older distant actors")
 	expect(not distant_ids.any(func(id): return host._scripted_views.has(id)), "ordinary distant traders do not consume frame work")
+	# Mounted source setup and the synchronous builds precede each frame wait.
+	allow_frames(8000)
 	await process_frame
 	host._cam.look_at_cell(far)
 	host._spawn_sector_views(s.registry.ids(), host._scripted_models, host._shadow_items, host._tex_pak_ref)
@@ -53,6 +64,7 @@ func _exercise() -> void:
 		expect(first._mesh.get_surface_override_material(0) != second._mesh.get_surface_override_material(0),
 			"changing one NPC's material cannot recolor another")
 	expect(host._scripted_views.has(distant_ids[0]), "previously deferred trader renders when approached")
+	allow_frames(8000)
 	await process_frame
 	host._cam.look_at_cell(near)
 	var staged := _trader(s, near + Vector2(1, 0))

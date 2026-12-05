@@ -1414,8 +1414,6 @@ func _ready() -> void:
 					_build_quest_cast(install, Sacred.Models.new(models_pak), items, tex_pak)
 					_scripted_models = Sacred.Models.new(models_pak)
 					_spawn_sector_views(_registry.ids(), _scripted_models, items, tex_pak)
-			else:
-				_reconcile_restored_session()
 			_boot_phase("cast+views", Time.get_ticks_msec() - _bt_cast)
 
 	if region != Vector3i.ZERO:
@@ -1434,6 +1432,10 @@ func _ready() -> void:
 			var p := arg.trim_prefix("--sector=").split(",")
 			if p.size() == 2:
 				_cam.look_at_cell((Vector2(float(p[0]), float(p[1])) + Vector2(0.5, 0.5)) * SECT)
+	if _restored_on_boot:
+		var started := Time.get_ticks_msec()
+		_reconcile_restored_session(false)
+		_boot_phase("restore+views", Time.get_ticks_msec() - started)
 	var at := _cam.world_to_cell(Vector2(_cam.position.x, _cam.position.y))
 	print("  view\tcell %d,%d (sector %d,%d)\tzoom %d\t%s%s" % [
 		at.x, at.y, at.x / SECT, at.y / SECT, _cam.size,
@@ -1948,7 +1950,7 @@ func _release_restored_hardware() -> void:
 		_session.end_steering()
 	_held_move_active = false
 
-func _reconcile_restored_session() -> void:
+func _reconcile_restored_session(reset_camera := true) -> void:
 	_discard_opening_rigs()
 	_pad_steering = false
 	_stop_pad_steering()
@@ -1958,6 +1960,10 @@ func _reconcile_restored_session() -> void:
 	_mouse_attack_target = ActorRegistry.INVALID_ID
 	_owns_stationary_press = false
 	_last_camera_tick = -1
+	var actor := _registry.get_actor(_player_id)
+	if reset_camera and actor != null and _cam != null:
+		_cam.look_at_cell(actor.cell)
+		_cam.follow_world(actor.native_movement.world_position)
 	_restore_actor_views()
 	for trigger: String in _container_views:
 		if trigger == QuestCast.REGION22_DOOR_TRIGGER: continue
@@ -1986,12 +1992,8 @@ func _reconcile_restored_session() -> void:
 		_dialogue_view.restore_presentation()
 	_reconcile_item_views(true)
 	if _area_map != null: _area_map.configure(_world, _session, _tex_pak_ref)
-	var actor := _registry.get_actor(_player_id)
 	if actor != null:
 		_sync_hud_health(actor)
-		if _cam != null:
-			_cam.look_at_cell(actor.cell)
-			_cam.follow_world(actor.native_movement.world_position)
 	_sector_now = Vector2i(-1, -1)
 	_fight_music_active = false
 	_fight_cooldown = 0.0
@@ -7192,7 +7194,7 @@ func _spawn_sector_views(ids: Array[int], models: Sacred.Models,
 		items: Sacred.Items, tex_pak: Sacred.Pak, staged := false) -> void:
 	if _scripted_models == null:
 		return
-	var cull := _startup_ready and _cam != null
+	var cull := (_startup_ready or _restored_on_boot) and _cam != null
 	var visible_cells := _cam.visible_cells(ACTOR_VIEW_MARGIN) if cull else Rect2()
 	var resolved: Array[Dictionary] = []
 	for id: int in ids:
@@ -7213,8 +7215,8 @@ func _spawn_sector_views(ids: Array[int], models: Sacred.Models,
 	# Gameplay spawns (sector entry, wandering into range) are spread over
 	# frames: entering a sector used to build every creature rig in one frame
 	# (10 rabbits ~750 ms, 4 novices ~1 s). Unbuilt actors are still simulated;
-	# the per-frame call in _process picks the rest up. Boot builds all, and so
-	# does every type whose corpse consumer binds its rendered body each tick.
+	# the per-frame call in _process picks the rest up. Cold restore mounts the
+	# visible actors and every type whose corpse consumer needs a rendered body.
 	var started := Time.get_ticks_usec()
 	var built := 0
 	var deferred := 0
