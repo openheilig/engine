@@ -61,7 +61,11 @@ court remain unverified. On the OPPO CPH2791 (Mobile/Vulkan), touch
 started Bronze Seraphim and Dwarf campaigns, and the Dwarf crossed the ritual
 portal and saved alive in Quest 11. A Porto save made the Linux → Android →
 Linux round trip with quest flags, gold and all four hero-owned item records
-intact. Neither campaign ending is verified.
+intact. A Quest 26 checkpoint also made that round trip, preserving quest
+flags, gold, items, both companions and both Sakkara references. On the OPPO,
+Android Back opened the pause menu; a fresh process loaded the phone-written
+save. The same-signer test-app update preserved all four previous saves
+byte for byte. Neither campaign ending is verified.
 
 The Linux Bronze campaign menu opened a living hero for all eight classes.
 The Dark Elf now uses `DARKELVE.GRN`, the rig that owns his native controls.
