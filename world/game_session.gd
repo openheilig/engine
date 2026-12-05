@@ -5431,6 +5431,9 @@ func restore(snap: Dictionary) -> String:
 			if refresh_error != "":
 				return refresh_error
 	if p != null:
+		# The persisted cache was validated separately; recovery must tick the same rows.
+		if p.native_profile.has("combat_arts"):
+			p.native_profile["combat_arts"] = p.native_runtime["combat_arts"]
 		player_cell = p.cell
 		player_hp = p.hp
 		player_hp_max = p.hp_max

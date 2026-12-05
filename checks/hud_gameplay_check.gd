@@ -145,6 +145,17 @@ func _init() -> void:
 	expect(confusion_restore.is_empty(), "active art and confusion restore: %s" % confusion_restore)
 	if confusion_restore.is_empty():
 		expect(continued_confusion.registry.get_actor(foe_id).native_runtime.has("confusion"), "Continue preserves the actual confused target")
+		var resumed_hero := continued_confusion.registry.get_actor(continued_confusion.player_id)
+		var before_tick := float(resumed_hero.native_runtime["combat_arts"][1]["remaining"])
+		for i in 12:
+			continued_confusion.sim.advance(1.0 / 60.0, continued_confusion.registry, resumed_hero.cell)
+			continued_confusion.after_tick()
+		var resumed_remaining := float(resumed_hero.native_runtime["combat_arts"][1]["remaining"])
+		if expect(resumed_remaining > 0.0 and resumed_remaining < before_tick, "the loaded spell cooldown advances on ordinary simulation"):
+			var progressed := continued_confusion.snapshot()
+			var second_restore := continued_confusion.restore(JSON.parse_string(JSON.stringify(progressed, "", true, true)))
+			expect(second_restore.is_empty() and continued_confusion.snapshot() == progressed,
+				"a second Continue preserves the exact advanced cooldown: " + second_restore)
 	for tick in 1200:
 		session.sim.advance(1.0 / 60.0, session.registry, hero.cell)
 		session.after_tick()
