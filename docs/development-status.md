@@ -44,7 +44,9 @@ The recruited Dwarf reached Ashanti, crossed the three supported sections
 of the stone bridge and defeated both Prutuk guards by clicking their
 rendered actors. The first death left the prison locked; the second opened
 it. Both original Prutuk replies started Quest 24 from the same cold save.
-The ordinary walk from the prison to the trap remains unverified.
+The recruit branch reached the trap alive, installed its 17 barriers and
+landed with the same Vilya and Prutuk. The ordinary route has not yet
+defeated Tuktuk.
 
 On Linux, ordinary inputs took the Seraphim from Porto to Treville. The
 `SergantTreville41` reply completed Quest 22 and pointed Quest 43 at Wilbur.
@@ -61,6 +63,15 @@ intact. Neither campaign ending is verified.
 
 The Linux Bronze campaign menu opened a living hero for all eight classes.
 The Dark Elf now uses `DARKELVE.GRN`, the rig that owns his native controls.
+
+The installed Ancaria extro played to its end in a separate Linux media
+test. The test captured two different frames, measured nonzero mixed audio
+and recorded one return to the caller. It did not run Quest 81.
+
+A Linux Forward+/Vulkan run at 1280×720 under Xvfb missed the frame budget.
+The 120-frame travel sample had wall-clock p95 of 339 ms and p99 of 439 ms.
+A separate fresh-profile restart settled at 47.7 s from the boot baseline.
+These runs do not qualify the desktop budgets or the two-hour memory test.
 
 - Bounded Seraphim opening: movement, ordinary NPC approach/dialogue, quest
   progression, source-driven encounters, combat, generated loot and equipment.
