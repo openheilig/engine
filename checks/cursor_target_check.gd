@@ -148,9 +148,13 @@ func _check_hover_ring(host: Host, picks: Picks, s: GameSession, pak: Sacred.Pak
 	var model: PlayerView = host._scripted_views[id]
 	host._sim = s.sim
 	host._shadow_statics = s.sim.interior._statics
+	picks._interior = s.sim.interior
+	picks._items = s.native_items()
+	picks._statics = host._shadow_statics
 	host._cam.look_at_cell(actor.cell)
 	model.configure_actor(actor.native_type, s.native_items(), s._native_creatures)
-	host._update_native_actor(model, actor.cell, actor.facing, actor.support_ref, actor.support_layer)
+	host._update_native_actor(model, actor.native_movement.world_position, actor.facing,
+		actor.support_ref, actor.support_layer)
 	host._hud = Hud.new(pak)
 	host.add_child(host._hud)
 	host._enemy_health = preload("res://view/enemy_health.gd").new(ThemeDB.fallback_font, pak)
