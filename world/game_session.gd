@@ -8344,12 +8344,29 @@ func _skill_total(actor: ActorState, id: int) -> int:
 		if int(skill["id"]) == id: return int(skill["total"])
 	return 0
 
-const SOURCE_MERCHANT_OFFSETS := [2878536, 2994004]
+const Merchants := preload("res://formats/merchants.gd")
+var _ordinary_trader_cells: Dictionary[Vector2i, bool] = {}
+var _ordinary_trader_catalog_read := false
 
-## Native trader service; the two qualified placements also serve without a dialogue flag.
-static func _has_trade_service(type: int, runtime: Dictionary) -> bool:
-	return (int(runtime.get("flags512", 0)) & 0x2000) != 0 \
-		or (type == 692 and runtime.get("source_offset") in SOURCE_MERCHANT_OFFSETS)
+func _has_trade_service(type: int, runtime: Dictionary) -> bool:
+	var services := int(runtime.get("flags512", 0)) & 0x7000
+	if services != 0:
+		return (services & 0x2000) != 0
+	if type != 692 or not campaign.is_empty() or runtime.get("origin") != "authored" \
+			or int(runtime.get("source_offset", -1)) < 0:
+		return false
+	var tags: Array = runtime.get("creation_tags", [])
+	if tags.size() != 5 or tags[0] != [1, "NON_UNIQUE"] or tags[1] != [2, 692] \
+			or tags[2] != [36, 0] or tags[3][0] != 4 or not tags[3][1] is Vector3i:
+		return false
+	if not _ordinary_trader_catalog_read:
+		_ordinary_trader_catalog_read = true
+		var source := Sacred.Pak.resolve(install.path_join("bin/merc.bin"))
+		for row: Vector3i in Merchants.decode(FileAccess.get_file_as_bytes(source)):
+			if row.z == 0: _ordinary_trader_cells[Vector2i(row.x, row.y)] = true
+	# Resolve stock service at its authored placement, not the NPC's wandered position.
+	var cell: Vector3i = tags[3][1]
+	return _ordinary_trader_cells.has(Vector2i(cell.x, cell.y))
 
 func _is_merchant(merchant: ActorState) -> bool:
 	return game_active and _native_alive(merchant) \

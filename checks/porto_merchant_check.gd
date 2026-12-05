@@ -106,6 +106,25 @@ func _exercise() -> void:
 	var reset := _stock_ids(cold, porto.id)
 	if not expect(problem.is_empty() and not reset.is_empty() and not reset.any(func(id: int) -> bool: return returned.has(id)),
 			"fresh merchant window starts unbound and fully refreshes on first open: " + problem): return
+	var local_enter := cold.enter_sector(Vector2i(41,49), cold.dialogue_runtime.table, cold.dialogue_runtime.code)
+	if not expect(local_enter.ok, "the route-side trader's original sector initializes: " + str(local_enter.get("error"))): return
+	var roadside := _merchant(cold, 3180549)
+	if not expect(roadside != null, "Sector41049Init creates the living trader shown in merc.bin"): return
+	_place_at_merchant(cold, roadside)
+	var before_unlisted := cold.snapshot()
+	var placed_tags: Array = roadside.native_runtime["creation_tags"].duplicate(true)
+	var foreign_tags := placed_tags.duplicate(true)
+	foreign_tags[3][1] = Vector3i(2645,3165,0)
+	roadside.native_runtime["creation_tags"] = foreign_tags
+	var refused := cold.open_merchant(roadside.id)
+	roadside.native_runtime["creation_tags"] = placed_tags
+	if not expect(not refused.is_empty() and cold.snapshot() == before_unlisted,
+			"the same actor type at an unlisted original placement cannot replace merchant stock"): return
+	problem = cold.open_merchant(roadside.id)
+	var roadside_stock := _stock_ids(cold, roadside.id)
+	if not expect(problem.is_empty() and not roadside_stock.is_empty() and _stock_ids(cold, porto.id).is_empty()
+			and cold.merchant_price(roadside.id, roadside_stock[0], true) > 0,
+			"the original route-side trader serves normal stock without a dialogue flag: " + problem): return
 	print("porto_merchant_check OK: mounted A → A, failed A → B, successful A → B → A, quotes and cold reset")
 
 
