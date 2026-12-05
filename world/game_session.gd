@@ -4142,7 +4142,8 @@ func _stage_quest_ground(definition: int, raw: Vector2i, layer: int, support: in
 
 func _ground_quest_category(definition: int) -> bool:
 	var category := _native_items.category_of(definition)
-	return category == 15 or (definition == 6081 and category == 9 and campaign.is_empty() and start_class == START_CLASS)
+	return category == 15 or (definition == 6081 and category == 9 and campaign.is_empty() and start_class == START_CLASS) \
+		or (category == 20 and definition in QuestCast.VERNON_AMULET_IDS and quest_log._owns_glorb_source())
 
 
 func _ground_quest_take(item: ItemInstances.Instance) -> String:
@@ -4156,6 +4157,9 @@ func _ground_quest_take(item: ItemInstances.Instance) -> String:
 	if length < 4 or offset + length > code.size() or code.decode_u16(offset) != ScriptVM.OP_CREATE_OBJECT: return ""
 	var records: Array = dialogue_runtime.vm.decode(code, offset, length)
 	if records.size() != 1: return ""
+	if offset in QuestCast.VERNON_AMULETS:
+		var part := quest_log.vernon_amulet_binding(records[0]["args"], offset)
+		return part[5] if not part.is_empty() and part[0] == item.definition_id else ""
 	var binding := QuestCast.ground_quest_binding(records[0]["args"])
 	if offset in QuestCast.SOURCE_GLYPH_OFFSETS:
 		binding = quest_log.mine_glyph_binding(records[0]["args"], offset)

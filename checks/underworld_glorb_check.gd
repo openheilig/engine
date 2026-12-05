@@ -1210,7 +1210,45 @@ func _check_vernon_handoff(s: GameSession, navigator_id: int, party: PackedInt32
 			"the named autosave boundary already owns the live Vernon actor"): return
 	var pending := s.snapshot()
 	var reason := s.restore(JSON.parse_string(JSON.stringify(pending, "", true, true)))
-	expect(reason.is_empty() and s.snapshot() == pending, "cold load keeps the delivered Vernon objective and the released party: " + reason)
+	if not expect(reason.is_empty() and s.snapshot() == pending, "cold load keeps the delivered Vernon objective and the released party: " + reason): return
+	_check_vernon_amulet(s)
+
+
+func _check_vernon_amulet(s: GameSession) -> void:
+	var dlg := s.dialogue_runtime
+	var cast := s.quest_log
+	var opened: Dictionary = dlg.open("res:17811")
+	if not expect(opened.ok and opened.choices.map(func(row): return row["procedure"]) \
+			== ["btn_accept_dlg_vernon_hq_34","btn_decline_dlg_vernon_hq_34"],
+			"Vernon offers both installed replies: " + opened.error): return
+	var chosen: Dictionary = dlg.choose(0, opened.revision)
+	if not expect(chosen.ok and cast.is_running(34) and cast.quest_targets[34].get("handle") == "res:17834",
+			"accepting Vernon exposes the first original amulet keeper: " + chosen.error): return
+	for spec: Array in [["res:17834",170,4773,Vector2i(2572,4798)],["res:17835",214,4792,Vector2i(2539,4809)],
+			["res:17836",215,4754,"res:17811"]]:
+		var reason := s.materialize_source_actors(34)
+		var keeper := s.registry.get_actor(int(cast.entry(spec[0]).get("actor_id",0)))
+		var hero := s.registry.get_actor(s.player_id)
+		if not expect(reason.is_empty() and s._native_alive(keeper) and keeper.native_type == spec[1],
+				"the current amulet part belongs to its original living keeper: " + reason): return
+		var feet := hero.native_movement.world_position
+		keeper.hp = 0
+		s._consume_native_death(keeper,hero)
+		var drops := s.items.all_instances().filter(func(item): return item.definition_id == spec[2] \
+			and item.location == ItemInstances.Location.GROUND)
+		if not expect(s.error.is_empty() and drops.size() == 1 and drops[0].cell == Movement.native_cell(feet)
+				and drops[0].cell != Movement.native_cell(keeper.native_movement.world_position),
+				"the original amulet callback drops one part at the hero, not the distant body: " + s.error): return
+		var item_id: int = drops[0].instance_id
+		var pending := s.snapshot()
+		reason = s.restore(JSON.parse_string(JSON.stringify(pending, "", true, true)))
+		if not expect(reason.is_empty() and s.snapshot() == pending, "cold load retains the untaken part: " + reason): return
+		reason = s.pickup_item(item_id)
+		var taken := s.items.instance(item_id)
+		var marker: Dictionary = cast.quest_targets[34]
+		if not expect(reason.is_empty() and (taken == null or taken.location != ItemInstances.Location.GROUND)
+				and (marker.get("cell") == spec[3] if spec[3] is Vector2i else marker.get("handle") == spec[3]),
+				"taking the part once advances the original quest marker: " + reason): return
 
 
 func _check_prutuk_door_two(s: GameSession) -> void:

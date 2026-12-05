@@ -765,6 +765,7 @@ func named_checkpoint_entry_births(procedure: Dictionary, quest: int) -> bool:
 
 
 func source_event_uses_live_births(procedure: Dictionary) -> bool:
+	if _vernon_amulet_death(procedure): return true
 	if _owns_glorb_source():
 		return (procedure.get("name") == GameSession.MINE_DEMON_DEATH \
 			and procedure.get("offset") == 62948 and procedure.get("length") == 222) \
@@ -2076,6 +2077,8 @@ func invoke_death_callback(procedure: String, actor_id: int) -> String:
 	var body: Dictionary = dialogue.table.procedure(procedure)
 	if body.is_empty():
 		return "death callback source procedure is unavailable"
+	if _vernon_amulet_death(body):
+		return "" if dialogue._run_named_event(body, actor_id) else str(dialogue.last_error)
 	if procedure in [GameSession.MINE_DEMON_DEATH, "od_sakkara_kap1", PRUTUK_DEATH,
 			TUKTUK_DEATH, CERIRI_DEATH, SECOND_SAKKARA_DEATH, "od_3201", "od_3301"]:
 		return "" if dialogue._run_named_event(body, actor_id) else str(dialogue.last_error)
@@ -2495,6 +2498,26 @@ static func ground_quest_binding(args: Array) -> Dictionary:
 	if handle.to_lower() != "res:%d" % definition or definition <= 0 \
 			or not take[1] is String or take[1].is_empty(): return {}
 	return {"definition": definition, "point": point, "take": take[1]}
+
+const VERNON_AMULET_IDS := [4773,4792,4754]
+const VERNON_AMULETS := {
+	77883: [4773,"res:17827","res:17834",170,77443,"ot_amu_teil1",78199,"od_amu_wache1"],
+	77954: [4792,"res:17828","res:17835",214,78199,"ot_amu_teil2",78355,"od_amu_wache2"],
+	78025: [4754,"res:17829","res:17836",215,78355,"ot_amu_teil3",78511,"od_amu_wache3"],
+}
+
+func _vernon_amulet_death(procedure: Dictionary) -> bool:
+	var spec: Array = VERNON_AMULETS.get(procedure.get("offset",-1), [])
+	return not spec.is_empty() and procedure.get("quest") == 34 and procedure.get("length") == 71 \
+		and procedure.get("name") == spec[7] and _owns_glorb_source()
+
+func vernon_amulet_binding(args: Array, offset: int) -> Array:
+	var spec: Array = VERNON_AMULETS[offset]
+	if not _owns_glorb_source() or dialogue.table.procedure(spec[5]).get("offset") != spec[6] \
+			or args != [[1,spec[1]],[4,"CPOS:hero"],[2,spec[0]],[65,spec[5]],[142,0],[97,0]]:
+		return []
+	return spec
+
 
 func mine_glyph_binding(args: Array, offset: int) -> Dictionary:
 	if not _owns_glorb_source(): return {}
@@ -4266,6 +4289,21 @@ func validate_script_record(record: Dictionary) -> bool:
 			if record.get("offset") == 70937 and record["length"] != 43: return false
 			if record.get("offset") == 76562 and record["length"] != 45: return false
 			return mine_effect(record["args"], record["offset"], false)
+		if record["offset"] in VERNON_AMULETS:
+			var spec := vernon_amulet_binding(record["args"], record["offset"])
+			if not source_live_births or spec.is_empty() or dialogue.current_quest != 34 \
+					or record["length"] != 51 or not is_running(34) or session._native_items.category_of(spec[0]) != 20:
+				return false
+			var keeper: ActorState = session.registry.get_actor(int(entry(spec[2]).get("actor_id",0)))
+			if keeper == null or keeper.id != dialogue.owner_id or not keeper.native_death_consumed \
+					or keeper.native_type != spec[3] or keeper.native_runtime.get("source_offset") != spec[4]:
+				return false
+			var result: Dictionary = session.prepare_quest_ground_at_hero(spec[0],record["offset"],_fill_admission[-1]["births"])
+			if result.has("error"):
+				fill_error = result["error"]
+				return false
+			record["quest_ground_plan"] = result
+			return true
 		if record.get("offset") in SOURCE_GLYPH_OFFSETS:
 			var glyph := mine_glyph_binding(record["args"], record["offset"])
 			if not source_live_births or glyph.is_empty() or dialogue.current_quest != glyph["quest"] or record["length"] != 59:
