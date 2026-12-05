@@ -3099,8 +3099,8 @@ func _process(delta: float) -> void:
 		_sync_authored_chest_view(_session.daemon_opening_chest(QuestCast.DAEMON_INNER_CHEST),QuestCast.DAEMON_INNER_CHEST)
 		_sync_quest_door_view(QuestCast.REGION22_DOOR_TRIGGER, QuestCast.REGION22_DOOR_CELL)
 		_sync_quest_door_view(QuestCast.REGION16_DOOR_TRIGGER, QuestCast.REGION16_DOOR_CELL)
-		for trigger: String in QuestCast.PRUTUK_DOORS:
-			_sync_quest_door_view(trigger, QuestCast.PRUTUK_DOORS[trigger][2])
+		for trigger: String in QuestCast.UNDERWORLD_DOORS:
+			_sync_quest_door_view(trigger, QuestCast.UNDERWORLD_DOORS[trigger][2])
 		for door: Array in QuestCast.PORTO_DOORS.values():
 			_sync_quest_door_view(door[1], door[2])
 	_sync_shortbow_views()
@@ -4271,8 +4271,7 @@ func _sync_quest_door_view(trigger: String, cell: Vector2i) -> void:
 		match trigger:
 			QuestCast.REGION22_DOOR_TRIGGER: record = _session.region22_door()
 			QuestCast.REGION16_DOOR_TRIGGER: record = _session.region16_door()
-			"83", "43": record = _session.prutuk_door(trigger)
-			_: record = _session.porto_door(trigger)
+			_: record = _session.underworld_door(trigger) if QuestCast.UNDERWORLD_DOORS.has(trigger) else _session.porto_door(trigger)
 		if record.is_empty(): return
 		var built := _build_scripted_object(record, parent, _view)
 		if built.is_empty(): return
@@ -4336,7 +4335,7 @@ func _build_scripted_object(record: Dictionary, sector: Node3D, view: SectorView
 
 
 func trigger_is_quest_door(trigger: String) -> bool:
-	return trigger in [QuestCast.REGION22_DOOR_TRIGGER, QuestCast.REGION16_DOOR_TRIGGER] or QuestCast.PRUTUK_DOORS.has(trigger)
+	return trigger in [QuestCast.REGION22_DOOR_TRIGGER, QuestCast.REGION16_DOOR_TRIGGER] or QuestCast.UNDERWORLD_DOORS.has(trigger)
 
 
 func _play_stash_open(object: PlayerView, finished: bool, opened := true) -> void:

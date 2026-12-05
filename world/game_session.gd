@@ -4469,12 +4469,12 @@ func region22_door() -> Dictionary:
 		"model": QuestCast.REGION22_DOOR_TYPE, "layer": 0, "trigger": QuestCast.REGION22_DOOR_TRIGGER,
 		"reference": reference, "trigger_id": id}
 
-func prutuk_door(trigger: String = "83") -> Dictionary:
+func underworld_door(trigger: String) -> Dictionary:
 	if not quest_log._owns_glorb_source() or sim.interior == null or sim.interior.triggers == null: return {}
 	var store := sim.interior.triggers
-	var source: Array = QuestCast.PRUTUK_DOORS[trigger]
+	var source: Array = QuestCast.UNDERWORLD_DOORS[trigger]
 	var cell: Vector2i = source[2]
-	var id := store.script_trigger_at(cell + Vector2i.DOWN, 0)
+	var id := store.script_trigger_at(source[5][0], 0)
 	var reference := store.script_trigger_reference(trigger)
 	if reference <= 16 or not store.has_trigger(id) or store.record(id)["ref"] != reference: return {}
 	return {"cell":cell,"raw":source[3],"model":source[1],
@@ -4555,9 +4555,9 @@ func request_open_container(record: Dictionary) -> String:
 		if _hotspot_in_reach(hero, cell):
 			pending_container = record
 			return ""
-	var prutuk := QuestCast.PRUTUK_DOORS.has(trigger)
-	if trigger == QuestCast.REGION22_DOOR_TRIGGER or prutuk:
-		var live := prutuk_door(trigger) if prutuk else region22_door()
+	var underworld := QuestCast.UNDERWORLD_DOORS.has(trigger)
+	if trigger == QuestCast.REGION22_DOOR_TRIGGER or underworld:
+		var live := underworld_door(trigger) if underworld else region22_door()
 		if record != live or hero.support_ref != 0 or hero.support_layer != 0:
 			return "The door is on another support."
 		if (sim.interior.state(record["trigger_id"]) & 0xc000) != 0: return "The door is locked."
@@ -4746,9 +4746,9 @@ func _complete_container_open() -> void:
 		if container == porto_door(container["trigger"]) and hero.support_ref == 0 and hero.support_layer == 0:
 			sim.interior.triggers.use_porto_door(container["trigger_id"], container["reference"], hero.native_reference)
 		return
-	var prutuk := QuestCast.PRUTUK_DOORS.has(container["trigger"])
-	if container["trigger"] == QuestCast.REGION22_DOOR_TRIGGER or prutuk:
-		var live := prutuk_door(container["trigger"]) if prutuk else region22_door()
+	var underworld := QuestCast.UNDERWORLD_DOORS.has(container["trigger"])
+	if container["trigger"] == QuestCast.REGION22_DOOR_TRIGGER or underworld:
+		var live := underworld_door(container["trigger"]) if underworld else region22_door()
 		if container != live or hero.support_ref != 0 or hero.support_layer != 0: return
 		var store := sim.interior.triggers
 		var id: int = container["trigger_id"]
@@ -10418,9 +10418,9 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 	var door_save: Variant = state["context"].get(QuestCast.BELLEVUE_DOOR_KEY)
 	var script_triggers: Variant = snap.get("script_triggers")
 	var inn_names: Variant = script_triggers.get("names") if script_triggers is Dictionary else null
-	for name: String in QuestCast.PRUTUK_DOORS:
-		var source: Array = QuestCast.PRUTUK_DOORS[name]
-		var pending: Variant = state["context"].get(source[7])
+	for name: String in QuestCast.UNDERWORLD_DOORS:
+		var source: Array = QuestCast.UNDERWORLD_DOORS[name]
+		var pending: Variant = state["context"].get(source[6]) if not source[6].is_empty() else null
 		var required := 22 if name == "83" else 23
 		if pending != null and (not pending is bool or not pending \
 				or not quest_log._owns_glorb_source() or not snap["quest_entered"].any(func(q): return q == required)):
@@ -10428,19 +10428,19 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 		if not inn_names is Dictionary or not inn_names.has(name): continue
 		var store := sim.interior.triggers if sim.interior != null else null
 		if store == null or not store.validate_script_triggers(script_triggers):
-			return "saved Prutuk trigger table is invalid"
+			return "saved Underworld door trigger table is invalid"
 		var id: int = inn_names[name]
 		var row: Dictionary = script_triggers["records"][id - store.count()]
 		var reference := int(row["ref"])
 		if reference != 0:
 			if not quest_log._owns_glorb_source() or pending != null or row["flags"] != 0x81 \
 					or reference <= 16 or reference >= int(state["next_reference"]) or references.has(reference):
-				return "saved Prutuk door lost its original object identity"
-			for dy in range(1,int(source[6])+1):
+				return "saved Underworld door lost its original object identity"
+			for threshold: Vector2i in source[5]:
 				if not script_triggers["patches"].any(func(patch: Array) -> bool:
-						return Vector2i(int(patch[0]),int(patch[1])) == source[2] + Vector2i(0,dy) \
+						return Vector2i(int(patch[0]),int(patch[1])) == threshold \
 							and int(patch[2]) == 0 and int(patch[3]) == id):
-					return "saved Prutuk door lost its original floor patch"
+					return "saved Underworld door lost its original floor patch"
 			references[reference] = true
 	var deferred_door: Variant = state["context"].get(QuestCast.REGION22_DOOR_STATE)
 	if deferred_door != null and (not campaign.is_empty() or start_class != START_CLASS \

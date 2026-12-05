@@ -166,7 +166,48 @@ func _check_main_mine_route(s: GameSession) -> void:
 		"a saved portal cannot borrow the living NPC's native reference"): return
 	reason = s.restore(JSON.parse_string(JSON.stringify(next)))
 	if not expect(reason.is_empty() and s.snapshot() == next, "cold load retains the Mine–Quest 14 handoff: " + reason): return
+	if not _check_mine_passage_door(s, next): return
 	_check_ssskrak_glyph(s)
+
+func _check_mine_passage_door(s: GameSession, before: Dictionary) -> bool:
+	var dlg := s.dialogue_runtime
+	s.sim.interior._items = s._native_items
+	s.sim.interior._creatures = s._native_creatures
+	var entered := s.enter_sector(Vector2i(10,63), dlg.table, dlg.code)
+	if not expect(entered.ok, "the Dwarf mine sector must admit its door: " + str(entered.get("error"))): return false
+	var store := s.sim.interior.triggers
+	var threshold := Vector2i(653,4086)
+	var id := store.script_trigger_at(threshold, 0)
+	var reference := store.script_trigger_reference("38")
+	if not expect(reference > 16 and store.record(id).get("ref") == reference
+			and not s.sim.walk.is_open_at_support(threshold.x,threshold.y,0,0),
+			"the closed passage must have its authored usable door, not only a blocker"): return false
+	var door := {"cell":Vector2i(654,4086), "raw":Vector2i(35126,219321), "model":5704, "layer":0,
+		"trigger":"38", "reference":reference, "trigger_id":id}
+	var hero := s.registry.get_actor(s.player_id)
+	hero.native_movement.bind_native_position(Movement.cell_center(Vector2i(653,4085)), hero.facing)
+	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+	hero.support_ref = 0
+	hero.support_layer = 0
+	s._stamp_native_cell(hero)
+	var closed := s.snapshot()
+	var forged := door.duplicate()
+	forged["reference"] += 1
+	if not expect(not s.request_open_container(forged).is_empty() and s.snapshot() == closed,
+			"a different object reference cannot open the mine threshold"): return false
+	var reason := s.request_open_container(door)
+	if not expect(reason.is_empty(), "the authored mine door must accept interaction from ground: " + reason): return false
+	s._complete_container_open()
+	if not expect(s.sim.walk.is_open_at_support(threshold.x,threshold.y,0,0),
+			"using the correct mine door must clear the actual walking cell"): return false
+	var opened := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(opened)))
+	if not expect(reason.is_empty() and s.snapshot() == opened
+			and s.sim.walk.is_open_at_support(threshold.x,threshold.y,0,0),
+			"the same open door and its threshold must survive cold reload: " + reason): return false
+	reason = s.restore(JSON.parse_string(JSON.stringify(before)))
+	return expect(reason.is_empty(), "restore the mounted mine checkpoint for the glyph control: " + reason)
+
 
 func _check_ssskrak_glyph(s: GameSession) -> void:
 	var cast := s.quest_log
@@ -417,7 +458,7 @@ func _check_prutuk_door(s: GameSession) -> void:
 	s.sim.interior._creatures = s._native_creatures
 	var entered := s.enter_sector(Vector2i(16,13),dlg.table,dlg.code)
 	if not expect(entered.ok, "the native Prutuk sector opens the deferred door: " + str(entered.get("error"))): return
-	var door := s.prutuk_door()
+	var door := s.underworld_door("83")
 	var store := s.sim.interior.triggers
 	if not expect(not door.is_empty() and (store.state(door["trigger_id"]) & 0x8001) == 1
 			and not s.native_source_context.has("prutuk_door_open_pending"),
@@ -427,7 +468,7 @@ func _check_prutuk_door(s: GameSession) -> void:
 			"each of the four authored Prutuk threshold cells owns the opened trigger")
 	var saved := s.snapshot()
 	var reason := s.restore(JSON.parse_string(JSON.stringify(saved)))
-	if not expect(reason.is_empty() and s.prutuk_door() == door
+	if not expect(reason.is_empty() and s.underworld_door("83") == door
 			and (s.sim.interior.triggers.state(door["trigger_id"]) & 0x8001) == 1,
 			"cold load retains the open Prutuk object rather than birthing another: " + reason): return
 	dlg = s.dialogue_runtime
@@ -449,7 +490,7 @@ func _check_prutuk_door(s: GameSession) -> void:
 	s.sim.interior._creatures = s._native_creatures
 	entered = s.enter_sector(Vector2i(12,14),dlg.table,dlg.code)
 	if not expect(entered.ok, "the native prison sector enters: " + str(entered.get("error"))): return
-	var prison := s.prutuk_door("43")
+	var prison := s.underworld_door("43")
 	if not expect(not prison.is_empty() and (s.sim.interior.triggers.state(prison["trigger_id"]) & 0x8001) == 0x8000
 			and not s.native_source_context.has("prutuk_prison_lock_pending"),
 			"the physical prison door consumes Ashanti's pending lock, without reopening the jail"): return

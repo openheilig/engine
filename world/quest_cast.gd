@@ -2707,22 +2707,26 @@ const ChapterOne := preload("res://world/chapter_one.gd")
 const MINE_EXIT := "minenausgangsteleporter"
 const MINE_EXIT_CELL := Vector2i(1167,4230)
 # Handle, item type, door cell, raw position, authored span, threshold cells, deferred state key.
-const PRUTUK_DOORS := {
-	"83": ["PRUTUK_DOOR_1",5783,Vector2i(1033,856),Vector2i(55475,46099),638066,54,4,"prutuk_door_open_pending"],
-	"43": ["PRUTUK_GEFAENGNIS",5756,Vector2i(800,897),Vector2i(42967,48190),660824,58,1,"prutuk_prison_lock_pending"],
+const UNDERWORLD_DOORS := {
+	"83": ["PRUTUK_DOOR_1",5783,Vector2i(1033,856),Vector2i(55475,46099),54,
+		[Vector2i(1033,857),Vector2i(1033,858),Vector2i(1033,859),Vector2i(1033,860)],"prutuk_door_open_pending"],
+	"43": ["PRUTUK_GEFAENGNIS",5756,Vector2i(800,897),Vector2i(42967,48190),58,
+		[Vector2i(800,898)],"prutuk_prison_lock_pending"],
+	"38": ["NON_UNIQUE",5704,Vector2i(654,4086),Vector2i(35126,219321),51,[Vector2i(653,4086)],""],
 }
 
-func _prutuk_birth_trigger(offset: int) -> String:
+func _underworld_door_trigger(offset: int) -> String:
 	match offset:
 		638066: return "83"
 		660824: return "43"
+		2003122: return "38"
 	return ""
 
 func set_prutuk_door(record: Dictionary, apply: bool) -> bool:
 	var locking: bool = record["offset"] == 67279
 	var releasing: bool = record["offset"] == 68095
 	var trigger := "43" if locking or releasing else "83"
-	var door: Array = PRUTUK_DOORS[trigger]
+	var door: Array = UNDERWORLD_DOORS[trigger]
 	if not _owns_glorb_source() or dialogue.current_quest != (23 if releasing else 22) \
 			or (locking and not is_running(22)) or (releasing and not is_running(23)) \
 			or record["length"] != (25 if locking or releasing else 21) \
@@ -2734,7 +2738,7 @@ func set_prutuk_door(record: Dictionary, apply: bool) -> bool:
 	if id >= 0 and store.script_trigger_reference(trigger) > 16:
 		return not apply or _apply_prutuk_door(store, id, locking)
 	if releasing: return false
-	if apply: session.native_source_context.get_or_add(door[7], true)
+	if apply: session.native_source_context.get_or_add(door[6], true)
 	return true
 
 func _apply_prutuk_door(store: RefCounted, id: int, locking: bool) -> bool:
@@ -2742,9 +2746,9 @@ func _apply_prutuk_door(store: RefCounted, id: int, locking: bool) -> bool:
 		return store.close_door(id) and store.set_bits(id, 0x8000)
 	return store.reset_bits(id, 0x8000) and store.open_door(id)
 
-func _birth_prutuk_door(args: Array, offset: int, apply: bool) -> bool:
-	var trigger := _prutuk_birth_trigger(offset)
-	var door: Array = PRUTUK_DOORS[trigger]
+func _birth_underworld_door(args: Array, offset: int, apply: bool) -> bool:
+	var trigger := _underworld_door_trigger(offset)
+	var door: Array = UNDERWORLD_DOORS[trigger]
 	var cell: Vector2i = door[2]
 	var raw: Vector2i = door[3]
 	if not owns_sector_object_record(offset) \
@@ -2754,8 +2758,8 @@ func _birth_prutuk_door(args: Array, offset: int, apply: bool) -> bool:
 	if store == null: return false
 	var id: int = store.script_trigger_names().get(trigger, -1)
 	if id >= 0:
-		for dy in range(1,int(door[6])+1):
-			if store.script_trigger_at(cell + Vector2i(0,dy), 0) != id: return false
+		for threshold: Vector2i in door[5]:
+			if store.script_trigger_at(threshold, 0) != id: return false
 		if int(store.record(id)["flags"]) != 0x81: return false
 		if store.script_trigger_reference(trigger) > 16: return true
 	elif apply or _trigger_admission[-1].get(trigger) != -0x81:
@@ -2765,9 +2769,9 @@ func _birth_prutuk_door(args: Array, offset: int, apply: bool) -> bool:
 		if int(births["next_reference"]) >= 0x7fffffff: return false
 		births["next_reference"] += 1
 		return true
-	if not store.bind_prutuk_door(trigger, id, session.native_next_reference): return false
+	if not store.bind_underworld_door(trigger, id, session.native_next_reference): return false
 	session._allocate_native_reference()
-	if not session.native_source_context.erase(door[7]): return true
+	if door[6].is_empty() or not session.native_source_context.erase(door[6]): return true
 	return _apply_prutuk_door(store, id, trigger == "43")
 
 func _mine_exit_object(args: Array, apply: bool) -> bool:
@@ -3141,7 +3145,7 @@ func create_script_object(args: Array, offset: int = -1) -> bool:
 	if _opening_barrier_offset(offset): return _opening_barrier(args,offset,true)
 	if offset in [1702793,1700781]: return _birth_daemon_chest(args,offset,true)
 	if offset == 66664: return _mine_exit_object(args, true)
-	if offset in [638066,660824]: return _birth_prutuk_door(args, offset, true)
+	if not _underworld_door_trigger(offset).is_empty(): return _birth_underworld_door(args, offset, true)
 	if offset == ChapterOne.PORTAL_OFFSET or ChapterOne.dust_index(offset) >= 0:
 		return chapter_effect(args, offset, true)
 	if offset in [63749, 63789]: return mine_effect(args, offset, true)
@@ -3199,11 +3203,11 @@ func owns_cage_sector_record(offset: int) -> bool:
 		and session != null and session.campaign.is_empty() and session.start_class == GameSession.START_CLASS
 
 func owns_sector_object_record(offset: int) -> bool:
-	var prutuk := _prutuk_birth_trigger(offset)
+	var door := _underworld_door_trigger(offset)
 	return (offset == ChapterOne.PORTAL_OFFSET and _owns_glorb_source() \
 		and source_live_births and source_sector == Vector2i(12,79)) \
-		or (not prutuk.is_empty() and _owns_glorb_source() \
-			and source_live_births and source_sector == PRUTUK_DOORS[prutuk][2] / Sacred.SECT) \
+		or (not door.is_empty() and _owns_glorb_source() \
+			and source_live_births and source_sector == UNDERWORLD_DOORS[door][2] / Sacred.SECT) \
 		or owns_cage_sector_record(offset) or _owns_bellevue_record(offset) or _owns_porto_door(offset) \
 		or (offset == REGION16_DOOR_OFFSET and source_live_births and source_sector == REGION16_DOOR_CELL / Sacred.SECT \
 			and session != null and session.start_class == GameSession.START_CLASS and session.campaign.is_empty()) \
@@ -3987,9 +3991,9 @@ func validate_script_record(record: Dictionary) -> bool:
 			return true
 		if record.get("offset") == REGION22_DOOR_OFFSET:
 			return _birth_region22_door(record["args"], false)
-		var prutuk := _prutuk_birth_trigger(record.get("offset",-1))
-		if not prutuk.is_empty():
-			return record["length"] == PRUTUK_DOORS[prutuk][5] and _birth_prutuk_door(record["args"], record["offset"], false)
+		var door := _underworld_door_trigger(record.get("offset",-1))
+		if not door.is_empty():
+			return record["length"] == UNDERWORLD_DOORS[door][4] and _birth_underworld_door(record["args"], record["offset"], false)
 		if record.get("offset") == REGION16_DOOR_OFFSET:
 			return _birth_region16_door(record["args"], false)
 		if _owns_bellevue_record(record.get("offset", -1)):

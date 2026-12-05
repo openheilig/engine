@@ -11,6 +11,7 @@ const RECORD_SIZE := 16
 ## Authored Porto door triggers: the Sector53039/53040 batch plus the
 ## Sector49043 shop door. Only these hold a live door reference.
 const PORTO_DOOR_NAMES := ["770", "771", "772", "773", "774", "775", "776", "735"]
+const UNDERWORLD_DOOR_NAMES := ["83", "43", "38"]
 var _records := PackedByteArray()
 ## Script-created cTrigger records share the raw identity/state namespace.
 ## LGP 080EFC44/082A42B4 allocate type|0x80; 0825244E keys layer0/1 alike.
@@ -108,8 +109,8 @@ func validate_script_triggers(value: Variant) -> bool:
 						and value["names"].get("chest_demon2", -1) != rec["self"] \
 						and value["names"].get("811", -1) != rec["self"] \
 						and value["names"].get("860", -1) != rec["self"] \
-						and value["names"].get("83", -1) != rec["self"] \
-						and value["names"].get("43", -1) != rec["self"]):
+						and not UNDERWORLD_DOOR_NAMES.any(func(name: String) -> bool:
+							return value["names"].get(name, -1) == rec["self"])):
 				return false
 	for name: Variant in value["names"]:
 		var id: Variant = value["names"][name]
@@ -274,8 +275,8 @@ func bind_region22_door(trigger: int, reference: int) -> bool:
 	row["ref"] = reference
 	return true
 
-func bind_prutuk_door(name: String, trigger: int, reference: int) -> bool:
-	if name not in ["83","43"] or trigger != _script_names.get(name, -1) \
+func bind_underworld_door(name: String, trigger: int, reference: int) -> bool:
+	if name not in UNDERWORLD_DOOR_NAMES or trigger != _script_names.get(name, -1) \
 			or trigger < count() or not has_trigger(trigger) or reference <= 16: return false
 	var row := _script_records[trigger - count()]
 	if row["flags"] != 0x81 or row["ref"] != 0: return false
