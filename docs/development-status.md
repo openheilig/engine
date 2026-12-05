@@ -29,8 +29,9 @@ The mounted Quest 24 test covers both Prutuk party choices, the two Tuktuk trap
 boundaries, 17 barriers, companion transport and re-entry after save/load.
 The ordinary Dwarf route accepted Jaraduk's Quest 13 reply, cold-loaded that
 save, then chose the solo route at Gargaduk. Walking to the main mine closed
-Quest 13 and started Quest 14; the hero saved alive at the entrance. Ordinary
-travel to Quest 24 is not verified.
+Quest 13 and started Quest 14. The Dwarf crossed the first portal, opened
+both mine passage doors by clicking their rendered models, and cold-loaded
+beyond the first door. Ordinary travel to Quest 24 is not verified.
 
 On Linux, ordinary inputs took the Seraphim from Porto to Treville. The
 `SergantTreville41` reply completed Quest 22 and pointed Quest 43 at Wilbur.
@@ -121,6 +122,9 @@ at all four; the two middle hero positions differed by `(1,2)` native units
 and every pair had unmasked RGB differences. Exact frame equality remains open.
 The Gold admission, Android staging, pointer and action strip checks also
 passed on Linux. They do not cover a revoked grant on a physical phone.
+The cooldown check also advances an active spell after loading, then loads
+the new save with the exact remaining time. It does not repair saves already
+written with mismatched cooldown values.
 
 The November 28 run recorded 135 passing headless checks, two expected refusals
 that needed additional owned fixtures, and three passing graphical checks.
