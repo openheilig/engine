@@ -38,6 +38,10 @@ Percy's next reply starts Quest 32 and its named autosave. The mounted check
 covers all twelve death callbacks, the survivor compass, the pirate crew's
 transfer, and the original side quests and stable stock unlocked after the
 last death. It cold-loads a partial fight and the completed fight.
+Later mounted checks cover the crab queen, the navigator's release and
+return, both Vernon replies, and the three amulet pickups. The three
+volcano thresholds close Quest 34 and bring the same Percy and his crew
+to Quest 35. A cold load retains their identities and the pending hero wait.
 The ordinary Dwarf route accepted Jaraduk's Quest 13 reply, cold-loaded that
 save, then chose the solo route at Gargaduk. Walking to the main mine closed
 Quest 13 and started Quest 14. The Dwarf opened eight mine passage doors by
@@ -61,8 +65,9 @@ After a cold load, the Dwarf acknowledged Valor's original reply and saved
 with Quest 31 active and Potty Percy on the compass. The Dwarf crossed the archer road,
 used his carried healing potion, reached Percy, and took the original reply.
 Quest 32 started with twelve enemies. A fresh process cold-loaded `uw_autosave_06`
-with those same twelve actor references, then the Dwarf crossed the first
-compass rectangle on foot. The ordinary pirate fight has not been won.
+with those same twelve actor references. The Dwarf crossed the first compass
+rectangle on foot and entered the dungeon with Prutuk still following. The
+ordinary route has not reached the pirate camp.
 
 On Linux, ordinary inputs took the Seraphim from Porto to Treville. The
 `SergantTreville41` reply completed Quest 22 and pointed Quest 43 at Wilbur.
@@ -75,7 +80,10 @@ then cleared supporting goblins from the south approach and reached level six.
 Irritation and ordinary hammer strikes defeated the champion. The hero saved
 alive at 250 HP; Quest 43's release bit was set. The Seraphim entered through
 the unlocked doorway onto support `658497`, cold-loaded inside the cage,
-and recruited the same Wilbur. The ordinary escort has not reached court.
+and recruited the same Wilbur. They took the road south of the fortress,
+reached the court, and unlocked the original guard trigger. After another
+cold load, clicking the rendered Prince Valor opened his Quest 44 audience
+with Wilbur still following. The reply that starts Quest 44 is not yet verified.
 On the OPPO CPH2791 (Mobile/Vulkan), touch started
 Bronze Seraphim and Dwarf campaigns. The Dwarf crossed the ritual
 portal and saved alive in Quest 11. A Porto save made the Linux → Android →
