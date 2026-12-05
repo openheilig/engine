@@ -1129,9 +1129,47 @@ func _check_navigator_escort(s: GameSession, navigator_id: int) -> void:
 	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
 	s._stamp_native_cell(hero)
 	reason = cast.enter_runtime_base_trigger(point,0,hero.id)
-	expect(reason.is_empty() and cast.quest_targets[33].get("handle") == "res:17816"
-		and cast.entry("res:17816").get("dialogue") == dlg.definition_index("dlg_pottypercy_hq_33b"),
-		"the original escort threshold points back to the same Percy and his final reply: " + reason)
+	if not expect(reason.is_empty() and cast.quest_targets[33].get("handle") == "res:17816"
+			and cast.entry("res:17816").get("dialogue") == dlg.definition_index("dlg_pottypercy_hq_33b"),
+			"the original escort threshold points back to the same Percy and his final reply: " + reason): return
+	_check_vernon_handoff(s, navigator_id, party)
+
+
+func _check_vernon_handoff(s: GameSession, navigator_id: int, party: PackedInt32Array) -> void:
+	var dlg := s.dialogue_runtime
+	var cast := s.quest_log
+	var hero := s.registry.get_actor(s.player_id)
+	var navigator := s.registry.get_actor(navigator_id)
+	var crew: Array = s.native_source_context["groups29968"].get(3101, []).duplicate()
+	var offered: Dictionary = dlg.open("res:17816")
+	if not expect(offered.ok and offered.choices.size() == 1 and offered.choices[0].procedure == "eq_33",
+			"the same Percy offers the original navigator reward: " + offered.error): return
+	var prior := s.snapshot()
+	var opcode: int = dlg.code.decode_u16(78876)
+	dlg.code.encode_u16(78876, 0xffff)
+	var denied: Dictionary = dlg.choose(0, offered.revision)
+	dlg.code.encode_u16(78876, opcode)
+	if not expect(not denied.ok and s.snapshot() == prior,
+			"a malformed Vernon birth refuses before releasing the navigator or moving the crew"): return
+	var chosen: Dictionary = dlg.choose(0, offered.revision)
+	party.remove_at(party.find(navigator.native_reference))
+	if not expect(chosen.ok and cast.is_done(33) and cast.is_running(34) and hero.native_runtime["relations924"] == party
+			and navigator.native_runtime["owner_ref"] == 0 and cast.quest_targets[34].get("cell") == Vector2i(3212,4460)
+			and crew.size() == 5 and s.native_source_context["groups29968"].get(3101) == crew
+			and not s.native_source_context.get("runtime_base_triggers", []).any(func(row): return row.get("offset") == 78820),
+			"Percy releases the navigator and starts the original Vernon route without an unnamed trigger: " + chosen.error): return
+	for ref: int in crew:
+		var pirate := s._actor_by_source_reference(ref)
+		if not expect(pirate != null and Movement.native_cell(pirate.native_movement.world_position).distance_squared_to(Vector2i(2695,4980)) <= 18,
+				"each original pirate moved into the authored five-body formation"): return
+	var reason := s.materialize_source_actors(34)
+	var vernon := s.registry.get_actor(int(cast.entry("res:17811").get("actor_id",0)))
+	if not expect(reason.is_empty() and s._native_alive(vernon)
+			and cast.effects.any(func(row): return row == {"kind":"MineAutosave", "slot":"uw_autosave_07"}),
+			"the Vernon handoff brings its live quest actor and original named autosave: " + reason): return
+	var pending := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(pending, "", true, true)))
+	expect(reason.is_empty() and s.snapshot() == pending, "cold load keeps the delivered Vernon objective and the released party: " + reason)
 
 
 func _check_prutuk_door_two(s: GameSession) -> void:

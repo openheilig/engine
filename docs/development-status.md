@@ -58,8 +58,10 @@ Quest 26. After restarting there, the Dwarf defeated the second Sakkara,
 took his glyph and walked onto the closing rectangle. Vilya left the party;
 the same Prutuk stayed. The four timers closed the gate and brought Valor.
 After a cold load, the Dwarf acknowledged Valor's original reply and saved
-with Quest 31 active and Potty Percy on the compass. Travel to Percy is not
-verified.
+with Quest 31 active and Potty Percy on the compass. The Dwarf crossed the archer road,
+used his carried healing potion, reached Percy, and took the original reply.
+Quest 32 started with twelve enemies and wrote `uw_autosave_06`. The ordinary
+pirate fight has not been won.
 
 On Linux, ordinary inputs took the Seraphim from Porto to Treville. The
 `SergantTreville41` reply completed Quest 22 and pointed Quest 43 at Wilbur.

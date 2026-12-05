@@ -1910,19 +1910,22 @@ func group_goto(args: Array) -> bool:
 ## 82B43EC: selector 123 inserts the group into a 3-wide layout, then
 ## scans a 5x5 fallback in x/y order. Selector 138 emits after insertion.
 func pirate_group_transfer(record: Dictionary, apply: bool) -> bool:
-	if not _owns_glorb_source() or dialogue.current_quest != 32 or not is_running(32) \
-			or record["length"] != 24 or record["args"] != [[17,3101],[4,Vector3i(3206,4505,0)],[123,0],[138,0]]:
+	var shore: bool = record["offset"] == 78796
+	var center := Vector3i(2695,4980,0) if shore else Vector3i(3206,4505,0)
+	if not _owns_glorb_source() or dialogue.current_quest != (34 if shore else 32) \
+			or not is_running(33 if shore else 32) or record["length"] != 24 \
+			or record["args"] != [[17,3101],[4,center],[123,0],[138,0]]:
 		return false
 	var members: Array = session.native_source_context["groups29968"].get(3101,[])
-	if members.size() != 4: return false
+	if members.size() != (5 if shore else 4): return false
 	var landings: Array[Vector2i] = []
 	for i in members.size():
 		var actor: ActorState = session._actor_by_source_reference(members[i])
 		if not session._native_alive(actor) or actor.native_runtime.get("origin") != "authored" \
-				or actor.native_type != (171 if i == 0 else 172) \
-				or actor.native_runtime.get("source_offset") != ([74109,74184,74212,74240][i]):
+				or actor.native_type != (171 if i == 0 else (357 if i == 4 else 172)) \
+				or actor.native_runtime.get("source_offset") != ([74109,74184,74212,74240,76485][i]):
 			return false
-		var base := Vector2i(3205 + i % 3, 4504 + i / 3)
+		var base := Vector2i(center.x + i % 3 - 1, center.y + i / 3 - 1)
 		var cell := base
 		if not session.sim.native_recovery_position(actor,cell,0).get("accepted",false):
 			cell = NO_CELL
@@ -2495,7 +2498,7 @@ func mine_glyph_binding(args: Array, offset: int) -> Dictionary:
 
 const UNDERWORLD_AUTOSAVES := {
 	61326: [13,1,30], 61629: [13,1,30], 63353: [14,2,30],
-	67187: [22,3,30], 70619: [25,5,30], 74651: [32,6,1],
+	67187: [22,3,30], 70619: [25,5,30], 74651: [32,6,1], 78631: [34,7,1],
 }
 
 func mine_autosave(record: Dictionary, apply: bool) -> bool:
@@ -4031,31 +4034,44 @@ func play_sound(name: String) -> bool:
 	effects.append({"kind": "PlaySound", "name": name})
 	return true
 
-func chapter_two_vilya_state(record: Dictionary, apply: bool) -> bool:
+func authored_companion_release(record: Dictionary, apply: bool) -> bool:
+	var navigator: bool = record["offset"] == 76139
 	var first: bool = record["offset"] == 71305
-	var args := [[1,"res:17790"],[57,0],[14,0],[116,0]] if first else [[1,"res:17790"],[57,0]]
-	if not _owns_glorb_source() or dialogue.current_quest != 26 or not is_running(26) \
+	var handle := "res:17818" if navigator else "res:17790"
+	var quest := 33 if navigator else 26
+	var args := [[1,handle],[57,0],[14,0],[116,0]] if first else [[1,handle],[57,0]]
+	if not _owns_glorb_source() or dialogue.current_quest != quest or not is_running(quest) \
+			or (navigator and (dialogue.active_definition != "dlg_pottypercy_hq_33b" \
+				or dialogue.owner_id != entry("res:17816").get("actor_id",0))) \
 			or record["length"] != (18 if first else 16) or record["args"] != args:
 		return false
 	var hero: ActorState = session.registry.get_actor(session.player_id)
-	var vilya: ActorState = session.registry.get_actor(int(entry("res:17790").get("actor_id", 0)))
-	if not session._native_alive(vilya) or vilya.native_type != 224 or not session._native_alive(hero): return false
-	var owner: int = vilya.native_runtime["owner_ref"]
+	var companion: ActorState = session.registry.get_actor(int(entry(handle).get("actor_id", 0)))
+	if not session._native_alive(companion) or companion.native_type != (357 if navigator else 224) \
+			or not session._native_alive(hero): return false
+	var owner: int = companion.native_runtime["owner_ref"]
 	var party: PackedInt32Array = hero.native_runtime["relations924"]
-	var slot := party.find(vilya.native_reference)
-	if owner not in [0,hero.native_reference] or (slot >= 0) != (owner != 0): return false
+	var slot := party.find(companion.native_reference)
+	if owner not in [0,hero.native_reference] or (slot >= 0) != (owner != 0) or (navigator and slot < 0): return false
 	if apply:
 		if slot >= 0:
 			party.remove_at(slot)
 			hero.native_runtime["relations924"] = party
-			vilya.native_runtime["owner_ref"] = 0
-			vilya.native_pursuit.clear()
-			session.cancel_attack(vilya.id)
-		var flags := int(vilya.native_runtime["flags500"]) & ~0x104
+			companion.native_runtime["owner_ref"] = 0
+			companion.native_pursuit.clear()
+			session.cancel_attack(companion.id)
+		var flags := int(companion.native_runtime["flags500"]) & ~0x104
 		if first: flags = (flags & 0x06682304) | 0x08000000
-		vilya.native_runtime["flags500"] = flags
-		vilya.native_profile["flags500"] = flags
+		companion.native_runtime["flags500"] = flags
+		companion.native_profile["flags500"] = flags
 	return true
+
+func vernon_unnamed_trigger(record: Dictionary) -> bool:
+	# 8282174 requires a nonempty trigger name before calling 80F3FA6.
+	return _owns_glorb_source() and dialogue.current_quest == 34 and record["length"] == 30 \
+		and record["args"] == [[12,Vector3i(3217,4462,0)],[13,Vector3i(3217,4462,0)]]
+
+
 
 func chapter_two_vilya_goto(record: Dictionary, apply: bool) -> bool:
 	if not _owns_glorb_source() or dialogue.current_quest != 26 or not is_running(26) \
@@ -4327,7 +4343,7 @@ func validate_script_record(record: Dictionary) -> bool:
 		if record.get("offset") == 10554: return pirate_pawnbroker_state(record, false)
 		if record.get("offset") in [63607, 63644]: return quest14_npc_state(record, false)
 		if record.get("offset") == 68120: return prutuk_release_dialogue(record, false)
-		if record.get("offset") in [71305, 73250]: return chapter_two_vilya_state(record, false)
+		if record.get("offset") in [71305,73250,76139]: return authored_companion_release(record, false)
 		if record.get("offset") == 1700964:
 			var novice := entry("res:17433")
 			if not owns_class_opening("type_npc_vampirelady") or dialogue.current_quest != 10 \
@@ -4391,7 +4407,7 @@ func validate_script_record(record: Dictionary) -> bool:
 		if args.size() == 2 and args[1][0] == 77:
 			return _hero_recovery_cell(args).z >= 0
 	if int(record["op"]) == ScriptVM.OP_GROUP_GOTO:
-		if record["offset"] == 74525: return pirate_group_transfer(record, false)
+		if record["offset"] in [74525,78796]: return pirate_group_transfer(record, false)
 		if _group_goto_cell(record["args"]) == NO_CELL: return false
 		var members: Array = session.native_source_context["groups29968"].get(record["args"][0][1], [])
 		for reference: int in members:
@@ -4400,6 +4416,7 @@ func validate_script_record(record: Dictionary) -> bool:
 				return false
 		return true
 	if int(record["op"]) == ScriptVM.OP_BASE_TRIGGER:
+		if record["offset"] == 78820: return vernon_unnamed_trigger(record)
 		return not _base_trigger_record(record["args"], int(record.get("offset", -1))).is_empty()
 	if int(record["op"]) == ScriptVM.OP_TIMER:
 		var args: Array = record["args"]

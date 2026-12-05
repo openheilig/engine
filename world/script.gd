@@ -737,7 +737,7 @@ func decode(code: PackedByteArray, offset: int, length: int) -> Array[Dictionary
 				OP_CREATE_OBJECT, OP_OBJECT_STATE, OP_TRIGGER_STATE, OP_MOUSEOVER] \
 				or op == OP_ACTOR_WAIT \
 				or (op == OP_NPC_GOTO and p == 1718575) \
-				or (op == OP_SET_NPC_STATE and p in [63607, 63644, 68120, 71305, 73250, 75997, 471032, 471091]),
+				or (op == OP_SET_NPC_STATE and p in [63607, 63644, 68120, 71305, 73250, 75997, 76139, 471032, 471091]),
 				op == OP_CREATE_NPC, op == OP_MAKE_GROUP)
 		if args == null:
 			return []
@@ -1071,7 +1071,7 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 			if rec.get("offset") in [63607, 63644]:
 				return host.quest14_npc_state(rec, true)
 			if rec.get("offset") == 68120: return host.prutuk_release_dialogue(rec, true)
-			if rec.get("offset") in [71305, 73250]: return host.chapter_two_vilya_state(rec, true)
+			if rec.get("offset") in [71305,73250,76139]: return host.authored_companion_release(rec, true)
 			if rec.has("region19_morph"):
 				return host.session.commit_region19_morph(rec["region19_morph"])
 			if rec.has("follow_plan"):
@@ -1120,9 +1120,10 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 		OP_TIMER:
 			return host.set_calendar_timer(int(a[0][1]), int(a[1][1]), str(a[2][1]))
 		OP_BASE_TRIGGER:
+			if rec["offset"] == 78820: return host.vernon_unnamed_trigger(rec)
 			return host.set_runtime_base_trigger(a, int(rec.get("offset", -1)))
 		OP_GROUP_GOTO:
-			if rec["offset"] == 74525: return host.pirate_group_transfer(rec, true)
+			if rec["offset"] in [74525,78796]: return host.pirate_group_transfer(rec, true)
 			return host.group_goto(a)
 		OP_GROUP_STATE:
 			return host.group_state(rec, true)

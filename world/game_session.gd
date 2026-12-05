@@ -10059,11 +10059,13 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 				effect_keys.append_array(["rgb","chapter_two_pulse"])
 			elif row.has("pirate_transfer"):
 				var raw: Variant = row.get("raw")
+				var cell := Movement.native_cell(raw) if raw is Vector2i else QuestCast.NO_CELL
+				var shore: bool = Rect2i(2692,4977,7,6).has_point(cell) and snap["quest_entered"].any(func(q): return q == 34)
 				if not quest_log._owns_glorb_source() or not snap["quest_entered"].any(func(q): return q == 32) \
 						or row["pirate_transfer"] != true or row.get("selector") != 0 or row.get("rgb") != 33023 \
 						or row.get("support") != 0 or row.get("layer") != 0 or not raw is Vector2i \
-						or not Rect2i(3203,4502,7,6).has_point(Movement.native_cell(raw)) \
-						or raw != Movement.cell_center(Movement.native_cell(raw)):
+						or (not Rect2i(3203,4502,7,6).has_point(cell) and not shore) \
+						or raw != Movement.cell_center(cell):
 					return "saved pirate transfer effect lost its original color or placement"
 				effect_keys.append_array(["rgb","pirate_transfer"])
 			elif row.has("rgb"):
