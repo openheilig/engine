@@ -310,7 +310,7 @@ static func restore(snap: Dictionary, session: Dictionary) -> String:
 		for key: String in ["handle", "name", "task", "art"]:
 			if not e[key] is String:
 				return "invalid cast string"
-		if e["handle"].is_empty() or handles.has(e["handle"].to_lower()) or not e["compass"] is bool or not _integer(e["creature"], 0, 0xffffffff) or not _integer(e["cell_x"], -2147483648, 2147483647) or not _integer(e["cell_y"], -2147483648, 2147483647):
+		if e["handle"].is_empty() or not e["compass"] is bool or not _integer(e["creature"], 0, 0xffffffff) or not _integer(e["cell_x"], -2147483648, 2147483647) or not _integer(e["cell_y"], -2147483648, 2147483647):
 			return "invalid/duplicate cast identity"
 		if not _pair(e["spawn_world"]) or not e["goto_set"] is bool \
 				or not e["deleted"] is bool or not _integer(e["actor_id"]) \
@@ -328,7 +328,18 @@ static func restore(snap: Dictionary, session: Dictionary) -> String:
 				or not _integer(e["main"], 0, 0xffffffff) or not _integer(e["off"], 0, 0xffffffff) \
 				or not _integer(e["layer"], 0, 15) or not e["bootstrap"] is bool:
 			return "saved authored creation metadata differs"
-		handles[e["handle"].to_lower()] = true
+		var key: String = e["handle"].to_lower()
+		if handles.has(key):
+			var source: QuestCast = session.get("quest_log") as QuestCast
+			var first: Dictionary = handles[key]
+			var second := staged.get_actor(int(e["actor_id"]))
+			if key != "res:17792" or source == null or not source._owns_glorb_source() \
+					or not entered.has(26) or declaration["source_offset"] != 73454 or e["creature"] != 94 \
+					or second == null or second.native_type != 94 or e["actor_id"] == first["actor_id"] \
+					or not QuestCast._is_consumed_first_sakkara(staged.get_actor(int(first["actor_id"])),
+						ActorState.decode_source_data(first["creation"])):
+				return "invalid/duplicate cast identity"
+		handles[key] = e
 	var reason := _validate_sim(snap["sim"], snap, session, ids)
 	if not reason.is_empty():
 		return reason
@@ -351,7 +362,8 @@ static func restore(snap: Dictionary, session: Dictionary) -> String:
 		qcast.cast.clear()
 		qcast.reset_handles()
 		for e: Dictionary in snap["cast"]:
-			qcast.create_npc(e["handle"], int(e["creature"]), e["name"], e["task"], e["art"])
+			qcast.cast.append({"handle": e["handle"], "creature": int(e["creature"]),
+				"name": e["name"], "task": e["task"], "art": e["art"], "dialogue": 0})
 			qcast.cast[-1]["cell"] = Vector2i(int(e["cell_x"]), int(e["cell_y"]))
 			qcast.cast[-1]["compass"] = e["compass"]
 			qcast.cast[-1]["spawn_world"] = Vector2i(int(e["spawn_world"][0]), int(e["spawn_world"][1]))

@@ -675,9 +675,11 @@ func _base_trigger_record(args: Array, offset: int) -> Dictionary:
 				or _base_trigger_procedure(MINE_EXIT).get("offset") != 66769: return {}
 		a = Vector3i(1167,4230,0)
 		b = a
-	elif offset == 70639:
-		if not _owns_glorb_source() or args != [[1,"tp_dimgate_2a"],[12,"pos_dimgate_hq_25"],[13,Vector3i(287,1306,0)]] \
-				or _base_trigger_procedure("tp_dimgate_2a").get("offset") != 70441: return {}
+	elif offset in [70450,70639]:
+		var name := "tp_dimgate_2a" if offset == 70639 else "tp_dimgate_2b"
+		var callback_offset := 70441 if offset == 70639 else 70413
+		if not _owns_glorb_source() or args != [[1,name],[12,"pos_dimgate_hq_25"],[13,Vector3i(287,1306,0)]] \
+				or _base_trigger_procedure(name).get("offset") != callback_offset: return {}
 		var corner := script_position("pos_dimgate_hq_25")
 		if corner != Vector2i(288,1307): return {}
 		a = Vector3i(corner.x, corner.y, 0)
@@ -764,7 +766,9 @@ func source_event_uses_live_births(procedure: Dictionary) -> bool:
 			or (procedure.get("name") == TUKTUK_DEATH and procedure.get("quest") == 24 \
 			and procedure.get("offset") == 68684 and procedure.get("length") == 400) \
 			or (procedure.get("name") == CERIRI_DEATH and procedure.get("quest") == 25 \
-			and procedure.get("offset") == 70505 and procedure.get("length") == 114)
+			and procedure.get("offset") == 70505 and procedure.get("length") == 114) \
+			or (procedure.get("name") == "OMO-1tp_dimgate_2a" and procedure.get("quest") == -1 \
+			and procedure.get("offset") == 70441 and procedure.get("length") == 64)
 	if session == null or not session.campaign.is_empty() or session.start_class != GameSession.START_CLASS:
 		return false
 	if procedure.get("name") == "OMO5002Hinterhalt5002":
@@ -815,6 +819,7 @@ func enter_runtime_base_trigger(cell: Vector2i, layer: int, actor_id: int) -> St
 	var offset := -1
 	for entry: Dictionary in session.native_source_context.get("runtime_base_triggers", []):
 		if _base_trigger_contains(entry, cell, layer):
+			if entry["offset"] == 70639 and is_done(25): continue
 			name = entry["name"]
 			offset = entry["offset"]
 			break
@@ -1767,7 +1772,7 @@ func dec_script_var(name: String, amount: int) -> bool:
 
 
 func create_npc(handle: String, creature: int, name: String, task: String,
-		art: String, cell: Vector2i = NO_CELL) -> bool:
+		art: String, cell: Vector2i = NO_CELL, source_offset := -1) -> bool:
 	var spawn_world := NO_CELL
 	if cell == NO_CELL and session != null:
 		var player: ActorState = session.registry.get_actor(session.player_id)
@@ -1790,6 +1795,11 @@ func create_npc(handle: String, creature: int, name: String, task: String,
 		if session != null and session.campaign == "underworld" \
 				and key in ["res:17801", "res:17790"] and entry(key).get("deleted", false):
 			index = int(_by_handle[key])
+		elif key == "res:17792" and source_offset == 73454 and creature == 94 \
+				and session != null and session.quest_log._owns_glorb_source() \
+				and _is_consumed_first_sakkara(session.registry.get_actor(int(entry(key)["actor_id"])), entry(key)["creation"]):
+			# Native CreateNPC binds the name to a new referent and keeps the corpse.
+			pass
 		elif key != "non_unique":
 			push_warning("QuestCast: handle '%s' created twice" % handle)
 			return false
@@ -1811,6 +1821,11 @@ func create_npc(handle: String, creature: int, name: String, task: String,
 	else: cast[index] = created
 	cast_input_revision += 1
 	return true
+
+
+static func _is_consumed_first_sakkara(actor: ActorState, declaration: Dictionary) -> bool:
+	return actor != null and actor.native_type == 94 and actor.native_death_consumed \
+		and declaration.get("source_offset") == 65551
 
 
 ## Goto is a command, not a placement. Preserve the creation point even when
@@ -2549,14 +2564,27 @@ func teleport_mine_exit(record: Dictionary, apply: bool) -> bool:
 	return true
 
 
-func teleport_tuktuk_party(record: Dictionary, apply: bool) -> bool:
-	var destination := Vector2i(337, 982)
-	if not _owns_glorb_source() or not is_running(24) or script_mode != 0 \
-			or dialogue.owner_id != session.player_id or record["length"] != 23 \
-			or record["args"] != [[1, "HERO"], [4, Vector3i(destination.x, destination.y, 0)]]:
-		return false
+func teleport_chapter_two_party(record: Dictionary, apply: bool) -> bool:
+	if not _owns_glorb_source() or script_mode != 0 or dialogue.owner_id != session.player_id: return false
 	var hero: ActorState = session.registry.get_actor(session.player_id)
 	if not session._native_alive(hero): return false
+	var destination := Vector2i(337, 982)
+	match int(record["offset"]):
+		70349, 70372:
+			if not is_running(24) or record["length"] != 23 \
+					or record["args"] != [[1,"HERO"],[4,Vector3i(337,982,0)]]: return false
+		70413, 73403:
+			var first: bool = record["offset"] == 73403
+			var rectangle := 70639 if first else 70450
+			destination = script_position("pos_start_26")
+			if destination != Vector2i(2540,3565) or record["length"] != 28 \
+					or record["args"] != [[1,"HERO"],[4,"pos_start_26"]] \
+					or (not is_running(25) if first else not is_done(25)) \
+					or (first and dialogue.current_quest != 26) \
+					or not hero.native_runtime.get("main_quest_items", {}).has(4941) \
+					or not session.native_source_context.get("runtime_base_triggers", []).any(func(row): return row["offset"] == rectangle):
+				return false
+		_: return false
 	var followers: Array[ActorState] = []
 	for reference: int in hero.native_runtime["relations924"]:
 		var follower: ActorState = session._actor_by_source_reference(reference)
@@ -3938,8 +3966,8 @@ func validate_script_record(record: Dictionary) -> bool:
 		return teleport_stargate_hero(record, false)
 	if record["op"] == ScriptVM.OP_TELEPORT and record.get("offset") == 66769:
 		return teleport_mine_exit(record, false)
-	if record["op"] == ScriptVM.OP_TELEPORT and record.get("offset") in [70349, 70372]:
-		return teleport_tuktuk_party(record, false)
+	if record["op"] == ScriptVM.OP_TELEPORT and record.get("offset") in [70349,70372,70413,73403]:
+		return teleport_chapter_two_party(record, false)
 	if record["op"] == ScriptVM.OP_TELEPORT and record["offset"] == 1700648:
 		return daemon_opening_warp(record,false)
 	if record["op"] == ScriptVM.OP_CAST_EFFECT and record["offset"] == 1701014:
@@ -4148,6 +4176,11 @@ func validate_script_record(record: Dictionary) -> bool:
 	if int(record["op"]) == ScriptVM.OP_CREATE_NPC and ScriptVM.dynamic_quest_giver(record["args"]) == null:
 		return false
 	if int(record["op"]) == ScriptVM.OP_CREATE_NPC and session != null:
+		if record["offset"] == 73454 and (not _owns_glorb_source() or dialogue.current_quest != 26 \
+				or record["length"] != 66 or record["args"] != [[1,"res:17792"],[2,94],[31,1000],
+					[4,"pos_sakkara_hq_26"],[8,0],[18,0],[5,"drop_glyphe_2b"]] \
+				or script_position("pos_sakkara_hq_26") != Vector2i(2540,3575)):
+			return false
 		for arg: Array in record["args"]:
 			if arg[0] not in [4, 12, 13] or not arg[1] is String: continue
 			var point: Variant = script_defined_position(arg[1])

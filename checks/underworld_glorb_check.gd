@@ -619,7 +619,7 @@ func _check_prutuk_release(s: GameSession, trigger: int) -> void:
 					and follower.native_movement.world_position.distance_to(warped_hero.native_movement.world_position) < 1120,
 					"the same companion lands near the hero at either boundary")
 			if not _check_tuktuk_exit(s): return
-	_check_ceriri_glyph(s)
+		_check_ceriri_glyph(s)
 
 
 func _check_ceriri_glyph(s: GameSession) -> void:
@@ -655,8 +655,61 @@ func _check_ceriri_glyph(s: GameSession) -> void:
 			"taking the glyph alone arms the original Chapter Two gate: " + reason): return
 	var taken := s.snapshot()
 	reason = s.restore(JSON.parse_string(JSON.stringify(taken, "", true, true)))
-	expect(reason.is_empty() and s.snapshot() == taken and not s.pickup_item(id).is_empty(),
-			"cold load does not replay the Chapter Two glyph or portal: " + reason)
+	if not expect(reason.is_empty() and s.snapshot() == taken and not s.pickup_item(id).is_empty(),
+			"cold load does not replay the Chapter Two glyph or portal: " + reason): return
+	_check_ceriri_gate(s)
+
+
+func _check_ceriri_gate(s: GameSession) -> void:
+	var cast := s.quest_log
+	var previous_id := int(cast.entry("res:17792").get("actor_id", 0))
+	var gate := Vector2i(288, 1307)
+	var hero := s.registry.get_actor(s.player_id)
+	hero.native_movement.bind_native_position(Movement.cell_center(gate), hero.facing)
+	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+	s._stamp_native_cell(hero)
+	var before := s.snapshot()
+	var party: PackedInt32Array = hero.native_runtime["relations924"].duplicate()
+	var dlg := s.dialogue_runtime
+	var opcode: int = dlg.code.decode_u16(73454)
+	dlg.code.encode_u16(73454, 65535)
+	var reason := cast.enter_runtime_base_trigger(gate, 0, hero.id)
+	dlg.code.encode_u16(73454, opcode)
+	if not expect(not reason.is_empty() and s.snapshot() == before,
+			"malformed next-quest birth leaves the hero, portal and quest state intact"): return
+	reason = cast.enter_runtime_base_trigger(gate, 0, hero.id)
+	var demon := s.registry.get_actor(int(cast.entry("res:17792").get("actor_id", 0)))
+	if not expect(reason.is_empty() and cast.is_done(25) and cast.is_running(26)
+			and hero.native_movement.world_position == Movement.cell_center(Vector2i(2540, 3565))
+			and s._native_alive(demon) and demon.native_type == 94
+			and demon.id != previous_id and s.registry.get_actor(previous_id).native_death_consumed
+			and hero.native_runtime["relations924"] == party
+			and demon.native_movement.world_position == Movement.cell_center(Vector2i(2540, 3575)),
+			"Ceriri's original portal closes Quest 25 and places the next Sakkara encounter: " + reason): return
+	var arrived := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(arrived, "", true, true)))
+	if not expect(reason.is_empty() and s.snapshot() == arrived and cast.entry("res:17792")["actor_id"] == demon.id,
+			"cold load preserves the Chapter Two gate arrival and new boss without replay: " + reason): return
+	var reordered := arrived.duplicate(true)
+	var incarnations: Array[int] = []
+	for index in reordered["cast"].size():
+		if reordered["cast"][index]["handle"] == "res:17792": incarnations.append(index)
+	if not expect(incarnations.size() == 2, "the snapshot retains both Sakkara identities"): return
+	var first: Dictionary = reordered["cast"][incarnations[0]]
+	reordered["cast"][incarnations[0]] = reordered["cast"][incarnations[1]]
+	reordered["cast"][incarnations[1]] = first
+	if not expect(not s.restore(reordered).is_empty() and s.snapshot() == arrived,
+			"an older corpse cannot take back the living boss's name in a saved cast"): return
+	hero = s.registry.get_actor(s.player_id)
+	hero.native_movement.bind_native_position(Movement.cell_center(gate), hero.facing)
+	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+	s._stamp_native_cell(hero)
+	reason = cast.enter_runtime_base_trigger(gate, 0, hero.id)
+	expect(reason.is_empty() and cast.entry("res:17792")["actor_id"] == demon.id
+			and hero.native_movement.world_position == Movement.cell_center(Vector2i(2540, 3565))
+			and hero.native_runtime["relations924"] == party
+			and s.native_source_context["runtime_base_triggers"].filter(func(row): return row["offset"] == 70450).size() == 1,
+			"using the stock gate again transports the same party without restarting Quest 26: " + reason)
 
 
 func _check_tuktuk_exit(s: GameSession) -> bool:
