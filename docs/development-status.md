@@ -27,6 +27,8 @@ still refuses before replacing live state.
 
 The mounted Quest 24 test covers both Prutuk party choices, the two Tuktuk trap
 boundaries, 17 barriers, companion transport and re-entry after save/load.
+Tuktuk's death removes the barriers and starts Quest 25. Cold loads retain
+Tuktuk's pending callback before the fight and Ceriri's portal afterward.
 The ordinary Dwarf route accepted Jaraduk's Quest 13 reply, cold-loaded that
 save, then chose the solo route at Gargaduk. Walking to the main mine closed
 Quest 13 and started Quest 14. The Dwarf opened eight mine passage doors by
@@ -36,15 +38,18 @@ started Quest 15. The Dwarf then defeated Sakkara, took the second glyph,
 and reached Chapter Two when the closing timers finished. From that cold
 save, both Valor replies started Quest 22 and led out of the mine. The
 recruit reply brought the same Vilya; the solo reply left her behind.
-Ordinary travel to Quest 24 is not verified.
+The recruited Dwarf reached Ashanti, started Quest 23 and saved alive in the
+outer prison sector with its access door open. The walk to the inner
+prison and ordinary travel to Quest 24 are not verified.
 
 On Linux, ordinary inputs took the Seraphim from Porto to Treville. The
 `SergantTreville41` reply completed Quest 22 and pointed Quest 43 at Wilbur.
 After a cold load, speaking to Treville again offered `ok40` and left the
 completion journal entry and class rune counts at one each.
 The Seraphim saved alive inside Wilbur's encounter and the original champion
-appeared. Defeating the champion, recruiting Wilbur and reaching the court
-remain unverified. On the OPPO CPH2791 (Mobile/Vulkan), touch
+appeared. On the winged Seraphim route, clicking a roadside well restored
+HP from 25 to 154. Defeating the champion, recruiting Wilbur and reaching the
+court remain unverified. On the OPPO CPH2791 (Mobile/Vulkan), touch
 started Bronze Seraphim and Dwarf campaigns, and the Dwarf crossed the ritual
 portal and saved alive in Quest 11. A Porto save made the Linux → Android →
 Linux round trip with quest flags, gold and all four hero-owned item records
