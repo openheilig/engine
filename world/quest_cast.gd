@@ -1582,6 +1582,7 @@ func group_script_attack(record: Dictionary, apply: bool) -> bool:
 	if session == null or (script_mode & 1) != 0: return false
 	if record.get("offset") == 58538: return _valor_group_attack(record, apply)
 	if record.get("offset") == 67908: return _prutuk_guard_group(record, apply)
+	if record.get("offset") == PERCY_VOLCANO_ATTACK: return volcano_pirate_attack(record, apply)
 	if not source_live_births: return false
 	if apply:
 		var plan: Dictionary = record.get("group_attack_plan", {})
@@ -1936,6 +1937,74 @@ func group_goto(args: Array) -> bool:
 
 ## 82B43EC: selector 123 inserts the group into a 3-wide layout, then
 ## scans a 5x5 fallback in x/y order. Selector 138 emits after insertion.
+const PERCY_BETRAYAL_STATE := 79370
+const PERCY_BETRAYAL_ARGS := [[1,"res:17816"],[17,3101],[8,0],[18,0],[107,0],[10,0],[5,"od_pottypercy"]]
+const PERCY_VOLCANO_ATTACK := 79413
+const PERCY_ATTACK_ARGS := [[17,3101],[1,"HERO"]]
+const PERCY_CREW_BIRTHS := [74109,74184,74212,74240,76485]
+const PERCY_CREW_TYPES := [171,172,172,172,357]
+
+static func is_volcano_pirate(type: int, runtime: Dictionary) -> bool:
+	var i := PERCY_CREW_BIRTHS.find(runtime.get("source_offset"))
+	return i >= 0 and PERCY_CREW_TYPES[i] == type and runtime.get("group") == 3101 \
+		and runtime.get("origin") == "authored"
+
+func volcano_percy_state(record: Dictionary, apply: bool) -> bool:
+	if not _owns_glorb_source() or dialogue.current_quest != 35 or not is_running(35) \
+			or record["length"] != 43 or record["args"] != PERCY_BETRAYAL_ARGS \
+			or dialogue.table.procedure("od_pottypercy").get("offset") != 79428:
+		return false
+	var percy: ActorState = session.registry.get_actor(int(entry("res:17816").get("actor_id",0)))
+	if not session._native_alive(percy) or percy.native_type != 171 or not is_volcano_pirate(171,percy.native_runtime) \
+			or percy.id != dialogue.owner_id or percy.native_runtime.has("percy_betrayal_state"): return false
+	var hero: ActorState = session.registry.get_actor(session.player_id)
+	if not session._native_alive(hero): return false
+	if apply:
+		if not dialogue.bind_dialogue("res:17816",0): return false
+		percy.native_runtime["dialogue581"] = 0
+		percy.native_runtime["flags695"] &= ~8
+		percy.native_runtime["percy_betrayal_state"] = PERCY_BETRAYAL_STATE
+		var flags := int(percy.native_runtime["flags500"])
+		percy.native_runtime["flags500"] = (flags & (0x6682304 | 0x2000)) | 1
+		percy.native_profile["flags500"] = percy.native_runtime["flags500"] | (int(percy.native_profile["flags500"]) & 0x8000000)
+		if not session.is_hostile(percy.id) or percy.native_runtime["class"] == 6:
+			var faction := 14 if percy.native_runtime["class"] == 7 or (flags & 0x4000) != 0 else 2
+			percy.native_runtime["class"] = faction
+			percy.native_profile["class"] = faction
+		percy.native_runtime["flags512"] &= ~0x40
+		session.native_callbacks.append({"actor_id":percy.id,"source_ref":percy.native_reference,
+			"procedure":"od_pottypercy","source_offset":PERCY_BETRAYAL_STATE})
+	return true
+
+func volcano_pirate_attack(record: Dictionary, apply: bool) -> bool:
+	if not _owns_glorb_source() or dialogue.current_quest != 35 or not is_running(35) \
+			or record["length"] != 15 or record["args"] != PERCY_ATTACK_ARGS:
+		return false
+	var hero: ActorState = session.registry.get_actor(session.player_id)
+	if not session._native_alive(hero): return false
+	var refs: Array = session.native_source_context["groups29968"].get(3101,[])
+	if refs.size() != PERCY_CREW_BIRTHS.size(): return false
+	var crew: Array[ActorState] = []
+	for i in refs.size():
+		var pirate: ActorState = session._actor_by_source_reference(refs[i])
+		if not session._native_alive(pirate) or not is_volcano_pirate(pirate.native_type,pirate.native_runtime) \
+				or pirate.native_runtime["source_offset"] != PERCY_CREW_BIRTHS[i] \
+				or pirate.native_motion == null or pirate.native_flags & 2 or pirate.native_runtime["linked_ref"] != 0:
+			return false
+		crew.append(pirate)
+	if not apply:
+		record["group_attack_plan"] = true
+		return true
+	for pirate in crew:
+		if not session.is_hostile(pirate.id):
+			pirate.native_runtime["class"] = 13
+			pirate.native_profile["class"] = 13
+			pirate.native_runtime["field1223"] = 1
+			pirate.native_runtime["volcano_attack_offset"] = PERCY_VOLCANO_ATTACK
+		_apply_script_attack(pirate,hero.id)
+	return true
+
+
 const PERCY_VOLCANO_POSITION := Vector3i(4780,5971,0)
 const PERCY_VOLCANO_BINDING := [[1,"res:17816"],[2,171],[9,"dlg_pottypercy_hq_35"],[107,1],[14,0],
 	[4,PERCY_VOLCANO_POSITION],[17,3101]]
@@ -1975,9 +2044,8 @@ func pirate_group_transfer(record: Dictionary, apply: bool) -> bool:
 	var landings: Array[Vector2i] = []
 	for i in members.size():
 		var actor: ActorState = session._actor_by_source_reference(members[i])
-		if not session._native_alive(actor) or actor.native_runtime.get("origin") != "authored" \
-				or actor.native_type != (171 if i == 0 else (357 if i == 4 else 172)) \
-				or actor.native_runtime.get("source_offset") != ([74109,74184,74212,74240,76485][i]):
+		if not session._native_alive(actor) or not is_volcano_pirate(actor.native_type,actor.native_runtime) \
+				or actor.native_runtime.get("source_offset") != PERCY_CREW_BIRTHS[i]:
 			return false
 		var base := Vector2i(center.x + i % 3 - 1, center.y + i / 3 - 1)
 		var cell := base
@@ -4368,6 +4436,8 @@ func validate_script_record(record: Dictionary) -> bool:
 		return group_state(record, false)
 	if record["op"] == ScriptVM.OP_SET_NPC_STATE and record["offset"] == VERNON_DECLINE_STATE:
 		return vernon_decline_state(record, false)
+	if record["op"] == ScriptVM.OP_SET_NPC_STATE and record["offset"] == PERCY_BETRAYAL_STATE:
+		return volcano_percy_state(record, false)
 	if int(record["op"]) == ScriptVM.OP_SET_NPC_STATE and record.get("offset") in [471032, 471091]:
 		return prepare_region19_morph(record)
 	if record["op"] == ScriptVM.OP_SET_NPC_STATE and record["offset"] == 1727797:

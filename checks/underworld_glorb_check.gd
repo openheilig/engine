@@ -1318,8 +1318,22 @@ func _check_volcano_waypoints(s: GameSession) -> void:
 			"the volcano moves and rebinds the existing Percy and crew, with the original Hero wait"): return
 	var arrived := s.snapshot()
 	reason = s.restore(JSON.parse_string(JSON.stringify(arrived, "", true, true)))
-	expect(reason.is_empty() and s.snapshot() == arrived,
-		"cold load preserves the arrived crew, dialogue and destination without replay: " + reason)
+	if not expect(reason.is_empty() and s.snapshot() == arrived,
+			"cold load preserves the arrived crew, dialogue and destination without replay: " + reason): return
+	var offered: Dictionary = dlg.open("res:17816")
+	if not expect(offered.ok and offered.choices.size() == 1 \
+			and offered.choices[0].procedure == "btn_ok_pottypercy_hq_35",
+			"the same Percy offers the original volcano acknowledgement: " + offered.error): return
+	var chosen: Dictionary = dlg.choose(0, offered.revision)
+	if not expect(chosen.ok, "the original reply starts the pirates’ betrayal: " + chosen.error): return
+	for ref: int in crew:
+		var pirate := s._actor_by_source_reference(ref)
+		if not expect(pirate != null and pirate.native_target_id == s.player_id and s.is_hostile(pirate.id),
+				"each original crew reference becomes a hostile attacker"): return
+	var pending := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(pending, "", true, true)))
+	expect(reason.is_empty() and s.snapshot() == pending,
+		"cold load resumes the same pirate battle without repeating its choice: " + reason)
 
 
 func _vernon_volcano_route(s: GameSession) -> bool:

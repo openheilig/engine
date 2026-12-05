@@ -6967,6 +6967,12 @@ func _commit_scripted_boss_state(plan: Dictionary, state_offset: int) -> bool:
 		"source_offset":state_offset})
 	return true
 
+func _is_percy_betrayal(type: int,runtime: Dictionary) -> bool:
+	return quest_log._owns_glorb_source() and type == 171 and QuestCast.is_volcano_pirate(type,runtime) \
+		and runtime.get("handle") == "res:17816" and runtime.get("percy_betrayal_state") == QuestCast.PERCY_BETRAYAL_STATE \
+		and (int(runtime.get("flags695",0)) & 8) == 0
+
+
 func _is_vernon_duel(type: int, runtime: Dictionary) -> bool:
 	return quest_log._owns_glorb_source() and QuestCast.is_vernon_duel(type,runtime)
 
@@ -10374,6 +10380,15 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 				if source.size() != 1 or source[0]["op"] != ScriptVM.OP_ATTACK \
 						or source[0]["args"] != QuestCast.AMBUSH_TIMER_ARGS:
 					return "saved ambush allegiance lost its actual source attack"
+			elif runtime.has("volcano_attack_offset"):
+				if not quest_log._owns_glorb_source() or runtime.get("class") != 13 or runtime.get("field1223") != 1 \
+						or runtime["volcano_attack_offset"] != QuestCast.PERCY_VOLCANO_ATTACK \
+						or not QuestCast.is_volcano_pirate(int(incoming["native_type"]),runtime) \
+						or not snap.get("quest_entered",[]).any(func(q): return q == 35 or q == 35.0):
+					return "saved pirate allegiance lacks its original volcano group"
+				var source: Array = dialogue_runtime.vm.decode(dialogue_runtime.code, QuestCast.PERCY_VOLCANO_ATTACK,15)
+				if source.size() != 1 or source[0]["op"] != ScriptVM.OP_ATTACK or source[0]["args"] != QuestCast.PERCY_ATTACK_ARGS:
+					return "saved pirate allegiance lacks its original volcano attack"
 			elif runtime.get("class") == 13 or runtime.has("forced_duel_offset"):
 				if not campaign.is_empty() or start_class != START_CLASS or dialogue_runtime == null \
 						or runtime.get("class") != 13 \
@@ -11042,12 +11057,16 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 					or source[0]["args"] != QuestCast.VERNON_DECLINE_ARGS or source[1]["op"] != ScriptVM.OP_ATTACK \
 					or source[1]["args"] != QuestCast.VERNON_ATTACK_ARGS:
 				return "saved Vernon lost his installed state and attack records"
-		var callback := "od_vernon" if vernon else (MINE_DEMON_DEATH if mine else str(declaration.get("death_callback", "")))
-		var callback_offset := QuestCast.VERNON_DECLINE_STATE if vernon else (MINE_DEMON_STATE if mine else int(declaration["source_offset"]))
+		var percy := _is_percy_betrayal(int(actors[actor_id]["native_type"]),runtime)
+		if runtime.has("percy_betrayal_state") and (not percy or not snap.get("quest_entered",[]).any(func(q): return q == 35 or q == 35.0) \
+				or snap["dialogue"]["cast_bindings"].get(entry["handle"],{}).get("dialogue",-1) != 0):
+			return "saved Percy lost his volcano betrayal state"
+		var callback := "od_pottypercy" if percy else ("od_vernon" if vernon else (MINE_DEMON_DEATH if mine else str(declaration.get("death_callback", ""))))
+		var callback_offset := QuestCast.PERCY_BETRAYAL_STATE if percy else (QuestCast.VERNON_DECLINE_STATE if vernon else (MINE_DEMON_STATE if mine else int(declaration["source_offset"])))
 		if callback.is_empty(): continue
 		var procedure: Dictionary = dialogue_runtime.table.procedure(callback) if dialogue_runtime != null else {}
 		if not is_valor_guard and (procedure.is_empty() or (int(procedure.get("quest", -1)) != int(state["encounter_quest"]) \
-				and not mine and not vernon and not _is_sakkara_callback(entry["handle"], callback_offset, callback) \
+				and not mine and not vernon and not percy and not _is_sakkara_callback(entry["handle"], callback_offset, callback) \
 				and not _is_prutuk_guard_callback(int(actors[actor_id]["native_type"]), callback_offset, callback) \
 				and not _is_chapter_two_boss_callback(entry["handle"], int(actors[actor_id]["native_type"]), callback_offset, callback) \
 				and not _is_pirate_fight_callback(int(actors[actor_id]["native_type"]), callback_offset, callback) \
@@ -11128,9 +11147,11 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 			and _is_mine_demon_state(type, runtime)
 		var vernon: bool = row["source_offset"] == QuestCast.VERNON_DECLINE_STATE and row["procedure"] == "od_vernon" \
 			and _is_vernon_duel(type, runtime)
+		var percy: bool = row["source_offset"] == QuestCast.PERCY_BETRAYAL_STATE and row["procedure"] == "od_pottypercy" \
+			and _is_percy_betrayal(type,runtime)
 		if procedure.is_empty() or (dwarf_valor and row["procedure"] == "gd_1101") \
 				or (int(procedure.get("quest", -1)) != int(state["encounter_quest"]) \
-					and not mine and not vernon \
+					and not mine and not vernon and not percy \
 					and not _is_prutuk_guard_callback(type, row["source_offset"], row["procedure"]) \
 					and not _is_chapter_two_boss_callback(runtime.get("handle", ""), type, row["source_offset"], row["procedure"]) \
 					and not _is_pirate_fight_callback(type, row["source_offset"], row["procedure"]) \
