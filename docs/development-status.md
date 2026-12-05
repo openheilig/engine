@@ -33,8 +33,10 @@ Quest 13 and started Quest 14. The Dwarf opened eight mine passage doors by
 clicking their rendered models, defeated Ssskrak, and took his glyph. A cold
 load retained the glyph; the Dwarf crossed the dimension gate alive and
 started Quest 15. The Dwarf then defeated Sakkara, took the second glyph,
-and reached Chapter Two when the closing timers finished. Ordinary travel to
-Quest 24 is not verified.
+and reached Chapter Two when the closing timers finished. From that cold
+save, both Valor replies started Quest 22 and led out of the mine. The
+recruit reply brought the same Vilya; the solo reply left her behind.
+Ordinary travel to Quest 24 is not verified.
 
 On Linux, ordinary inputs took the Seraphim from Porto to Treville. The
 `SergantTreville41` reply completed Quest 22 and pointed Quest 43 at Wilbur.
