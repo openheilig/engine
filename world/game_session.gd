@@ -6204,7 +6204,16 @@ func is_hostile(actor_id: int) -> bool:
 	var hero := registry.get_actor(player_id)
 	if actor == null or hero == null or actor.id == hero.id or actor.native_runtime.is_empty():
 		return false
-	return _native_alive(actor) and _hostile_to_hero(actor)
+	return _native_alive(actor) and not _is_protected_court_speaker(actor) and _hostile_to_hero(actor)
+
+
+func _is_protected_court_speaker(actor: ActorState) -> bool:
+	# The stock prince carries tag 107 even when his class is 14. Older
+	# saves lack its +695 bit; use the verified constructor identity.
+	return campaign.is_empty() and start_class == START_CLASS and actor.native_type == 322 \
+		and actor.native_runtime.get("source_offset") == 555262 \
+		and actor.native_runtime.get("handle") == "Res:18104" \
+		and actor.native_runtime.get("creation_tags", []).has([107,1])
 
 func _hostile_to_hero(actor: ActorState) -> bool:
 	var hero := registry.get_actor(player_id)
