@@ -42,6 +42,8 @@ Later mounted checks cover the crab queen, the navigator's release and
 return, both Vernon replies, and the three amulet pickups. The three
 volcano thresholds close Quest 34 and bring the same Percy and his crew
 to Quest 35. A cold load retains their identities and the pending hero wait.
+Percy's original reply turns the same five pirates hostile. The mounted check
+cold-loads that fight with Percy's death callback still registered.
 The ordinary Dwarf route accepted Jaraduk's Quest 13 reply, cold-loaded that
 save, then chose the solo route at Gargaduk. Walking to the main mine closed
 Quest 13 and started Quest 14. The Dwarf opened eight mine passage doors by
@@ -83,7 +85,10 @@ the unlocked doorway onto support `658497`, cold-loaded inside the cage,
 and recruited the same Wilbur. They took the road south of the fortress,
 reached the court, and unlocked the original guard trigger. After another
 cold load, clicking the rendered Prince Valor opened his Quest 44 audience
-with Wilbur still following. The reply that starts Quest 44 is not yet verified.
+with Wilbur still following. Valor's original reply closed Quest 43, started
+Quest 44, and gave the same Wilbur his authored weapon. After restarting, the
+hero picked up the court rune; that registered the three original portal-init
+rectangles. The court rectangle still refuses its item predicate.
 On the OPPO CPH2791 (Mobile/Vulkan), touch started
 Bronze Seraphim and Dwarf campaigns. The Dwarf crossed the ritual
 portal and saved alive in Quest 11. A Porto save made the Linux → Android →
