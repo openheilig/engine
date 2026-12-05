@@ -517,6 +517,7 @@ func _check_prutuk_release(s: GameSession, trigger: int) -> void:
 		if guard.native_runtime.get("source_offset") in [68337,68410]:
 			guards.append(actor_id)
 	if not expect(guards.size() == 2, "Ashanti's rescue creates both original prison guards"): return
+	if not _check_prutuk_idle(s, guards[0]): return
 	if not _check_prutuk_sight(s, guards): return
 	for index in guards.size():
 		hero = s.registry.get_actor(s.player_id)
@@ -756,6 +757,49 @@ func _check_tuktuk_exit(s: GameSession) -> bool:
 			"cold load retains Ceriri's objective and original portal: " + reason): return false
 	s._consume_native_death(s.registry.get_actor(tuktuk_id),s.registry.get_actor(s.player_id))
 	return expect(s.snapshot() == saved,"repeating the old death cannot recreate the gate or replay Quest 25")
+
+func _check_prutuk_idle(s: GameSession, guard_id: int) -> bool:
+	var before := s.snapshot()
+	var guard := s.registry.get_actor(guard_id)
+	var hero := s.registry.get_actor(s.player_id)
+	var raw := guard.native_movement.world_position
+	hero.native_movement.bind_native_position(raw + Vector2i(240, 0), hero.facing)
+	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+	hero.support_ref = guard.support_ref
+	hero.support_layer = guard.support_layer
+	s._stamp_native_cell(hero)
+	if not expect(not s._source_group_confidence(guard, hero), "the authored guard loses confidence against the exported hero"): return false
+	guard.native_movement.substate254 = 1
+	s.ambient.rng_state = 16
+	var reason := s._tick_source_group_primary(guard)
+	var idle_walk := s.source_commands.filter(func(task): return task["handle"] == guard.native_runtime["handle"])
+	if not expect(reason.is_empty() and idle_walk.size() == 1 and idle_walk[0]["raw"] == raw + Vector2i(-90, 34)
+			and s.ambient.rng_state == 1616440704 and guard.native_target_id != hero.id,
+			"the low-confidence guard issues its native short walk, not an attack or an error: %s (%d, %d)" \
+				% [reason, guard.native_movement.state252, s.ambient.rng_state]): return false
+	var walking := s.snapshot()
+	reason = s.restore(JSON.parse_string(JSON.stringify(walking, "", true, true)))
+	if not expect(reason.is_empty() and s.snapshot() == walking, "cold load retains the pending guard walk: " + reason): return false
+	reason = s.restore(JSON.parse_string(JSON.stringify(before, "", true, true)))
+	if not expect(reason.is_empty(), "restore the original guard before testing its rest task: " + reason): return false
+	guard = s.registry.get_actor(guard_id)
+	hero = s.registry.get_actor(s.player_id)
+	hero.native_movement.bind_native_position(raw + Vector2i(240, 0), hero.facing)
+	hero.cell = Movement.world_to_cell(hero.native_movement.world_position)
+	guard.native_movement.substate254 = 1
+	s.ambient.rng_state = 19
+	var control := guard.native_motion.active_identity
+	reason = s._tick_source_group_primary(guard)
+	if not expect(reason.is_empty() and guard.native_runtime["state338"] == 101
+			and guard.native_motion.active_identity == control and s.ambient.rng_state == 1534060326,
+			"the absent guard rest animation preserves its control but retains the native secondary task: " + reason): return false
+	s._tick_source_group_primary(guard)
+	s._tick_source_group_primary(guard)
+	if not expect(guard.native_runtime["state338"] == 0 and guard.native_motion.active_identity == control,
+			"the original missing rest slot releases back to ordinary idle"): return false
+	return expect(s.restore(JSON.parse_string(JSON.stringify(before, "", true, true))).is_empty(),
+			"restore the ordinary guard after testing the idle dispatch")
+
 
 func _check_prutuk_sight(s: GameSession, guards: Array[int]) -> bool:
 	var before := s.snapshot()

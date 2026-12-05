@@ -663,7 +663,9 @@ func _after_source_tick() -> void:
 								actor.heading = Vector2.ZERO
 								actor.native_movement.stop()
 						else:
-							quest_log._apply_goto(entry, 2 if int(command["attempts"]) == 0 else 1, raw)
+							var mode := 2 if int(command["attempts"]) == 0 \
+								and not _is_prutuk_guard(actor.native_type, actor.native_runtime) else 1
+							quest_log._apply_goto(entry, mode, raw)
 						command["attempts"] = int(command["attempts"]) + 1
 						if int(command["attempts"]) > 5:
 							if command["origin"] == [current.x, current.y, actor.support_layer]:
@@ -7187,6 +7189,14 @@ func _tick_source_group_primary(actor: ActorState) -> String:
 	if int(actor.native_runtime["group"]) == 0 or actor.native_movement.state252 != 0:
 		return ""
 	var runtime := actor.native_runtime
+	if int(runtime["state338"]) in [101, 102] and _is_prutuk_guard(actor.native_type, runtime):
+		var phase := int(runtime["state338"])
+		if phase == 101:
+			runtime["state338"] = 102
+		else:
+			var remaining := float(actor.native_motion.control_window(true)["end"]) - actor.native_motion.elapsed
+			if remaining < -0.2 or remaining > 150.0: runtime["state338"] = 0
+		return ""
 	var hero := registry.get_actor(player_id)
 	if hero == null or int(runtime["life_authority"]) not in [0, hero.native_reference] \
 			or (actor.native_flags & 0x100000) != 0 or (int(runtime["flags512"]) & 0x40000) != 0:
@@ -7238,7 +7248,7 @@ func _tick_source_group_primary(actor: ActorState) -> String:
 	if not _source_group_confidence(actor, hero) and distance > radius:
 		actor.native_movement.substate254 = 0
 		if ambient.draw() % 3 == 2:
-			return "819459A selected81A2336 flee requires its source noncombat route/task owner"
+			return _prutuk_guard_idle(actor, hero)
 		return ""
 	if distance > 799 or not _native_alive(hero) or not _hostile_to_hero(actor):
 		actor.native_movement.substate254 = 0
@@ -7251,6 +7261,40 @@ func _tick_source_group_primary(actor: ActorState) -> String:
 	actor.native_target_id = hero.id
 	if ambient.draw() % 2 != 0:
 		return _alert_source_group(int(runtime["group"]), actor.native_reference)
+	return ""
+
+
+func _prutuk_guard_idle(actor: ActorState, hero: ActorState) -> String:
+	var runtime := actor.native_runtime
+	if not _is_prutuk_guard(actor.native_type, runtime) \
+			or not quest_log._owns_glorb_source() or actor.native_motion == null \
+			or actor.native_flags < 0 or int(runtime["weapon_mode"]) != 0 or int(runtime["action_gate607"]) != 0:
+		return "819459A selected81A2336 idle requires its source noncombat route/task owner"
+	# 81A2336 checks the same local life authority before joining its active group.
+	if runtime["linked_ref"] != 0 or runtime["life_authority"] != hero.native_reference \
+			or runtime["state336"] != 0 or (int(runtime["flags500"]) & 0x08020000) != 0:
+		return ""
+	var target := _choose_source_group_target(int(runtime["group"]), actor.native_reference)
+	if target.has("error"): return target["error"]
+	if int(target["reference"]) != 0:
+		var opponent := _actor_by_source_reference(int(target["reference"]))
+		if opponent == null: return "Prutuk idle assist lost its active group target"
+		actor.native_movement.state252 = _source_group_combat_mode(actor)
+		actor.native_target_id = opponent.id
+		return ""
+	if ambient.draw() % 10 == 9:
+		# Type 187's owned body has neither the rest fallback 166 nor gestures 180–192.
+		ambient.draw() # Native still draws the gesture branch before checking the slots.
+		runtime["state338"] = 101
+		return ""
+	if ambient.draw() % 4 != 3: return ""
+	var raw := actor.native_movement.world_position + Vector2i(ambient.draw() % 301 - 150, ambient.draw() % 301 - 150)
+	var handle: String = runtime["handle"]
+	if ambient.draw() % 4 == 2:
+		raw = Vector2i(runtime["recovery701"], runtime["recovery705"]) if runtime.get("recovery_anchors_owned", false) \
+			else quest_log.entry(handle)["spawn_world"] # Pre-anchor saves still have the immutable birth point.
+	source_commands.append({"handle": handle, "kind": 1, "raw": raw, "cell": Movement.native_cell(raw),
+		"layer": actor.support_layer, "started": false, "attempts": 0, "origin": null})
 	return ""
 
 func _allocate_native_reference() -> int:
