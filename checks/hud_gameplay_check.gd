@@ -161,10 +161,45 @@ func _init() -> void:
 		session.after_tick()
 		if not foe.native_runtime.has("confusion"): break
 	expect(not foe.native_runtime.has("confusion"), "confusion expires on the simulation clock")
+	_irritation_across_long_frame(install)
 	_ordinary_enemy_attacks(restored)
 	_attack_approach(install)
 	print("hud_gameplay_check: inventory, health, selection, recovery, Save/Continue and actual hit checked")
 	finish()
+
+func _irritation_across_long_frame(install: String) -> void:
+	var s := GameSession.new_game(install, Vector2(3236.5, 2511.5))
+	if not expect(Fixture.bind(s).is_empty() and s.select_art(18).is_empty(),
+			"mount a ready native Irritation caster"): return
+	var hero := s.registry.get_actor(s.player_id)
+	var target_id := s.registry.spawn(0, hero.cell + Vector2(0.5, 0), 100, 100)
+	var enemy := s.registry.get_actor(target_id)
+	enemy.native_reference = s._allocate_native_reference()
+	enemy.native_runtime = s._constructor_runtime(enemy.native_reference,313,14,0,0,0)
+	enemy.support_ref = hero.support_ref
+	enemy.support_layer = hero.support_layer
+	if not expect(s.bind_native_actor(enemy,313).is_empty(), "mount the live native target"): return
+	s._stamp_native_cell(enemy, true)
+	var cast := s.cast_selected_art(target_id)
+	if not expect(cast.ok, "the mounted hero begins the original spell"): return
+	var hp := enemy.hp
+	var motion := hero.native_motion
+	var rate := motion.queued_rate if motion.queued != 0 else motion.active_rate
+	var clip_time: float = motion.descriptor(163)["duration"]
+	s.sim.advance(maxf(motion.blend_left,clip_time/rate)+0.01,s.registry,hero.cell)
+	s.after_tick()
+	if not expect(s.error.is_empty() and enemy.hp == hp and enemy.native_runtime.has("confusion"),
+			"one frame crossing the release and end still applies Irritation without damage or a fatal animation error: %s HP %d→%d status=%s" % [
+				s.error,hp,enemy.hp,enemy.native_runtime.get("confusion")]):
+		return
+	var recovery: float = hero.native_runtime["combat_arts"][1]["remaining"]
+	var status: float = enemy.native_runtime["confusion"]["remaining"]
+	s.sim.advance(1.0/60.0,s.registry,hero.cell)
+	s.after_tick()
+	expect(recovery > 0.0 and float(hero.native_runtime["combat_arts"][1]["remaining"]) < recovery
+			and float(enemy.native_runtime["confusion"]["remaining"]) < status and not hero.native_runtime.has("art_action"),
+			"Irritation closes the original control and neither the spell nor its cooldown replay")
+
 
 func _attack_approach(install: String) -> void:
 	var s := GameSession.new_game(install, Vector2(3236.5, 2511.5))

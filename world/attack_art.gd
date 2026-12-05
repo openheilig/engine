@@ -159,7 +159,8 @@ static func validate(state: Variant) -> String:
 	return ""
 
 static func _tick_irritation(session, actor: ActorState, target: ActorState, state: Dictionary) -> String:
-	var window := actor.native_motion.control_window(int(state["strike"]) > 0)
+	# 82FA326 receives the original clip timestamps even if one update overshoots its end.
+	var window := actor.native_motion.control_window(true)
 	if window["identity"] != state["control"] or actor.native_motion.pending_control(): return ""
 	var duration := float(window["duration"])
 	if duration <= 0: return "Irritation control has no positive duration."

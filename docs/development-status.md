@@ -70,10 +70,11 @@ completion journal entry and class rune counts at one each.
 The Seraphim saved alive inside Wilbur's encounter and the original champion
 appeared. Clicking a roadside well restored HP from 25 to 154. The winged
 Seraphim sold a spare weapon and bought healing from the original merchant,
-then reached the champion with a hammer and 219 HP. The hammer brought the
-champion to 149 HP before the hero died. Defeating the champion, recruiting
-Wilbur and reaching the court remain unverified. On the OPPO CPH2791
-(Mobile/Vulkan), touch started Bronze Seraphim and Dwarf campaigns. The Dwarf crossed the ritual
+then cleared supporting goblins from the south approach and reached level six.
+Irritation and ordinary hammer strikes defeated the champion. The hero saved
+alive at 250 HP; Quest 43's release bit was set. Recruiting Wilbur and reaching
+the court remain unverified. On the OPPO CPH2791 (Mobile/Vulkan), touch started
+Bronze Seraphim and Dwarf campaigns. The Dwarf crossed the ritual
 portal and saved alive in Quest 11. A Porto save made the Linux → Android →
 Linux round trip with quest flags, gold and all four hero-owned item records
 intact. A Quest 26 checkpoint also made that round trip, preserving quest
