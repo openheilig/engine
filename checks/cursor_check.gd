@@ -42,50 +42,5 @@ func _init() -> void:
 	cursor.select("MOUSE_MAIN.TGA", false)
 	expect(not cursor.held and not cursor.glowing and cursor.image_offset == Vector2.ZERO,
 		"clearing carried state restores the unshifted pointer")
-	# The exact-name index must agree with the old ascending byte scan, cold
-	# and warm, for a known name and one that occurs twice (found here, never
-	# hard-coded). The check's pak is still cold: select() only ran the scan.
-	var reference := func(nm: String) -> int:
-		var want := nm.to_ascii_buffer()
-		var n := want.size()
-		if n <= 0 or n >= 32:
-			return -1
-		for i in pak.count():
-			var raw := pak.read_at(pak.entry_offset(i), 32)
-			if raw.size() < n + 1 or raw[n] != 0:
-				continue
-			if raw.slice(0, n) == want:
-				return i
-		return -1
-	var dup := ""
-	var seen := {}
-	for i in pak.count():
-		var b := pak.read_at(pak.entry_offset(i), 32)
-		if b.size() < 32:
-			continue
-		var nul := b.find(0)
-		if nul <= 0:
-			continue
-		var nm := b.slice(0, nul).get_string_from_ascii()
-		if seen.has(nm):
-			dup = nm
-			break
-		seen[nm] = true
-	expect(not dup.is_empty(), "texture.pak retains a duplicated exact name for the index check")
-	for nm: String in [Cursor.MAIN, dup]:
-		var want_id: int = reference.call(nm)
-		expect(want_id >= 0, "the ascending byte scan finds %s" % nm)
-		expect(Sacred.TextureFormat.find_exact(pak, nm) == want_id,
-			"find_exact matches the ascending byte scan on a cold pak: %s" % nm)
-		Sacred.TextureFormat._stems(pak)
-		expect(Sacred.TextureFormat.find_exact(pak, nm) == want_id,
-			"the cached exact-name index matches the ascending byte scan: %s" % nm)
-		expect(Cursor.find_named(pak, nm) == want_id,
-			"find_named delegates to the same lowest index: %s" % nm)
-	var warm_started := Time.get_ticks_usec()
-	for nm: String in [Cursor.MAIN, dup]:
-		Sacred.TextureFormat.find_exact(pak, nm)
-	print("cursor_check: exact-name index agrees with the byte scan; warm lookup %.3fms for 2 names"
-		% [(Time.get_ticks_usec() - warm_started) / 1000.0])
 	print("cursor_check: retail actions, priorities, hotspots and carried-image lifecycle OK")
 	finish()

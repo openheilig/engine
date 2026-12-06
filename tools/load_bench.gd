@@ -199,11 +199,7 @@ func _register() -> void:
 	_add("texture.read-sample", _read_sample, _open.bind("pak/texture.pak"),
 		{"note": "%d spread entries" % TEXTURE_SAMPLE})
 	_add("texture.stems", func(pak): S.TextureFormat._stems(pak), _open.bind("pak/texture.pak"))
-	# Post-Task-9 the lookup reads the index the stem pass caches, so the case
-	# measures it after a stem pass; the cold scan fallback stays covered by
-	# cursor_check (cold + warm equivalence against an independent byte scan).
-	_add("texture.cursor-scan", _cursor_scan, _cursor_index_setup,
-		{"note": "find_named after the stem pass cached the exact-name index"})
+	_add("texture.cursor-scan", _cursor_scan, _open.bind("pak/texture.pak"))
 	_add("texture.decode-gdscript", _decode_sample.bind(false), _texture_blobs,
 		{"note": "inflate + GDScript ARGB4444->RGBA8 / BGRA swap"})
 	_add("texture.decode-render", _decode_sample.bind(true), _texture_blobs,
@@ -349,11 +345,6 @@ func _read_sample(pak) -> void:
 func _cursor_scan(pak) -> void:
 	var cursor = load("res://view/cursor.gd")
 	cursor.find_named(pak, cursor.NAME)
-
-func _cursor_index_setup():
-	var pak = _open("pak/texture.pak")
-	S.TextureFormat._stems(pak)
-	return pak
 
 func _decode_sample(blobs: Array, render: bool) -> void:
 	for pair in blobs:
