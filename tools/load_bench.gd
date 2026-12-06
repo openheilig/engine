@@ -203,7 +203,7 @@ func _register() -> void:
 	_add("texture.decode-gdscript", _decode_sample.bind(false), _texture_blobs,
 		{"note": "inflate + GDScript ARGB4444->RGBA8 / BGRA swap"})
 	_add("texture.decode-render", _decode_sample.bind(true), _texture_blobs,
-		{"note": "inflate + Image.convert path"})
+		{"note": "inflate + native RGBA4444 Image (no convert)"})
 	_add("texture.display-cache", _display_cache, _texture_blobs,
 		{"note": "user:// RGBA8 cache, warm after the first repeat"})
 	_add("texture.upload", _upload, _upload_setup)
