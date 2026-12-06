@@ -97,7 +97,7 @@ func _init() -> void:
 	finish()
 
 
-func _isolate_user_data() -> bool:
+static func _isolate_user_data() -> bool:
 	var data := OS.get_environment("XDG_DATA_HOME").simplify_path().trim_suffix("/")
 	const OWNER_ONLY := FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER | FileAccess.UNIX_EXECUTE_OWNER
 	if not data.is_absolute_path() or data == OS.get_environment("HOME").path_join(".local/share").simplify_path() \

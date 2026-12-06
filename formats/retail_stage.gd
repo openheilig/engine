@@ -2,6 +2,8 @@ extends RefCounted
 ## A single import worker owns the app-private destination. A crash can leave
 ## only .incoming; complete digest-addressed roots are never modified here.
 
+const Progress := preload("res://formats/progress.gd")
+
 const MANIFEST := "openheilig-import.json"
 const READY := ".openheilig-import"
 const APP_INSTALLS := "user://retail-imports"
@@ -10,6 +12,7 @@ const CHUNK := 1024 * 1024
 const RESERVE := 512 * CHUNK
 const MAX_BYTES := 8 * 1024 * CHUNK
 const MAX_MANIFEST := 512 * 1024
+const MAX_FILES := 4096
 const DIRECTORIES := ["bin", "pak", "world", "scripts", "templates", "movie", "mp3", "font", "resource"]
 const ROOT_FILES := ["sacred", "sacred.exe", "settings.cfg", "credits.txt", "credits2.txt"]
 # The vanilla Linux fingerprint includes this retail file; other dot paths are not importable.
@@ -72,17 +75,24 @@ static func select_verified(path: String) -> String:
 
 static func plan(document: Variant, free_bytes: int) -> Dictionary:
 	if not document is Dictionary or document.size() != 2 or document.get("schema") != 1 \
-			or not document.get("files") is Array or document["files"].size() > 4096:
+			or not document.get("files") is Array or document["files"].size() > MAX_FILES:
 		return _error("Invalid import manifest")
+	return _admit(document["files"], free_bytes, true)
+
+
+## One validator for manifest rows [path, size, sha256] and listed rows
+## [path, size], whose digests are known only once the copy has streamed them.
+static func _admit(rows: Array, free_bytes: int, hashed: bool) -> Dictionary:
+	if rows.size() > MAX_FILES: return _error("The selected directory holds too many files to import")
 	var total := 0
 	var files: Array[Array] = []
 	var names := {}
 	var directories := {}
-	for row: Variant in document["files"]:
-		if not row is Array or row.size() != 3 or not row[0] is String \
+	for row: Variant in rows:
+		if not row is Array or row.size() != (3 if hashed else 2) or not row[0] is String \
 				or not (row[1] is int or row[1] is float) or not is_finite(float(row[1])) \
 				or row[1] < 0 or row[1] > MAX_BYTES \
-				or row[1] != int(row[1]) or not row[2] is String or not _sha_text(row[2]):
+				or row[1] != int(row[1]) or (hashed and (not row[2] is String or not _sha_text(row[2]))):
 			return _error("Invalid import file entry")
 		var path: String = row[0]
 		if path.length() > 240 or path.contains("\\") or path.contains(":") or path.contains("#"):
@@ -94,8 +104,10 @@ static func plan(document: Variant, free_bytes: int) -> Dictionary:
 				return _error("Invalid relative path: " + path)
 			for i in part.length():
 				if part.unicode_at(i) < 32: return _error("Invalid relative path")
+		# A listed starter is a candidate the copy drops unless its digest is the stock one.
 		if (parts.size() == 1 and parts[0].to_lower() not in ROOT_FILES) \
-				or (parts.size() > 1 and parts[0].to_lower() not in DIRECTORIES and BUNDLED_HERO_DIGESTS.get(path) != row[2]):
+				or (parts.size() > 1 and parts[0].to_lower() not in DIRECTORIES \
+				and not (BUNDLED_HERO_DIGESTS.has(path) and (not hashed or BUNDLED_HERO_DIGESTS[path] == row[2]))):
 			return _error("Not a retail data path: " + path)
 		var key := path.to_lower()
 		if names.has(key) or directories.has(key): return _error("Colliding import path: " + path)
@@ -109,41 +121,68 @@ static func plan(document: Variant, free_bytes: int) -> Dictionary:
 		names[key] = true
 		total += int(row[1])
 		if total > MAX_BYTES: return _error("Retail data exceeds the import limit")
-		files.append([path, int(row[1]), row[2]])
+		files.append([path, int(row[1]), row[2]] if hashed else [path, int(row[1])])
 	if not names.has("pak/tiles.pak") or not names.has("world/sectors.wldx") \
 			or names.has("sacred") == names.has("sacred.exe"):
 		return _error("The selected directory is not a complete retail import")
 	if free_bytes < total + RESERVE: return _error("Not enough app-private space for the selected retail data")
 	files.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
-	return {"ok": true, "files": files, "bytes": total, "digest": JSON.stringify(files).sha256_text()}
+	var admitted := {"ok": true, "files": files, "bytes": total}
+	if hashed: admitted["digest"] = JSON.stringify(files).sha256_text()
+	return admitted
 
 
-static func import_tree(source: String, destination: String, cancelled := Callable()) -> Dictionary:
+## Which entries of a folder without a manifest are offered to _admit(): its
+## rules as a filter, because a real install also holds lib/, tools and player
+## saves. Directories nest at most 11 deep, the deepest whose files it admits.
+static func listed(path: String, directory: bool) -> bool:
+	var parts := path.split("/")
+	if parts[-1].begins_with(".") and path != PROFILE_METADATA: return false
+	if parts.size() == 1:
+		if directory: return parts[0].to_lower() in DIRECTORIES or parts[0] == "save"
+		return parts[0].to_lower() in ROOT_FILES
+	if parts[0] == "save": return not directory and BUNDLED_HERO_DIGESTS.has(path)
+	return not directory or parts.size() < 12
+
+
+## source is a local folder or an Android tree URI. Its openheilig-import.json
+## rows are copied as declared; without one, a local folder is listed here and
+## an Android tree by the caller (listed_rows, filtered by listed()). Identical
+## content publishes the same retail-<digest> root either way. progress is
+## written from this thread; cancelled is polled per directory and per chunk.
+static func import_tree(source: String, destination: String, cancelled := Callable(),
+		progress: Progress = null, listed_rows: Array = []) -> Dictionary:
+	if progress == null: progress = Progress.new()
 	if source.is_empty() or source.contains("#"):
 		return _error("Select a retail directory")
+	var document: Variant = null
+	var rows := listed_rows
 	var manifest := FileAccess.open(_source_path(source, MANIFEST), FileAccess.READ)
-	if manifest == null: return _error("Cannot read the selected directory or its " + MANIFEST)
-	var length := manifest.get_length()
-	if length <= 0 or length > MAX_MANIFEST: return _error("Invalid import manifest size")
-	var json := JSON.new()
-	if json.parse(manifest.get_buffer(length).get_string_from_utf8()) != OK:
-		return _error("The selected import manifest is not valid JSON")
-	manifest.close()
+	var hashed := manifest != null
+	if hashed:
+		var length := manifest.get_length()
+		if length <= 0 or length > MAX_MANIFEST: return _error("Invalid import manifest size")
+		var json := JSON.new()
+		if json.parse(manifest.get_buffer(length).get_string_from_utf8()) != OK:
+			return _error("The selected import manifest is not valid JSON")
+		manifest.close()
+		document = json.data
+	elif rows.is_empty() and not source.begins_with("content://"):
+		rows = []
+		progress.begin("scanning")
+		var scanned := _list_local(source, "", rows, progress, cancelled)
+		if not scanned.is_empty(): return _error(scanned)
 	if DirAccess.make_dir_recursive_absolute(destination) != OK:
 		return _error("Cannot open app-private retail storage")
 	var disk := DirAccess.open(destination)
 	if disk == null or disk.is_link(".incoming"):
 		return _error("App-private import staging is unavailable")
-	# Inspect/reuse an already-published root before charging for a second copy.
-	var admitted := plan(json.data, MAX_BYTES + RESERVE)
+	var admitted := plan(document, MAX_BYTES + RESERVE) if hashed else _admit(rows, MAX_BYTES + RESERVE, false)
 	if not admitted["ok"]: return admitted
-	var name := "retail-" + str(admitted["digest"])
-	var published := destination.path_join(name)
-	if disk.is_link(name): return _error("Linked retail import destination refused")
-	if DirAccess.dir_exists_absolute(published):
-		if FileAccess.get_file_as_string(published.path_join(READY)) == admitted["digest"]:
-			return {"ok": true, "path": published}
-		return _error("An incomplete retail destination already exists; left untouched")
+	# Inspect/reuse an already-published root before charging for a second copy.
+	if hashed:
+		var existing := _published(disk, destination, admitted["digest"])
+		if not existing.is_empty(): return existing
 	var incoming := destination.path_join(".incoming")
 	if DirAccess.dir_exists_absolute(incoming) and not _clear(incoming):
 		return _error("Cannot clean the interrupted import")
@@ -151,18 +190,54 @@ static func import_tree(source: String, destination: String, cancelled := Callab
 		return _error("Not enough app-private space for the selected retail data")
 	if DirAccess.make_dir_absolute(incoming) != OK: return _error("Cannot start the data import")
 	var problem := ""
+	var kept: Array[Array] = []
+	var kept_bytes := 0
+	progress.begin("copying", admitted["files"].size(), admitted["bytes"])
 	for row: Array in admitted["files"]:
-		problem = _copy(_source_path(source, row[0]), incoming.path_join(row[0]), row[1], row[2], cancelled)
-		if not problem.is_empty(): break
+		progress.advance(0, 0, row[0])
+		var target := incoming.path_join(row[0])
+		var copied := _copy(_source_path(source, row[0]), target, row[1], cancelled, progress)
+		progress.advance(1, 0)
+		if not copied["ok"]:
+			problem = copied["error"]
+			break
+		var sha: String = copied["sha"]
+		if hashed and sha != row[2]:
+			problem = "Retail file failed its checksum: " + target.get_file()
+			break
+		if BUNDLED_HERO_DIGESTS.get(row[0], sha) != sha:
+			# A player's own export under a stock starter's name is not game data.
+			if DirAccess.remove_absolute(target) != OK:
+				problem = "Cannot copy into app-private storage"
+				break
+			DirAccess.remove_absolute(target.get_base_dir())  # only succeeds once empty
+			continue
+		kept.append([row[0], row[1], sha])
+		kept_bytes += row[1]
 	if problem.is_empty() and _cancelled(cancelled): problem = "Import cancelled"
 	if problem.is_empty():
+		progress.begin("verifying", kept.size(), kept_bytes)
+		for row: Array in kept:
+			progress.advance(0, 0, row[0])
+			problem = _verify(incoming.path_join(row[0]), row[1], row[2], cancelled, progress)
+			progress.advance(1, 0)
+			if not problem.is_empty(): break
+	if problem.is_empty() and _cancelled(cancelled): problem = "Import cancelled"
+	# Same rows, same formula as plan(): a manifest import and a listed one agree.
+	var digest := JSON.stringify(kept).sha256_text()
+	if problem.is_empty():
+		var existing := _published(disk, destination, digest)
+		if not existing.is_empty():
+			_clear(incoming)
+			return existing
 		var receipt := FileAccess.open(incoming.path_join(READY), FileAccess.WRITE)
-		if receipt == null or not receipt.store_string(admitted["digest"]): problem = "Cannot write import receipt"
+		if receipt == null or not receipt.store_string(digest): problem = "Cannot write import receipt"
 		if receipt != null:
 			receipt.flush()
 			receipt.close()
-		if problem.is_empty() and FileAccess.get_file_as_string(incoming.path_join(READY)) != admitted["digest"]:
+		if problem.is_empty() and FileAccess.get_file_as_string(incoming.path_join(READY)) != digest:
 			problem = "Cannot verify import receipt"
+	var published := destination.path_join("retail-" + digest)
 	if problem.is_empty() and DirAccess.rename_absolute(incoming, published) != OK:
 		problem = "Cannot publish the verified retail data"
 	if not problem.is_empty():
@@ -171,26 +246,77 @@ static func import_tree(source: String, destination: String, cancelled := Callab
 	return {"ok": true, "path": published}
 
 
-static func _copy(source: String, target: String, size: int, expected: String, cancelled: Callable) -> String:
+## The digest's already-published root: reused when its receipt is complete.
+static func _published(disk: DirAccess, destination: String, digest: String) -> Dictionary:
+	var name := "retail-" + digest
+	if disk.is_link(name): return _error("Linked retail import destination refused")
+	var published := destination.path_join(name)
+	if not DirAccess.dir_exists_absolute(published): return {}
+	if FileAccess.get_file_as_string(published.path_join(READY)) == digest:
+		return {"ok": true, "path": published}
+	return _error("An incomplete retail destination already exists; left untouched")
+
+
+## Appends listed() rows [path, size] of a local folder; returns a refusal or "".
+static func _list_local(root: String, relative: String, rows: Array, progress: Progress, cancelled: Callable) -> String:
 	if _cancelled(cancelled): return "Import cancelled"
+	var dir := DirAccess.open(root.path_join(relative))
+	if dir == null: return "Cannot read the selected directory or its " + MANIFEST
+	dir.include_hidden = true
+	for name: String in dir.get_files():
+		var path := relative.path_join(name)
+		if listed(path, false):
+			rows.append([path, FileAccess.get_size(root.path_join(path))])
+			progress.advance(1, 0, path)
+	for name: String in dir.get_directories():
+		var path := relative.path_join(name)
+		if rows.size() > MAX_FILES or not listed(path, true): continue
+		var problem := _list_local(root, path, rows, progress, cancelled)
+		if not problem.is_empty(): return problem
+	return ""
+
+
+## Streams one file into app-private storage, hashing as it goes: {ok, sha}.
+static func _copy(source: String, target: String, size: int, cancelled: Callable, progress: Progress) -> Dictionary:
+	if _cancelled(cancelled): return _error("Import cancelled")
 	var read := FileAccess.open(source, FileAccess.READ)
 	if read == null or read.get_length() != size:
-		return "Missing, moved or changed retail file: " + target.get_file()
+		return _error("Missing, moved or changed retail file: " + target.get_file())
 	if DirAccess.make_dir_recursive_absolute(target.get_base_dir()) != OK:
-		return "Cannot create app-private directory"
+		return _error("Cannot create app-private directory")
 	var write := FileAccess.open(target, FileAccess.WRITE)
-	if write == null: return "Cannot copy into app-private storage"
-	var remaining := size
-	while remaining > 0:
-		if _cancelled(cancelled): return "Import cancelled"
-		var length := mini(remaining, CHUNK)
-		var bytes := read.get_buffer(length)
-		if bytes.size() != length or not write.store_buffer(bytes): return "Retail file copy interrupted"
-		remaining -= length
+	if write == null: return _error("Cannot copy into app-private storage")
+	var sha := _stream(read, write, size, cancelled, progress)
 	write.flush()
 	write.close()
-	if FileAccess.get_sha256(target) != expected: return "Retail file failed its checksum: " + target.get_file()
-	return ""
+	if not sha.is_empty(): return {"ok": true, "sha": sha}
+	return _error("Import cancelled" if _cancelled(cancelled) else "Retail file copy interrupted")
+
+
+## Rereads a written file in chunks (so cancel and progress keep working);
+## its size and SHA-256 must equal the digest streamed while copying.
+static func _verify(target: String, size: int, sha: String, cancelled: Callable, progress: Progress) -> String:
+	var read := FileAccess.open(target, FileAccess.READ)
+	var actual := _stream(read, null, size, cancelled, progress) if read != null and read.get_length() == size else ""
+	if actual == sha: return ""
+	return "Import cancelled" if _cancelled(cancelled) else "Retail file failed its checksum: " + target.get_file()
+
+
+## SHA-256 of size bytes read in chunks, copied into write when given;
+## "" when cancelled or short.
+static func _stream(read: FileAccess, write: FileAccess, size: int, cancelled: Callable, progress: Progress) -> String:
+	var context := HashingContext.new()
+	context.start(HashingContext.HASH_SHA256)
+	var remaining := size
+	while remaining > 0:
+		if _cancelled(cancelled): return ""
+		var length := mini(remaining, CHUNK)
+		var bytes := read.get_buffer(length)
+		if bytes.size() != length or (write != null and not write.store_buffer(bytes)): return ""
+		context.update(bytes)
+		remaining -= length
+		progress.advance(0, length)
+	return context.finish().hex_encode()
 
 
 static func _source_path(source: String, relative: String) -> String:
