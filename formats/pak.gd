@@ -116,6 +116,8 @@ static func _validate_index(file: FileAccess, extra_magic: String, parsed: Dicti
 	kinds_out.resize(count)
 	# Only bounded index metadata is resident; payloads stay on demand.
 	var remaining := count
+	var ascending := true
+	var previous_active := -1
 	while remaining > 0:
 		var entries := mini(remaining, 4096)
 		var index := file.get_buffer(entries * Common.PAK_IDX)
@@ -126,26 +128,57 @@ static func _validate_index(file: FileAccess, extra_magic: String, parsed: Dicti
 		var first := count - remaining
 		for i in entries:
 			var record := first + i
-			var j := i * 3
+			var j := i * (Common.PAK_IDX / 4)
 			var offset := ints[j + 1] & 0xFFFFFFFF
 			var size := ints[j + 2] & 0xFFFFFFFF
 			if offset > length:
 				return "PAK record %d offset exceeds file bounds" % record
 			if size > 0 and offset < index_end:
 				return "PAK record %d overlaps header/index" % record
+			if offset >= index_end:
+				if offset < previous_active:
+					ascending = false
+				previous_active = offset
 			offsets_out[record] = offset
 			sizes_out[record] = size
 			kinds_out[record] = ints[j]
 		remaining -= entries
-	var physical := _physical_extents(offsets_out, index_end, length)
-	for i in count:
-		var metadata_size := magic == "TEX" or (magic == "MDL" and kinds_out[i] == 64)
-		if not metadata_size and sizes_out[i] > physical[i]:
+	# Magic is per-archive: compare strings once, not once per record.
+	var is_tex := magic == "TEX"
+	var is_mdl := magic == "MDL"
+	var physical: PackedInt64Array
+	var first_bad := 0
+	if ascending and not is_tex and not is_mdl:
+		# Fused reverse pass: extents plus the plain size bound. Only the lowest
+		# failing record matters; the loop below re-derives its exact message.
+		physical = PackedInt64Array()
+		physical.resize(count)
+		first_bad = count
+		var next := length
+		var previous := -1
+		var span := 0
+		for i in range(count - 1, -1, -1):
+			var offset := offsets_out[i]
+			if offset >= index_end:
+				if offset != previous:
+					span = next - offset
+					next = offset
+					previous = offset
+				physical[i] = span
+				if sizes_out[i] > span:
+					first_bad = i
+	else:
+		physical = _physical_extents(offsets_out, index_end, length)
+	for i in range(first_bad, count):
+		var size := sizes_out[i]
+		var extent := physical[i]
+		var metadata_size := is_tex or (is_mdl and kinds_out[i] == 64)
+		if not metadata_size and size > extent:
 			return "PAK record %d declared bytes exceed physical entry bounds" % i
-		if metadata_size and sizes_out[i] > 0 and physical[i] <= 0:
+		if metadata_size and size > 0 and extent <= 0:
 			return "PAK record %d has no physical payload" % i
 		# TEX width/height/format at +32/+34/+36 must belong to this entry.
-		if magic == "TEX" and sizes_out[i] > 0 and physical[i] < 37:
+		if is_tex and size > 0 and extent < 37:
 			return "TEX record %d has a truncated texture header" % i
 	parsed["offsets"] = offsets_out
 	parsed["sizes"] = sizes_out
