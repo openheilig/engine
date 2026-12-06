@@ -137,8 +137,10 @@ Use Godot 4.7.2 stable and your own compatible Sacred Gold install. The Linux ga
 godot --path . -- --install=/path/to/sacred
 ```
 
-`run.sh` wraps this. Pass `--install` explicitly on a fresh checkout; later
-runs may use `Sacred.find_install()`'s remembered path. Component verification
+`run.sh` wraps this. Pass `--install` explicitly on a fresh checkout, or pick
+the folder in the setup screen a windowed run shows when it finds no install
+(Settings → Choose game data folder changes it later); later runs may use
+`Sacred.find_install()`'s remembered path. Component verification
 requires `./run.sh --checks --install=/owned/install --output-root=/private/check-runs`;
 optional `--only=EXACT_check[,EXACT_check]` selects a focused scope. It retains
 complete private logs/JSON, streams START/DONE/FAIL and rejects unexpected

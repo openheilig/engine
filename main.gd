@@ -23,7 +23,7 @@ extends Node3D
 
 const SECT: int = Sacred.SECT
 const ContentLoading := preload("res://view/content_loading.gd")
-const AndroidRetailSetup := preload("res://view/android_retail_setup.gd")
+const RetailDataSetup := preload("res://view/retail_data_setup.gd")
 const RetailLoading := preload("res://view/retail_loading_screen.gd")
 const LiquidScript := preload("res://view/liquid.gd")
 ## Retail's one loading screen (cLoadingScreen); see retail_loading_screen.gd.
@@ -137,7 +137,7 @@ var _android_touch := false
 var _android_suspended := false
 const AndroidActionStrip := preload("res://view/android_action_strip.gd")
 var _android_actions: AndroidActionStrip
-var _android_retail_setup: AndroidRetailSetup
+var _retail_data_setup: RetailDataSetup
 ## Combat and its timing are session-owned, never a view-stepped brain.
 ## Live quest state is session-owned; checkpoints read its actual cast.
 var _quest_log: QuestLog = null
@@ -596,8 +596,11 @@ func _ready() -> void:
 				get_tree().quit(0 if failure.is_empty() else 1)
 		return
 	var install := Sacred.find_install()
-	if install.is_empty() and _android:
-		if (await _choose_android_data()).is_empty():
+	# A refused explicit --install= stays find_install()'s hard error (R0); a
+	# windowed run with nothing found asks for the folder, as Android always does.
+	var explicit_install := Array(argv).any(func(arg: String) -> bool: return arg.begins_with("--install="))
+	if install.is_empty() and (_android or (DisplayServer.get_name() != "headless" and not explicit_install)):
+		if (await _choose_game_data()).is_empty():
 			get_tree().quit()
 			return
 		install = Sacred.find_install()
@@ -1587,22 +1590,22 @@ func _build_persistence_panel() -> void:
 	_persistence_panel.configure(_install_ref, _tex_pak_ref)
 	_persistence_panel.main_menu_requested.connect(_return_to_main_menu)
 	_persistence_panel.settings_applied.connect(_apply_player_settings)
-	_persistence_panel.data_import_requested.connect(_replace_android_data)
+	_persistence_panel.data_import_requested.connect(_replace_game_data)
 
 
-func _choose_android_data() -> String:
-	_android_retail_setup = AndroidRetailSetup.new()
-	add_child(_android_retail_setup)
-	var selected: String = await _android_retail_setup.finished
-	_android_retail_setup.queue_free()
-	_android_retail_setup = null
+func _choose_game_data() -> String:
+	_retail_data_setup = RetailDataSetup.new()
+	add_child(_retail_data_setup)
+	var selected: String = await _retail_data_setup.finished
+	_retail_data_setup.queue_free()
+	_retail_data_setup = null
 	return selected
 
 
-func _replace_android_data() -> void:
-	if not _android or _android_retail_setup != null: return
+func _replace_game_data() -> void:
+	if _retail_data_setup != null: return
 	_persistence_panel.hide()
-	if (await _choose_android_data()).is_empty():
+	if (await _choose_game_data()).is_empty():
 		_persistence_panel.show()
 		return
 	get_tree().reload_current_scene()
@@ -3402,7 +3405,7 @@ func _input(event: InputEvent) -> void:
 	if _android_suspended:
 		get_viewport().set_input_as_handled()
 		return
-	if _android_retail_setup != null: return
+	if _retail_data_setup != null: return
 	if _android and event is InputEventMouse:
 		_android_touch = event.device == InputEvent.DEVICE_ID_EMULATION
 	if _merchant_panel != null and _merchant_panel.visible:
@@ -3578,8 +3581,8 @@ func _cancel_android_input() -> void:
 func _on_android_back() -> void:
 	if _android_suspended:
 		return
-	if _android_retail_setup != null:
-		_android_retail_setup.back()
+	if _retail_data_setup != null:
+		_retail_data_setup.back()
 		return
 	_cancel_android_input()
 	# Route to the existing modal/cancel owner, not a second layer of menu state.

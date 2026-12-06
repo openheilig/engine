@@ -69,12 +69,11 @@ func _init() -> void:
 	add_child(actions)
 	_button(actions, "Apply and save", _save)
 	_button(actions, "Cancel", func() -> void: closed.emit())
-	if OS.get_name() == "Android":
-		_data_import = Button.new()
-		_data_import.text = "Choose game data folder"
-		_data_import.custom_minimum_size.y = 52
-		_data_import.pressed.connect(func() -> void: data_import_requested.emit())
-		add_child(_data_import)
+	_data_import = Button.new()
+	_data_import.text = "Choose game data folder"
+	_data_import.custom_minimum_size.y = 52
+	_data_import.pressed.connect(func() -> void: data_import_requested.emit())
+	add_child(_data_import)
 	visible = false
 
 func _tab(title: String) -> VBoxContainer:
@@ -131,7 +130,7 @@ func _button(parent: Control, text: String, action: Callable) -> void:
 
 
 func set_data_import_available(available: bool) -> void:
-	if _data_import != null: _data_import.visible = available
+	_data_import.visible = available
 
 func open() -> void:
 	var values := Preferences.current()
