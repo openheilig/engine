@@ -929,7 +929,7 @@ func _build_sector(gx: int, gy: int, job: Dictionary) -> MeshInstance3D:
 	if not await _build_checkpoint(job):
 		return null
 	var tex := Texture2DArray.new()
-	tex.create_from_images(images)
+	tex.create_from_images(Sacred.TextureFormat.uniform_layers(images))
 	if not await _build_checkpoint(job):
 		return null
 
@@ -1247,7 +1247,7 @@ func _build_objects(cells: PackedByteArray, gx: int, gy: int, job: Dictionary) -
 	var tex: Texture2DArray
 	if not images.is_empty():
 		tex = Texture2DArray.new()
-		tex.create_from_images(images)
+		tex.create_from_images(Sacred.TextureFormat.uniform_layers(images))
 		if not await _build_checkpoint(job):
 			return null
 	run["texture"] = tex
@@ -1675,50 +1675,15 @@ func _h(cells: PackedByteArray, cell: int, corner: int) -> float:
 var _decode_us := 0
 var _decode_count := 0
 
-var _tex_cache_dir := ""
-var _tex_hash := HashingContext.new()
-
-## Decoded tiles are cached by source entry bytes and decoder-cache version,
-## not just archive path. Hash only entries requested for rendering; pass
-## those same bytes to the decoder instead of reading the archive twice.
+## Decoded terrain tiles stay in memory only; decoding RGBA4444 straight to the
+## GPU format is cheaper than any disk cache read.
 func _image(texid: int) -> Image:
 	if _images.has(texid):
 		return _images[texid]
 	if texid >= _tex_pak.count():
 		return null
 	var t0 := Time.get_ticks_usec()
-	var source := _tex_pak.blob(texid, 80)
-	var img: Image = null
-	var cache_path := ""
-	if _tex_cache_dir == "" and _tex_pak_path != "":
-		_tex_cache_dir = "user://tex-cache/v2/%s" % _tex_pak_path.md5_text()
-		DirAccess.make_dir_recursive_absolute(_tex_cache_dir)
-	if _tex_cache_dir != "":
-		_tex_hash.start(HashingContext.HASH_SHA256)
-		_tex_hash.update(source)
-		var fingerprint := _tex_hash.finish().hex_encode()
-		cache_path = "%s/%d-%s.itx" % [_tex_cache_dir, texid, fingerprint]
-		if FileAccess.file_exists(cache_path):
-			var f := FileAccess.open(cache_path, FileAccess.READ)
-			var pixel_bytes := Sacred.TILE * Sacred.TILE * 4
-			if f != null and f.get_length() == 12 + pixel_bytes \
-					and f.get_32() == 0x49545831:
-				var w := f.get_32()
-				var h := f.get_32()
-				if w == Sacred.TILE and h == Sacred.TILE:
-					var data := f.get_buffer(pixel_bytes)
-					if data.size() == pixel_bytes:
-						img = Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, data)
-	if img == null:
-		img = Sacred.TextureFormat.decode_texture(_tex_pak, texid, true, source)
-		if img != null and img.get_width() == Sacred.TILE \
-				and img.get_height() == Sacred.TILE and cache_path != "":
-			var fo := FileAccess.open(cache_path, FileAccess.WRITE)
-			if fo != null:
-				fo.store_32(0x49545831)
-				fo.store_32(img.get_width())
-				fo.store_32(img.get_height())
-				fo.store_buffer(img.get_data())
+	var img := Sacred.TextureFormat.decode_texture(_tex_pak, texid, true)
 	_decode_us += Time.get_ticks_usec() - t0
 	_decode_count += 1
 	if img == null or img.get_width() != Sacred.TILE or img.get_height() != Sacred.TILE:

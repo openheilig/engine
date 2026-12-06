@@ -223,7 +223,7 @@ class Scenery:
 		var textures: Array[Texture2DArray] = []
 		for group: Array[Image] in images:
 			var texture := Texture2DArray.new()
-			if texture.create_from_images(group) != OK:
+			if texture.create_from_images(TextureFormat.uniform_layers(group)) != OK:
 				return {"error": "could not build an Armalion scenery texture array"}
 			textures.append(texture)
 		return {"textures": textures, "layer_arrays": layer_arrays, "materials": {},
@@ -265,7 +265,7 @@ static func build(source: Source, coordinates: Vector2i) -> Dictionary:
 				var surface := masked if mask.x >= 0 else opaque
 				surface.add(cell, index / 2 + 1, heights, light, art, mask)
 	var texture := Texture2DArray.new()
-	if texture.create_from_images(images) != OK:
+	if texture.create_from_images(TextureFormat.uniform_layers(images)) != OK:
 		return {"error": "could not build the Armalion sector texture array"}
 	var objects := scenery.finish()
 	if objects.has("error"): return objects

@@ -139,12 +139,27 @@ static func _decode(buf: PackedByteArray, id: int, w: int, h: int, kind: int, re
 		push_error("Sacred.decode_texture: id %d inflated to %d, expected %d" % [id, px.size(), w * h * 2])
 		return null
 	if render:
-		var img := Image.create_from_data(w, h, false, Image.FORMAT_RGBA4444, px)
-		img.convert(Image.FORMAT_RGBA8)
+		# Stays RGBA4444 on the GPU: RGBA8 conversion only expands n -> n*17
+		# per channel in the same order, so the sampled values are identical.
 		# ponytail: NO mipmaps -- see terrain.gdshader. Atlas slots are only 4 px
 		# apart, so mip level 2 already averages across into the next diamond.
-		return img
+		return Image.create_from_data(w, h, false, Image.FORMAT_RGBA4444, px)
 	return Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, _argb4444_to_rgba8(px, w * h))
+
+
+## A Texture2DArray needs one format for every layer. Render decodes are
+## RGBA4444 for type 4 and RGBA8 for the others, so a mixed set is widened
+## to RGBA8 copies (same sampled values); the cached source images stay put.
+static func uniform_layers(images: Array[Image]) -> Array[Image]:
+	var format := images[0].get_format() if not images.is_empty() else Image.FORMAT_RGBA8
+	if images.all(func(image: Image) -> bool: return image.get_format() == format):
+		return images
+	var out: Array[Image] = []
+	for image in images:
+		var copy := image.duplicate() as Image
+		copy.convert(Image.FORMAT_RGBA8)
+		out.append(copy)
+	return out
 
 
 static func _prototype_pixels(buf: PackedByteArray, count: int, rle: bool, canvas: bool) -> PackedByteArray:
