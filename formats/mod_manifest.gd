@@ -33,8 +33,9 @@ const RUNTIME_DIRS := ["pak", "world", "bin", "scripts", "templates", "movie", "
 ## Fingerprint memo. Hashing this install is 2.9 GB across 353 files and measured
 ## 6.0-6.3 s per boot (2026-11-01), paid by every check that mounts the profile
 ## and by every windowed run. A (path, size, mtime) match lets the 53 files at or
-## above the threshold skip the read; the remaining 300 re-hash in ~50 ms, so the
-## cache cannot mask a change in any small file.
+## above the threshold skip the read; the remaining ~300 (268 MiB) re-hash on the
+## WorkerThreadPool (587 -> 72 ms, 2026-12-06), so the cache cannot mask a change
+## in any small file.
 ## shortcut: a same-size rewrite inside the same second, with the mtime preserved,
 ## is not detected. Set OPENHEILIG_PROFILE_REFRESH=1 (or delete the cache) after
 ## changing retail content by hand; upgrade to content-defined hashing if mods
@@ -110,11 +111,12 @@ func _init(install_path: String, package_roots: Array = []) -> void:
 		p._visit(id, selected, marks, [])
 	if not p._errors.is_empty():
 		return
+	var base_entries: Array = []
 	for logical: String in _sorted_keys(base_files):
-		var source: String = base_files[logical]
-		var entry := p._fingerprint(logical, source, "vanilla", "")
+		base_entries.append({"path": logical, "source": base_files[logical], "package": "vanilla", "version": ""})
+	for entry: Dictionary in p._fingerprint_all(base_entries):
 		if not entry.is_empty():
-			p._files[logical] = [entry]
+			p._files[entry["path"]] = [entry]
 	if not p._errors.is_empty():
 		return
 	for package: Dictionary in p._packages:
@@ -362,14 +364,54 @@ func _add_file(files: Dictionary, logical: String, source: String) -> void:
 		files[logical] = source
 
 func _fingerprint(logical: String, source: String, package: String, version: String) -> Dictionary:
-	var memo := _memoised(source)
-	if not memo.is_empty():
-		return {"path": logical, "source": source, "package": package,
-			"version": version, "size": int(memo["size"]), "sha256": str(memo["sha256"])}
+	return _fingerprint_all([{"path": logical, "source": source, "package": package, "version": version}])[0]
+
+## Entries are {path, source, package, version}; results keep input order and
+## are {} where hashing failed. Memo lookups, _errors and _cache stay on the
+## calling thread; workers each own one FileAccess and HashingContext.
+func _fingerprint_all(entries: Array) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var sources := PackedStringArray()
+	var slots := PackedInt32Array()
+	for given: Dictionary in entries:
+		var entry := given.duplicate()
+		var memo := _memoised(entry["source"])
+		if memo.is_empty():
+			sources.append(entry["source"])
+			slots.append(out.size())
+		else:
+			entry["size"] = int(memo["size"])
+			entry["sha256"] = str(memo["sha256"])
+		out.append(entry)
+	if sources.is_empty():
+		return out
+	var hashed: Array = []
+	hashed.resize(sources.size())
+	WorkerThreadPool.wait_for_group_task_completion(WorkerThreadPool.add_group_task(
+		_hash_file.bind(sources, hashed), sources.size(), -1, true, "profile fingerprint"))
+	# Entries arrive sorted, so index order is the serial error order.
+	for k in sources.size():
+		var result: Dictionary = hashed[k]
+		if result.has("error"):
+			_errors.append(result["error"])
+			out[slots[k]] = {}
+			continue
+		out[slots[k]]["size"] = result["size"]
+		out[slots[k]]["sha256"] = result["sha256"]
+		if result.has("mtime"):
+			_cache[sources[k]] = {"size": result["size"], "mtime": result["mtime"],
+				"sha256": result["sha256"]}
+			_cache_dirty = true
+	return out
+
+## Worker body: writes only its own preallocated slot (element writes are
+## thread-safe in GDScript; resizing is not).
+static func _hash_file(k: int, sources: PackedStringArray, results: Array) -> void:
+	var source := sources[k]
 	var f := FileAccess.open(source, FileAccess.READ)
 	if f == null:
-		_errors.append("cannot hash content: %s" % source)
-		return {}
+		results[k] = {"error": "cannot hash content: %s" % source}
+		return
 	var length := f.get_length()
 	var context := HashingContext.new()
 	context.start(HashingContext.HASH_SHA256)
@@ -377,23 +419,20 @@ func _fingerprint(logical: String, source: String, package: String, version: Str
 	while remaining > 0:
 		var chunk := f.get_buffer(mini(HASH_CHUNK, remaining))
 		if chunk.is_empty():
-			_errors.append("content truncated while hashing: %s" % source)
+			results[k] = {"error": "content truncated while hashing: %s" % source}
 			f.close()
-			return {}
+			return
 		context.update(chunk)
 		remaining -= chunk.size()
 	if f.get_length() != length:
-		_errors.append("content length changed while hashing: %s" % source)
+		results[k] = {"error": "content length changed while hashing: %s" % source}
 		f.close()
-		return {}
+		return
 	f.close()
-	var digest := context.finish().hex_encode()
+	var result := {"size": length, "sha256": context.finish().hex_encode()}
 	if length >= CACHE_MIN_BYTES:
-		_cache[source] = {"size": length, "mtime": FileAccess.get_modified_time(source),
-			"sha256": digest}
-		_cache_dirty = true
-	return {"path": logical, "source": source, "package": package, "version": version,
-		"size": length, "sha256": digest}
+		result["mtime"] = FileAccess.get_modified_time(source)
+	results[k] = result
 
 
 ## Returns the recorded entry only when the file's size AND mtime still match it.
