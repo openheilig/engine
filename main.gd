@@ -4929,24 +4929,80 @@ func _pump_until_settled() -> bool:
 	# budget buys nothing here; see SectorView.SETTLE_SLICE_USEC.
 	if _view != null:
 		_view.set_settle_mode(true)
+	var timed := _boot_phases and _view != null
+	if timed:
+		_settle_stats["start_usec"] = Time.get_ticks_usec()
+		_view.stage_usec.clear()
+		_view.stage_timing = true
+		RenderingServer.frame_pre_draw.connect(_settle_pre_draw)
+		RenderingServer.frame_post_draw.connect(_settle_post_draw)
+	var settled := false
 	while Time.get_ticks_msec() < deadline:
 		await get_tree().process_frame
 		if not is_instance_valid(self):
 			return false
 		_settle_stats["frames"] += 1
+		if timed:
+			_settle_stats["resume"] = Time.get_ticks_usec()
+			_settle_stats["floor_at"] = _view.stage_usec.get("floor-compose", 0)
 		if _view.is_settled():
-			if _boot_phases:
-				print("boot-phase\tsettle-frames\t%d frames in %dms\t%.1fms/frame" % [
-					_settle_stats["frames"], Time.get_ticks_msec() - _settle_started,
-					float(Time.get_ticks_msec() - _settle_started) / max(1, _settle_stats["frames"])])
-			if _view != null:
-				_view.set_settle_mode(false)
-			return true
+			settled = true
+			break
+	if timed:
+		RenderingServer.frame_pre_draw.disconnect(_settle_pre_draw)
+		RenderingServer.frame_post_draw.disconnect(_settle_post_draw)
+		_view.stage_timing = false
 	if _view != null:
 		_view.set_settle_mode(false)
+	if settled:
+		if _boot_phases:
+			print("boot-phase\tsettle-frames\t%d frames in %dms\t%.1fms/frame" % [
+				_settle_stats["frames"], Time.get_ticks_msec() - _settle_started,
+				float(Time.get_ticks_msec() - _settle_started) / max(1, _settle_stats["frames"])])
+		if timed:
+			_print_settle_split()
+		return true
 	push_error("View did not settle before the readiness deadline")
 	get_tree().quit(1)
 	return false
+
+
+## --boot-phases: each settle frame is cut at frame_pre_draw / frame_post_draw
+## into process (main loop GDScript + engine process; contains the sector
+## slices, "stream") and draw (render + present), each minus the FloorView
+## composition that runs inside one of them; "gap" is the rest of the wall
+## clock (physics, input, vsync/idle, and the partial frame the pump began in).
+func _settle_pre_draw() -> void:
+	if not _settle_stats.has("resume"):
+		return
+	var now := Time.get_ticks_usec()
+	var floor_usec: int = _view.stage_usec.get("floor-compose", 0)
+	_settle_stats["process"] = _settle_stats.get("process", 0) + now - _settle_stats["resume"] \
+		- (floor_usec - _settle_stats["floor_at"])
+	_settle_stats.erase("resume")
+	_settle_stats["pre"] = now
+	_settle_stats["floor_at"] = floor_usec
+
+
+func _settle_post_draw() -> void:
+	if not _settle_stats.has("pre"):
+		return
+	var floor_usec: int = _view.stage_usec.get("floor-compose", 0)
+	_settle_stats["draw"] = _settle_stats.get("draw", 0) + Time.get_ticks_usec() - _settle_stats["pre"] \
+		- (floor_usec - _settle_stats["floor_at"])
+	_settle_stats.erase("pre")
+
+
+## One boot-phase line per settle stage. Sector stages (cells, liquid,
+## statics-*, commit, ...) are CPU inside "stream"; "*-image" is texture decode.
+func _print_settle_split() -> void:
+	var stages: Dictionary[String, int] = _view.stage_usec.duplicate()
+	var wall: int = Time.get_ticks_usec() - _settle_stats["start_usec"]
+	stages["process"] = _settle_stats.get("process", 0)
+	stages["draw"] = _settle_stats.get("draw", 0)
+	stages["gap"] = wall - stages["process"] - stages["draw"] - stages.get("floor-compose", 0)
+	for stage: String in stages:
+		_boot_phase("settle-" + stage, stages[stage] / 1000)
 
 
 ## Plan 05-08: --crowd=N. Opt-in only, never runs without the flag.

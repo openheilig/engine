@@ -116,6 +116,10 @@ const PAN_SLICE_MAX_USEC := 8000
 ## the same per-frame allowance SectorView uses while settling.
 const SETTLE_SLICE_USEC := 40000
 var settle_mode := false
+## Set by SectorView.stage_timing (--boot-phases / load_bench): composition
+## time accumulates into the owner's stage dictionary under "floor-compose".
+var stage_timing := false
+var stage_usec: Dictionary[String, int] = {}
 var stream_budget_credit_usec := 0
 var _deadline := 0
 var _revision := 0
@@ -543,8 +547,12 @@ const FrameTiming := preload("res://frame_sampler.gd")
 
 func sync() -> void:
 	var started := FrameTiming.begin()
+	var stage_started := Time.get_ticks_usec() if stage_timing else 0
 	_sync_frame()
 	FrameTiming.elapsed(FrameTiming.Lane.FLOOR_SYNC, started)
+	if stage_started != 0:
+		stage_usec["floor-compose"] = stage_usec.get("floor-compose", 0) \
+			+ Time.get_ticks_usec() - stage_started
 
 func _sync_frame() -> void:
 	if not is_inside_tree() or not is_instance_valid(_camera) or not _camera.is_inside_tree():

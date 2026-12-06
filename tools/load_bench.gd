@@ -120,6 +120,9 @@ func _main(args: PackedStringArray) -> void:
 			var elapsed := (Time.get_ticks_usec() - t) / 1000.0
 			if result is float:     # the case timed itself (child process)
 				elapsed = result
+			elif result is Dictionary:     # timed itself and reports a breakdown
+				elapsed = result["ms"]
+				note = "%s; %s" % [c.get("note", ""), result["note"]]
 			elif result is String and result != "":
 				note = "FAILED: " + result
 				failed = true
@@ -402,13 +405,21 @@ func _view_region(_s):
 		_items(), {"floor_pak": floor_pak if floor_pak.is_open() else null, "interior": interior})
 	root.add_child(view)
 	view.set_settle_mode(true)
+	view.stage_timing = true
 	var t := Time.get_ticks_usec()
 	await view.load_region(START_SECTOR.x, START_SECTOR.y, 1)
 	var elapsed := (Time.get_ticks_usec() - t) / 1000.0
+	# Stage CPU of the last repeat: sector stages are inside "stream".
+	var split: Dictionary = view.stage_usec
+	var stages := split.keys()
+	stages.sort_custom(func(a, b): return split[a] > split[b])
+	var parts := PackedStringArray()
+	for stage in stages:
+		parts.append("%s=%.0f" % [stage, split[stage] / 1000.0])
 	view.queue_free()
 	cam.queue_free()
 	await process_frame
-	return elapsed
+	return {"ms": elapsed, "note": "split ms (last repeat): " + " ".join(parts)}
 
 
 # --- loot -------------------------------------------------------------------

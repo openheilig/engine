@@ -118,6 +118,15 @@ var _pending: Array[int] = []             ## sectors queued for a later frame
 var _wanted: Dictionary[int, bool] = {}
 var _build_job: Dictionary = {}
 var _settle_mode := false
+## --boot-phases / load_bench only: build CPU per stage in µs, suspended
+## frames excluded, so settle wall clock can be attributed. FloorView adds its
+## composition into the same dictionary. Off: one bool test per boundary.
+var stage_timing := false:
+	set(on):
+		stage_timing = on
+		_floor_view.stage_timing = on
+		_floor_view.stage_usec = stage_usec
+var stage_usec: Dictionary[String, int] = {}
 var _slice_deadline := 0
 var _slice_frame := -1
 var _admission_revision := 0
@@ -232,7 +241,10 @@ func stream(_delta: float) -> void:
 	for id: int in _scene_actors.keys():
 		if not is_instance_valid(_scene_actors[id]["model"]):
 			_retire_actor(id)
+	var stream_started := Time.get_ticks_usec() if stage_timing else 0
 	_stream_sectors()
+	if stream_started != 0:
+		_charge("stream", Time.get_ticks_usec() - stream_started)
 	# Composition runs at frame_pre_draw, after actor placement and skin updates.
 	if DisplayServer.get_name() == "headless":
 		_floor_view.sync()
@@ -637,9 +649,11 @@ func _wanted_sectors() -> Dictionary[int, bool]:
 
 func _add_sector(key: int) -> void:
 	var job := {"key": key, "cancelled": false, "node": null,
-		"terrain": {}, "objects": {}, "cpu_usec": 0, "slice_start": Time.get_ticks_usec()}
+		"terrain": {}, "objects": {}, "cpu_usec": 0, "slice_start": Time.get_ticks_usec(),
+		"cpu_mark": 0, "decode_mark": _decode_us}
 	_build_job = job
 	var node := await _build_sector(key % 100, key / 100, job)
+	_mark(job, "sector-other")
 	# Admission may change during geometry construction. Stage it using the
 	# latest trigger revision, then publish without another yield.
 	var run: Dictionary = job["objects"]
@@ -652,11 +666,13 @@ func _add_sector(key: int) -> void:
 					break
 				var trigger_id: int = span["trigger"]
 				span["admitted"] = trigger_id < 0 or span["mask"] == _interior.state(trigger_id)
+	_mark(job, "admission")
 	if job["cancelled"]:
 		if is_instance_valid(job["node"]):
 			job["node"].free()
 		_build_job = {}
 		return
+	var commit_started := Time.get_ticks_usec() if stage_timing else 0
 	job["cpu_usec"] += Time.get_ticks_usec() - job["slice_start"]
 	if _stats:
 		print("sector\t%d,%d\t%d quads\t%d tex\t%.1f ms\tcache=%d\tdecode=%d ms/%d imgs" % [
@@ -680,7 +696,27 @@ func _add_sector(key: int) -> void:
 		sector_built.emit(key, node)
 		add_child(node)
 	probe_reloaded += 1
+	if commit_started != 0:
+		_charge("commit", Time.get_ticks_usec() - commit_started)
 	_build_job = {}
+
+
+func _charge(stage: String, usec: int) -> void:
+	stage_usec[stage] = stage_usec.get(stage, 0) + usec
+
+
+## Charges the job's CPU since its previous mark to `stage`; texture decodes
+## inside that span go to `<stage>-image` instead.
+func _mark(job: Dictionary, stage: String) -> void:
+	if not stage_timing:
+		return
+	var now: int = job["cpu_usec"] + Time.get_ticks_usec() - job["slice_start"]
+	var decode: int = _decode_us - job["decode_mark"]
+	_charge(stage, now - job["cpu_mark"] - decode)
+	if decode > 0:
+		_charge(stage + "-image", decode)
+	job["cpu_mark"] = now
+	job["decode_mark"] = _decode_us
 
 
 ## One sector -> one MeshInstance3D with its own Texture2DArray. Returns null if
@@ -914,6 +950,7 @@ func _build_sector(gx: int, gy: int, job: Dictionary) -> MeshInstance3D:
 				for muv: Vector2 in mask_uv:
 					bcus.append_array([muv.x, muv.y, mask_layer, 0.0])
 
+	_mark(job, "cells")
 	if images.is_empty():
 		return null
 
@@ -932,6 +969,7 @@ func _build_sector(gx: int, gy: int, job: Dictionary) -> MeshInstance3D:
 	tex.create_from_images(Sacred.TextureFormat.uniform_layers(images))
 	if not await _build_checkpoint(job):
 		return null
+	_mark(job, "terrain-array")
 
 	var mi := MeshInstance3D.new()
 	job["node"] = mi
@@ -982,6 +1020,7 @@ func _build_sector(gx: int, gy: int, job: Dictionary) -> MeshInstance3D:
 		if quads > 0:
 			mi.set_meta("liquid_reflection_quads" if reflection else "liquid_quads", quads)
 			mi.set_meta("liquid_reflection_materials" if reflection else "liquid_materials", lids)
+	_mark(job, "liquid")
 	mi.set_meta("quads", (idx.size() + bidx.size()) / 6)
 	mi.set_meta("layers", images.size())
 	if _objects:
@@ -1124,6 +1163,7 @@ func _build_objects(cells: PackedByteArray, gx: int, gy: int, job: Dictionary) -
 		if a["cell_order"] != b["cell_order"]:
 			return a["cell_order"] < b["cell_order"]
 		return a["chain_order"] < b["chain_order"])
+	_mark(job, "statics-chain")
 
 	var n: int = objs.size()
 	# Keep these buffers uniquely owned until finished. Fetch/append/store
@@ -1241,6 +1281,7 @@ func _build_objects(cells: PackedByteArray, gx: int, gy: int, job: Dictionary) -
 				obj["mask"], spr["tiles"].size(),
 				(bp.size() - quads_before) / 4, raw_pos.x, raw_pos.y, size])
 
+	_mark(job, "statics-sprites")
 	var root: Node3D
 	if not await _build_checkpoint(job):
 		return null
@@ -1257,6 +1298,7 @@ func _build_objects(cells: PackedByteArray, gx: int, gy: int, job: Dictionary) -
 	run["animation"] = ba
 	run["idx"] = bidx
 	job["objects"] = run
+	_mark(job, "statics-array")
 	if not mark_idx.is_empty():
 		root = Node3D.new()
 		root.name = "Objects"
