@@ -263,6 +263,14 @@ during verification also joins the worker. Gameplay stays paused until the
 initial world frame and restored effects are ready. Headless batch startup
 remains synchronous.
 
+Decoded terrain textures are cached under `user://tex-cache/v3/`, in the
+format they are uploaded in: RGBA4444 for compressed type-4 tiles, RGBA8
+otherwise, with the format recorded in each file's header. Entries are keyed
+by the SHA-256 of the source texture bytes, so replacing an archive at the
+same path does not reuse stale pixels. Truncated, wrong-sized or
+unknown-format entries are discarded and decoded again from the archive.
+Older `v1`/`v2` cache directories are deleted once. These are disposable
+derived files, not bundled game assets.
 
 To inspect an authored native motion rather than choose a clip by name:
 

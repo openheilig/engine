@@ -1680,7 +1680,8 @@ var _tex_hash := HashingContext.new()
 
 ## Decoded tiles are cached by source entry bytes and decoder-cache version,
 ## not just archive path, in the GPU format the decoder returned (RGBA4444 for
-## type 4, RGBA8 otherwise). Inflating a tile costs ~4 ms; reading it ~0.05 ms.
+## type 4, RGBA8 otherwise). Inflating a type-4 tile costs ~0.25 ms (measured,
+## 851 tiles); a cache hit including the SHA-256 ~0.05 ms.
 ## Hash only entries requested for rendering; pass those same bytes to the
 ## decoder instead of reading the archive twice.
 func _image(texid: int) -> Image:
@@ -1694,6 +1695,10 @@ func _image(texid: int) -> Image:
 	var cache_path := ""
 	if _tex_cache_dir == "" and _tex_pak_path != "":
 		_tex_cache_dir = "user://tex-cache/v3/%s" % _tex_pak_path.md5_text()
+		if not DirAccess.dir_exists_absolute(_tex_cache_dir):
+			# Older cache layouts are never read again; drop them once.
+			for old in ["user://tex-cache/v1", "user://tex-cache/v2"]:
+				_remove_tree(old)
 		DirAccess.make_dir_recursive_absolute(_tex_cache_dir)
 	if _tex_cache_dir != "":
 		_tex_hash.start(HashingContext.HASH_SHA256)
@@ -1708,7 +1713,9 @@ func _image(texid: int) -> Image:
 			var pixel_bytes := Sacred.TILE * Sacred.TILE * depth
 			if w == Sacred.TILE and h == Sacred.TILE and depth > 0 \
 					and f.get_length() == 16 + pixel_bytes:
-				img = Image.create_from_data(w, h, false, format, f.get_buffer(pixel_bytes))
+				var data := f.get_buffer(pixel_bytes)
+				if data.size() == pixel_bytes:
+					img = Image.create_from_data(w, h, false, format, data)
 	if img == null:
 		img = Sacred.TextureFormat.decode_texture(_tex_pak, texid, true, source)
 		if img != null and img.get_width() == Sacred.TILE \
@@ -1727,6 +1734,16 @@ func _image(texid: int) -> Image:
 	_evict(_images)
 	_images[texid] = img
 	return img
+
+
+static func _remove_tree(path: String) -> void:
+	if not DirAccess.dir_exists_absolute(path):
+		return
+	for file in DirAccess.get_files_at(path):
+		DirAccess.remove_absolute(path.path_join(file))
+	for dir in DirAccess.get_directories_at(path):
+		_remove_tree(path.path_join(dir))
+	DirAccess.remove_absolute(path)
 
 
 ## Drop the oldest IMAGE_CACHE_EVICT entries once over the cap. Dictionary
