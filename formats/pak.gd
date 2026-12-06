@@ -121,18 +121,21 @@ static func _validate_index(file: FileAccess, extra_magic: String, parsed: Dicti
 		var index := file.get_buffer(entries * Common.PAK_IDX)
 		if index.size() != entries * Common.PAK_IDX:
 			return "truncated PAK index"
+		# One bulk decode per block; u32 fields come back signed, so mask.
+		var ints := index.to_int32_array()
+		var first := count - remaining
 		for i in entries:
-			var record := count - remaining + i
-			var kind := index.decode_u32(i * Common.PAK_IDX)
-			var offset := index.decode_u32(i * Common.PAK_IDX + 4)
-			var size := index.decode_u32(i * Common.PAK_IDX + 8)
+			var record := first + i
+			var j := i * 3
+			var offset := ints[j + 1] & 0xFFFFFFFF
+			var size := ints[j + 2] & 0xFFFFFFFF
 			if offset > length:
 				return "PAK record %d offset exceeds file bounds" % record
 			if size > 0 and offset < index_end:
 				return "PAK record %d overlaps header/index" % record
 			offsets_out[record] = offset
 			sizes_out[record] = size
-			kinds_out[record] = kind
+			kinds_out[record] = ints[j]
 		remaining -= entries
 	var physical := _physical_extents(offsets_out, index_end, length)
 	for i in count:
