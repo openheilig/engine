@@ -3264,7 +3264,7 @@ func _open_native_readers() -> void:
 	_native_weapons = Sacred.Weapons.new(pak_dir.path_join("weapon.pak"))
 	_art_data = CombatArts.new(install)
 	_native_wpmod = Sacred.Wpmod.new(install)
-	_motion_models = Sacred.Models.new(Sacred.Pak.new(pak_dir.path_join("models.pak")))
+	_motion_models = Sacred.Models.shared(pak_dir.path_join("models.pak"))
 	_hand_mode = HandMode.new(_native_weapons)
 	_native_sectors = Sacred.Sectors.new(install)
 	_native_factions = Sacred.Factions.new(install)

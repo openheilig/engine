@@ -87,6 +87,20 @@ var _native_motion_metadata: Dictionary[int, Dictionary] = {}
 var _mesh_root: int
 var _mesh_section: int
 
+## One reader per archive content, as Items.shared: every boot consumer used
+## to open and re-index its own copy. Only the default mesh root is shared;
+## memoised decodes hand each caller a copy, so consumers cannot see edits.
+static var _shared: Dictionary = {}
+
+static func shared(path: String) -> RefCounted:
+	var key := "%s|%s" % [Pak.resolve(path), Pak.content_identity().get("sha256", "")]
+	if not _shared.has(key):
+		var pak := Pak.new(path)
+		if not pak.is_open():
+			return null
+		_shared[key] = new(pak)
+	return _shared[key]
+
 func _init(pak: Pak, mesh_root: int = MAGIC_OFF_MESH) -> void:
 	_pak = pak
 	_mesh_root = mesh_root

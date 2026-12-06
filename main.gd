@@ -1368,16 +1368,16 @@ func _ready() -> void:
 			# (row 616's settle race), so hanging the NPC and creature builds off
 			# _show_player would make them silently absent from exactly the runs
 			# that photograph them.
-			var models_pak := Sacred.Pak.new(install.path_join("pak/models.pak"))
+			var models: Sacred.Models = Sacred.Models.shared(install.path_join("pak/models.pak"))
 			if _show_player:
-				if models_pak.is_open():
+				if models != null:
 					# texture.pak, exactly as the creature and NPC builds below
 					# pass it. Without it PlayerView documents its own result as
 					# "clay", and clay is what the hero was: measured on the same
 					# model, 0 coloured pixels in the world against 1364 once the
 					# pak is passed. Every other rig in the world already got it;
 					# the player was the one rig that did not.
-					_player_view = PlayerView.new(Sacred.Models.new(models_pak), _player_model,
+					_player_view = PlayerView.new(models, _player_model,
 						tex_pak, items.texture_of(_player_type) if items != null else -1)
 					if _player_view.node != null:
 						add_child(_player_view.node)
@@ -1389,8 +1389,8 @@ func _ready() -> void:
 						print("player\tmodel=%s\tindex=%d\tverts=%d\ttris=%d" % [
 							_player_model, _player_view.model_index,
 							_player_view.vertex_count, _player_view.triangle_count])
-						_dress_player(install, Sacred.Models.new(models_pak), items)
-						_animate_hero(Sacred.Models.new(models_pak))
+						_dress_player(install, models, items)
+						_animate_hero(models)
 			var _bt_hud := Time.get_ticks_msec()
 			_build_hud(tex_pak)
 			_build_sector_env(install)
@@ -1403,13 +1403,13 @@ func _ready() -> void:
 			await _loading.step(98, "Scripts")
 			var _bt_cast := Time.get_ticks_msec()
 			if not _restored_on_boot:
-				if _show_creatures and models_pak.is_open():
-					_build_creatures(install, Sacred.Models.new(models_pak), player_cell)
-				if _show_npcs and models_pak.is_open():
-					_build_npcs(install, Sacred.Models.new(models_pak), player_cell)
-				if models_pak.is_open():
-					_build_quest_cast(install, Sacred.Models.new(models_pak), items, tex_pak)
-					_scripted_models = Sacred.Models.new(models_pak)
+				if _show_creatures and models != null:
+					_build_creatures(install, models, player_cell)
+				if _show_npcs and models != null:
+					_build_npcs(install, models, player_cell)
+				if models != null:
+					_build_quest_cast(install, models, items, tex_pak)
+					_scripted_models = models
 					_spawn_sector_views(_registry.ids(), _scripted_models, items, tex_pak)
 			_boot_phase("cast+views", Time.get_ticks_msec() - _bt_cast)
 
@@ -3975,9 +3975,8 @@ func _place_ground_view(id: int, definition: int, tile: Vector2i, ground: Dictio
 		object = null
 	if _shadow_items == null or _tex_pak_ref == null: return
 	if _scripted_models == null:
-		var mpak := Sacred.Pak.new(_install_ref.path_join("pak/models.pak"))
-		if not mpak.is_open(): return
-		_scripted_models = Sacred.Models.new(mpak)
+		_scripted_models = Sacred.Models.shared(_install_ref.path_join("pak/models.pak"))
+		if _scripted_models == null: return
 	var cell := Vector2(tile) + Vector2(0.5,0.5)
 	if ground.has("position"):
 		var raw: Vector3i = ground["position"]
@@ -4136,14 +4135,13 @@ func _advance_scripted_objects() -> void:
 			continue
 		detached_jobs = 0
 		if _scripted_models == null:
-			var pak := Sacred.Pak.new(String(job["install"]).path_join("pak/models.pak"))
-			if not pak.is_open():
+			_scripted_models = Sacred.Models.shared(String(job["install"]).path_join("pak/models.pak"))
+			if _scripted_models == null:
 				push_error("scripted objects: models.pak is unavailable")
 				view.pending_scripted_objects -= 1
 				job["staging"].queue_free()
 				_scripted_object_jobs.pop_front()
 				continue
-			_scripted_models = Sacred.Models.new(pak)
 		var records: Array = job["records"]
 		if job["cursor"] < records.size():
 			var record: Dictionary = records[job["cursor"]]
@@ -7134,9 +7132,7 @@ func _run_sector_scripts(s: Vector2i) -> void:
 	print("sector-script\tsector=%s\tphase=%s\tspawned=%d" % [s, phase, placed.size()])
 	# The process draw pass admits these together with ambient spawns, once.
 	if not placed.is_empty() and _scripted_models == null and _install_ref != "":
-		var mpak := Sacred.Pak.new(_install_ref.path_join("pak/models.pak"))
-		if mpak.is_open():
-			_scripted_models = Sacred.Models.new(mpak)
+		_scripted_models = Sacred.Models.shared(_install_ref.path_join("pak/models.pak"))
 
 
 ## Read only the initial sector's declared bodies. Preparation never executes
@@ -7331,12 +7327,11 @@ func _restore_actor_views() -> void:
 			view.node.queue_free()
 	_scripted_views.clear()
 	if _scripted_models == null:
-		var pak := Sacred.Pak.new(_install_ref.path_join("pak/models.pak"))
-		if not pak.is_open():
+		_scripted_models = Sacred.Models.shared(_install_ref.path_join("pak/models.pak"))
+		if _scripted_models == null:
 			push_error("restored actor views require mounted models")
 			get_tree().quit(1)
 			return
-		_scripted_models = Sacred.Models.new(pak)
 	_spawn_sector_views(_registry.ids(), _scripted_models, _shadow_items, _tex_pak_ref)
 
 
