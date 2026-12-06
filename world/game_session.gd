@@ -3142,7 +3142,7 @@ static func _new_game_candidate(install_path: String, spawn_cell: Vector2,
 	if s.error != "":
 		return s
 	s.start_class = hero.class_dir()
-	s._source_levels = Sacred.SpawnLevels.new(install_path.path_join("bin/addon" if s.campaign == "underworld" else "bin").path_join(s.start_class))
+	s._mount_source_levels()
 	s.hero_base_attributes = hero.attributes_second().duplicate()
 	s.hero_attribute_points = hero.attribute_allocations()
 	s.hero_skills = hero.skills()
@@ -3247,6 +3247,12 @@ func _initialize_default_wear(type: int) -> String:
 			return reason
 	return ""
 
+## Builds the campaign's level bands once; needs start_class, so it is not part
+## of _open_native_readers (which runs before the hero names the class).
+func _mount_source_levels() -> void:
+	if _source_levels == null:
+		_source_levels = Sacred.SpawnLevels.new(install.path_join("bin/addon" if campaign == "underworld" else "bin").path_join(start_class))
+
 func _open_native_readers() -> void:
 	if _native_items != null:
 		return
@@ -3264,7 +3270,6 @@ func _open_native_readers() -> void:
 	_native_factions = Sacred.Factions.new(install)
 	_native_sets = Sacred.Sets.new(install)
 	_native_armour = Sacred.Armour.new(install, _native_items)
-	_source_levels = Sacred.SpawnLevels.new(install.path_join("bin/" + start_class))
 	var source_context := NativeSourceEvents.source_context({"balance": _native_balance}, {"query868": 0})
 	if source_context.has("error"):
 		_source_adapter_error = str(source_context["error"])
@@ -6093,6 +6098,7 @@ func _prepare_companion_recruitment(actor_id: int, type: int) -> Dictionary:
 	var cache: Dictionary = ambient.sectors.get(sector, {})
 	var high := int(cache.get("spawn_level_high", 0))
 	if type == 679 and high <= 0:
+		_mount_source_levels()
 		high = maxi(0,_source_levels.band_at_cell(Movement.native_cell(actor.native_movement.world_position)).y)
 	var cap := _native_balance.i32(2448 + 4 * index) + high
 	var level := mini(cap, maxi(1, int((1.0 + float(_native_balance.i32(4540 + 4 * index) & 0xffffffff) \
@@ -6268,6 +6274,7 @@ func _source_level(entry: Dictionary, draw: Callable) -> Dictionary:
 	if explicit != 0:
 		return {"level": explicit, "default_level": false}
 	var level := hero_level
+	_mount_source_levels()
 	var band := _source_levels.band_at_cell(entry["cell"])
 	var difficulty_index := Sacred.Balance.difficulty_index(ambient.difficulty)
 	if band.x > 0 and band.y > 0:

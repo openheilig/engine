@@ -94,7 +94,14 @@ static func key_of(cx: int, cy: int) -> int:
 	return cx * 1000 + cy
 
 
+## Boot counter (--boot-phases): each build decodes vectoren + funkcode.
+static var builds := 0
+## Directory the bands were read from (bin/<class> or bin/addon/<class>).
+var source_dir := ""
+
 func _init(dir: String) -> void:
+	builds += 1
+	source_dir = dir
 	var vec := Sacred.Vectoren.new(dir)
 	if not vec.found:
 		push_warning("SpawnLevels: vectoren.bin did not decode in %s" % dir)

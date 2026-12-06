@@ -1478,6 +1478,7 @@ func _ready() -> void:
 			print("boot-counter\tpak-reads\t%d" % Sacred.Pak.read_calls)
 			print("boot-counter\tpak-read-bytes\t%d" % Sacred.Pak.read_bytes)
 			print("boot-counter\titems-builds\t%d" % Sacred.Items.builds)
+			print("boot-counter\tspawn-levels-builds\t%d" % Sacred.SpawnLevels.builds)
 		# Started here, not in _ready: loading and sector building happen before
 		# this point, so a window opened earlier measures the load phase and can
 		# close before a driven timeline issues its first step.
