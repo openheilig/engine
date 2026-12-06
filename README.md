@@ -22,6 +22,12 @@ through the volcano and toward Fingoniel. See the [development status](docs/deve
 for the observed routes and the [parity ledger](docs/parity-ledger.md) for the
 remaining comparisons. The gallery shows the November 28 builds.
 
+**PS Vita experiment (December 6, 2026).** A patched Vita3K build reached the
+Seraphim opening dialogue and HUD. The chapel and character models remain
+unrendered because the Vita renderer lacks the required shader and offscreen
+3D support. The builds and evidence are archived privately. Vita work is
+parked, and physical hardware testing remains open.
+
 ## Screenshots
 
 Actual OpenHeilig frames captured with Godot 4.7.2 and an owned Sacred Gold
