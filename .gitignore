@@ -45,6 +45,8 @@
 !tools/checks_runner.py
 !tools/graphical_child.py
 !tools/test_checks_runner.py
+# Authored boot-time harness; its runs stay in private temporary directories.
+!tools/boot_bench.py
 # Verification claims and their reviewed negative controls, not raw game logs.
 !/verify/ledger.tsv
 !/verify/history.tsv

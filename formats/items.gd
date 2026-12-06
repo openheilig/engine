@@ -152,7 +152,25 @@ var _source_name_problem := ""
 var _draw_flags: PackedInt32Array = PackedInt32Array()
 var _weapons: Weapons
 
+## Boot counter (--boot-phases): each build decodes all 32 768 records.
+static var builds := 0
+## One decoded table per resolved archive and content identity. A build
+## decodes every record in GDScript (~130 ms) and boot asked for five. The
+## table is read-only to callers except bind_creatures(), which is idempotent
+## for one install (creature rows come from that install's creature.pak).
+static var _shared: Dictionary = {}
+
+static func shared(path: String) -> RefCounted:
+	var key := "%s|%s" % [Pak.resolve(path), Pak.content_identity().get("sha256", "")]
+	if not _shared.has(key):
+		var pak := Pak.new(path)
+		if not pak.is_open():
+			return null
+		_shared[key] = new(pak)
+	return _shared[key]
+
 func _init(pak: Pak) -> void:
+	builds += 1
 	var definitions: Array[PackedByteArray] = []
 	definitions.resize(pak.count())
 	for i in pak.count():

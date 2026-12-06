@@ -203,6 +203,7 @@ func _init(archive_path: String, member_offset: int = 0, member_length: int = -1
 	var bounded := member_length != -1 or member_offset != 0
 	path = archive_path if bounded else resolve(archive_path)
 	from_mod = not bounded and _profile != null and _profile.is_mod_archive(archive_path)
+	opens += 1
 	_f = FileAccess.open(path, FileAccess.READ)
 	if _f == null:
 		push_error("Pak: cannot open %s (%s)" % [path, error_string(FileAccess.get_open_error())])
@@ -247,6 +248,7 @@ func _entry(i: int) -> Dictionary:
 	if not _lazy:
 		return {"kind": kinds[i], "offset": offsets[i], "size": sizes[i]}
 	_f.seek(_base + Common.PAK_HDR + i * Common.PAK_IDX)
+	read_calls += 1
 	var raw := _f.get_buffer(Common.PAK_IDX)
 	if raw.size() != Common.PAK_IDX:
 		push_error("Pak: truncated lazy record %d in %s" % [i, path])
@@ -268,6 +270,10 @@ func _entry(i: int) -> Dictionary:
 ## FileAccess, so the difference against a phase total is decode plus logic.
 static var read_bytes := 0
 static var read_usec := 0
+## Deterministic boot counters (--boot-phases): wall clock varies about +-1 s
+## run to run, these do not, so duplicate readers show up as exact numbers.
+static var read_calls := 0
+static var opens := 0
 
 
 static func reset_read_accounting() -> void:
@@ -293,6 +299,7 @@ func blob(i: int, extra: int = 0) -> PackedByteArray:
 		var _lout := _f.get_buffer(lazy_length)
 		read_usec += Time.get_ticks_usec() - _lt
 		read_bytes += _lout.size()
+		read_calls += 1
 		return _lout
 	var metadata_size := _magic == "TEX" or (_magic == "MDL" and kinds[i] == 64)
 	var length := _physical_sizes[i] if metadata_size else sizes[i] + extra
@@ -304,6 +311,7 @@ func blob(i: int, extra: int = 0) -> PackedByteArray:
 	var _out := _f.get_buffer(length)
 	read_usec += Time.get_ticks_usec() - _t
 	read_bytes += _out.size()
+	read_calls += 1
 	return _out
 
 ## Optional bounded fast path for adjacent ordinary records. Empty means
@@ -346,6 +354,7 @@ func read_at(off: int, n: int) -> PackedByteArray:
 	var _out := _f.get_buffer(n)
 	read_usec += Time.get_ticks_usec() - _t
 	read_bytes += _out.size()
+	read_calls += 1
 	return _out
 
 func entry_offset(i: int) -> int:

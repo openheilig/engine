@@ -52,7 +52,7 @@ func _prepare_visible_figures() -> void:
 func mount(install: String, textures: Sacred.Pak) -> void:
 	_textures = textures
 	_models = Sacred.Models.new(Sacred.Pak.new(install.path_join("pak/models.pak")))
-	_items = Sacred.Items.new(Sacred.Pak.new(install.path_join("pak/items.pak")))
+	_items = Sacred.Items.shared(install.path_join("pak/items.pak"))
 	_weapons = Sacred.Weapons.new(install.path_join("pak/weapon.pak"))
 	_armour = Sacred.Armour.new(install, _items)
 

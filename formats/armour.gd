@@ -53,7 +53,7 @@ var _ambiguous_record_keys: Dictionary[int, bool] = {}
 var _items: Items
 
 func _init(install: String, items: Items = null) -> void:
-	_items = items if items != null else Items.new(Pak.new(install.path_join("pak/items.pak")))
+	_items = items if items != null else Items.shared(install.path_join("pak/items.pak"))
 	var raw := FileAccess.get_file_as_bytes(Pak.resolve(install.path_join("bin/rust.bin")))
 	if raw.size() < 4 or raw.size() % 4 != 0:
 		push_warning("Armour: bin/rust.bin missing or not u32-aligned under %s" % install)

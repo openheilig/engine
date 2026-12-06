@@ -163,7 +163,7 @@ func _init(path: String, definitions: RefCounted = null) -> void:
 		if install.is_empty():
 			_refuse("item definition table unavailable for native subclass framing")
 			return
-		definitions = Sacred.Items.new(Sacred.Pak.new(install.path_join("pak/items.pak")))
+		definitions = Sacred.Items.shared(install.path_join("pak/items.pak"))
 	if not _read_items(pax, definitions):
 		return
 	var joined := decode_worn_references(c, _items)

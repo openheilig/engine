@@ -3251,7 +3251,7 @@ func _open_native_readers() -> void:
 	if _native_items != null:
 		return
 	var pak_dir := install.path_join("pak")
-	_native_items = Sacred.Items.new(Sacred.Pak.new(pak_dir.path_join("items.pak")))
+	_native_items = Sacred.Items.shared(pak_dir.path_join("items.pak"))
 	_native_creatures = Sacred.Creatures.new(pak_dir)
 	_native_items.bind_creatures(_native_creatures)
 	_native_balance = Sacred.Balance.new(install)
@@ -5683,7 +5683,7 @@ func _restore_motion(incoming: Dictionary, state: Dictionary) -> Variant:
 ## tiles > 0, the same derivation main.gd's default path uses (transcribed
 ## here so renderless sessions match the rendered path exactly).
 static func _hero_record_id(install_path: String) -> int:
-	var items := Sacred.Items.new(Sacred.Pak.new(install_path.path_join("pak/items.pak")))
+	var items: Sacred.Items = Sacred.Items.shared(install_path.path_join("pak/items.pak"))
 	var mixed := Sacred.Mixed.new(Sacred.Pak.new(install_path.path_join("pak/mixed.pak")))
 	var records := RecordStore.new(items, mixed)
 	var source := 1

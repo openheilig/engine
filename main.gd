@@ -707,10 +707,7 @@ func _ready() -> void:
 	var mixed_pak := Sacred.Pak.new(install.path_join("pak/mixed.pak"))
 	if mixed_pak.is_open():
 		mixed = Sacred.Mixed.new(mixed_pak)
-	var items: Sacred.Items
-	var items_pak := Sacred.Pak.new(install.path_join("pak/items.pak"))
-	if items_pak.is_open():
-		items = Sacred.Items.new(items_pak)
+	var items: Sacred.Items = Sacred.Items.shared(install.path_join("pak/items.pak"))
 	_shadow_items = items
 	var _bt := Time.get_ticks_msec()
 	_shadow_creatures = Sacred.Creatures.new(install.path_join("pak"))
@@ -1477,6 +1474,10 @@ func _ready() -> void:
 		# Wall clock to the settled world: the loading/prefetch budget F3 asks about.
 		if _boot_phases:
 			print("settled-ms=%d" % Time.get_ticks_msec())
+			print("boot-counter\tpak-opens\t%d" % Sacred.Pak.opens)
+			print("boot-counter\tpak-reads\t%d" % Sacred.Pak.read_calls)
+			print("boot-counter\tpak-read-bytes\t%d" % Sacred.Pak.read_bytes)
+			print("boot-counter\titems-builds\t%d" % Sacred.Items.builds)
 		# Started here, not in _ready: loading and sector building happen before
 		# this point, so a window opened earlier measures the load phase and can
 		# close before a driven timeline issues its first step.
@@ -5947,7 +5948,7 @@ const CREATURE_SPREAD := 4.0
 func _build_creatures(install: String, models: Sacred.Models, player_cell: Vector2) -> void:
 	var tex_pak := Sacred.Pak.new(install.path_join("pak/texture.pak"))
 	var funk := Sacred.Funk.new(install.path_join("bin/type_npc_seraphim"))
-	var items := Sacred.Items.new(Sacred.Pak.new(install.path_join("pak/items.pak")))
+	var items: Sacred.Items = Sacred.Items.shared(install.path_join("pak/items.pak"))
 	var gx := int(player_cell.x) / SECT
 	var gy := int(player_cell.y) / SECT
 	# --creatures-only=PREFIX keeps only the rolled creatures whose mesh name
@@ -6125,7 +6126,7 @@ func _build_npcs(install: String, models: Sacred.Models, player_cell: Vector2) -
 	if sc.npcs.is_empty():
 		printerr("npcs\tstartcode.bin decoded no NPC records under %s" % install)
 		return
-	var items := Sacred.Items.new(Sacred.Pak.new(install.path_join("pak/items.pak")))
+	var items: Sacred.Items = Sacred.Items.shared(install.path_join("pak/items.pak"))
 
 	# Nearest first, so a cap truncates the far edge of the crowd rather than an
 	# arbitrary slice of it -- and so whatever gets dropped is reportable rather
