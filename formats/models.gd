@@ -865,37 +865,61 @@ func _decode_mesh_arrays(entry: int) -> Dictionary:
 		# never merged -- their bone weights are keyed on the position index
 		# and need not agree. Measured to cost nothing here: both keys give
 		# 609/279/307.
+		var pos_src := buf.slice(v_off, v_off + n_pos * VEC3_STRIDE).to_vector3_array()
+		var nrm_src := buf.slice(n_off, n_off + n_nrm * VEC3_STRIDE).to_vector3_array()
+		var tris := buf.slice(t_off, t_off + n_face * TRI_STRIDE).to_int32_array()
+		# Weld ids stand in for bit patterns in the key: every normal (and,
+		# lazily, every UV entry) maps to the first index carrying its exact
+		# bits, so two ids are equal exactly when the bit patterns are.
+		var nrm_bits := buf.slice(n_off, n_off + n_nrm * VEC3_STRIDE).to_int32_array()
+		var nrm_id := PackedInt32Array()
+		nrm_id.resize(n_nrm)
+		var nrm_seen := {}
+		for q in n_nrm:
+			var bits := Vector3i(nrm_bits[q * 3], nrm_bits[q * 3 + 1], nrm_bits[q * 3 + 2])
+			var id: int = nrm_seen.get(bits, q)
+			if id == q:
+				nrm_seen[bits] = q
+			nrm_id[q] = id
+		var uv_id := PackedInt32Array()
+		uv_id.resize(uv_offsets.size())
+		uv_id.fill(-1)
+		var uv_seen := {}
 		var tuple_to_vertex := {}
 		for fi in n_face:
-			var ro := t_off + fi * TRI_STRIDE
+			var ro := fi * 6
 			var fuv: PackedInt32Array = face_uv[mo][fi] if face_uv[mo][fi] != null else PackedInt32Array()
 			for corner in 3:
-				var p := buf.decode_s32(ro + corner * 4)
-				var q := buf.decode_s32(ro + 12 + corner * 4)
+				var p := tris[ro + corner]
+				var q := tris[ro + 3 + corner]
 				if p < 0 or p >= n_pos or q < 0 or q >= n_nrm:
 					push_error("Models.mesh_arrays: entry %d face %d references position %d of %d / normal %d of %d" % [entry, fi, p, n_pos, q, n_nrm])
 					return {}
-				var no := n_off + q * VEC3_STRIDE
 				# -1 marks "this corner has no UV". It is a distinct key
 				# value, so an unclaimed corner never silently welds onto a
 				# textured one; it also trips uv_complete, which suppresses
 				# the whole UV array rather than shipping a zero-filled one.
 				var uo := -1
+				var uid := -1
 				if fuv.size() == 3 and fuv[corner] >= 0 and fuv[corner] < uv_offsets.size():
-					uo = uv_offsets[fuv[corner]]
+					var u := fuv[corner]
+					uo = uv_offsets[u]
+					uid = uv_id[u]
+					if uid < 0:
+						var ubits := Vector2i(buf.decode_s32(uo), buf.decode_s32(uo + 4))
+						uid = uv_seen.get(ubits, u)
+						if uid == u:
+							uv_seen[ubits] = u
+						uv_id[u] = uid
 				else:
 					uv_complete = false
-				var key := "%d|%d,%d,%d|%d,%d" % [
-					p, buf.decode_u32(no), buf.decode_u32(no + 4), buf.decode_u32(no + 8),
-					-1 if uo < 0 else buf.decode_u32(uo),
-					-1 if uo < 0 else buf.decode_u32(uo + 4)]
+				var key := Vector3i(p, nrm_id[q], uid)
 				var vi: int = tuple_to_vertex.get(key, -1)
 				if vi == -1:
 					vi = positions.size()
 					tuple_to_vertex[key] = vi
-					var po := v_off + p * VEC3_STRIDE
-					positions.append(Vector3(buf.decode_float(po), buf.decode_float(po + 4), buf.decode_float(po + 8)))
-					normals.append(Vector3(buf.decode_float(no), buf.decode_float(no + 4), buf.decode_float(no + 8)))
+					positions.append(pos_src[p])
+					normals.append(nrm_src[q])
 					uvs.append(Vector2(0.0, 0.0) if uo < 0 else Vector2(buf.decode_float(uo), buf.decode_float(uo + 4)))
 					vertex_source.append(p)
 					vertex_mesh.append(meshes)
@@ -2402,33 +2426,21 @@ func _clip_ordinary_record(entry: int, buf: PackedByteArray, dir: Array[Dictiona
 		return {}
 
 	var p := off + ANIM_RECORD_HEADER
-	var times_pos := PackedFloat32Array()
-	times_pos.resize(nt)
-	for i in nt:
-		times_pos[i] = buf.decode_float(p + i * 4)
+	var times_pos := buf.slice(p, p + nt * 4).to_float32_array()
 	p += nt * 4
-	var times_rot := PackedFloat32Array()
-	times_rot.resize(nq)
-	for i in nq:
-		times_rot[i] = buf.decode_float(p + i * 4)
+	var times_rot := buf.slice(p, p + nq * 4).to_float32_array()
 	p += nq * 4
-	var times_other := PackedFloat32Array()
-	times_other.resize(nu)
-	for i in nu:
-		times_other[i] = buf.decode_float(p + i * 4)
+	var times_other := buf.slice(p, p + nu * 4).to_float32_array()
 	p += nu * 4
 
-	var positions := PackedVector3Array()
-	positions.resize(nt)
-	for i in nt:
-		positions[i] = Vector3(buf.decode_float(p + i * 12), buf.decode_float(p + i * 12 + 4), buf.decode_float(p + i * 12 + 8))
+	var positions := buf.slice(p, p + nt * 12).to_vector3_array()
 	p += nt * 12
 
+	var rf := buf.slice(p, p + nq * 16).to_float32_array()
 	var rotations: Array[Quaternion] = []
 	rotations.resize(nq)
 	for i in nq:
-		var q := Quaternion(buf.decode_float(p + i * 16), buf.decode_float(p + i * 16 + 4),
-			buf.decode_float(p + i * 16 + 8), buf.decode_float(p + i * 16 + 12))
+		var q := Quaternion(rf[i * 4], rf[i * 4 + 1], rf[i * 4 + 2], rf[i * 4 + 3])
 		var qlen := sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
 		if is_nan(qlen) or qlen < ANIM_QUAT_MIN:
 			push_error("Models.clip: entry %d record %d rotation %d cannot be normalized (|q|=%f)" % [
@@ -2442,15 +2454,11 @@ func _clip_ordinary_record(entry: int, buf: PackedByteArray, dir: Array[Dictiona
 	# Full row-major scale/shear matrices. Small and negative determinants are
 	# valid (authored scale/reflection), not evidence of a misaligned payload.
 	# ModelView preserves all nine elements when composing its affine palette.
+	var of := buf.slice(p, p + nu * 36).to_float32_array()
 	var others: Array[PackedFloat32Array] = []
 	others.resize(nu)
 	for i in nu:
-		var o := p + i * 36
-		var f := PackedFloat32Array()
-		f.resize(9)
-		for k in 9:
-			f[k] = buf.decode_float(o + k * 4)
-		others[i] = f
+		others[i] = of.slice(i * 9, i * 9 + 9)
 	return {
 		"id": rid, "times_pos": times_pos, "times_rot": times_rot,
 		"times_other": times_other, "positions": positions,
@@ -2484,30 +2492,27 @@ func _clip_sampled_record(entry: int, buf: PackedByteArray, dir: Array[Dictionar
 	positions.resize(n)
 	rotations.resize(n)
 	others.resize(n)
+	var kf := buf.slice(off + ANIM_SAMPLED_HEADER, off + ANIM_SAMPLED_HEADER + n * ANIM_SAMPLED_KEY).to_float32_array()
+	const KF := ANIM_SAMPLED_KEY / 4
 	var prev := -INF
 	for i in n:
-		var o := off + ANIM_SAMPLED_HEADER + i * ANIM_SAMPLED_KEY
-		var t := buf.decode_float(o)
+		var b := i * KF
+		var t := kf[b]
 		if is_nan(t) or t < prev:
 			push_error("Models.clip: entry %d sampled record %d time %d is %f, not ascending" % [
 				entry, ridx, i, t])
 			return {}
 		prev = t
 		times[i] = t
-		positions[i] = Vector3(buf.decode_float(o + 4), buf.decode_float(o + 8), buf.decode_float(o + 12))
-		var q := Quaternion(buf.decode_float(o + 16), buf.decode_float(o + 20),
-			buf.decode_float(o + 24), buf.decode_float(o + 28))
+		positions[i] = Vector3(kf[b + 1], kf[b + 2], kf[b + 3])
+		var q := Quaternion(kf[b + 4], kf[b + 5], kf[b + 6], kf[b + 7])
 		var ql := sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
 		if is_nan(ql) or ql < ANIM_QUAT_MIN:
 			push_error("Models.clip: entry %d sampled record %d rotation %d cannot be normalized (|q|=%f)" % [
 				entry, ridx, i, ql])
 			return {}
 		rotations[i] = q / ql
-		var f := PackedFloat32Array()
-		f.resize(9)
-		for k in 9:
-			f[k] = buf.decode_float(o + 32 + k * 4)
-		others[i] = f
+		others[i] = kf.slice(b + 8, b + KF)
 	return {"id": buf.decode_u32(off), "times_pos": times, "times_rot": times,
 		"times_other": times, "positions": positions, "rotations": rotations,
 		"others": others,
