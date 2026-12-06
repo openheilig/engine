@@ -641,7 +641,9 @@ func _ready() -> void:
 	# quantity from settled-ms, which is when the world is ready.
 	if _boot_phases:
 		print("to-first-ui-ms=%d" % Time.get_ticks_msec())
-	var profile = await loading.prepare(install, mod_roots)
+	# The bar advances with the bytes hashed, up to retail's 50 below.
+	var profile = await loading.prepare(install, mod_roots,
+		func(share: float) -> void: _loading.direct(50.0 * share, ""))
 	loading.queue_free()
 	if not is_inside_tree():
 		return

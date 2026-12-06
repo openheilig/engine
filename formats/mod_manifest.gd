@@ -19,6 +19,7 @@ extends RefCounted
 ## changing content requires restart/recomposition, not live file hot-reloading.
 
 const Pak := preload("res://formats/pak.gd")
+const Progress := preload("res://formats/progress.gd")
 const MANIFEST := "mod.json"
 const SCHEMA := 1
 const POLICY := "whole-file-data-v1"
@@ -54,13 +55,16 @@ var _identity: Dictionary = {}
 var _cache: Dictionary = {}
 var _cache_path := ""
 var _cache_dirty := false
+var _progress: Progress
 
 ## Construct completely before Pak.configure_profile() or gameplay readers.
 ## Call through preload("res://formats/mod_manifest.gd").new(install, roots);
 ## fresh headless starts must not depend on an editor-generated class cache.
 ## package_roots is the explicit enabled selection, not a directory search path.
-func _init(install_path: String, package_roots: Array = []) -> void:
+## progress, when given, counts the bytes still to hash and those hashed so far.
+func _init(install_path: String, package_roots: Array = [], progress: Progress = null) -> void:
 	var p := self
+	p._progress = progress
 	if install_path.is_empty():
 		p._errors.append("install root is empty")
 		return
@@ -385,10 +389,15 @@ func _fingerprint_all(entries: Array) -> Array[Dictionary]:
 		out.append(entry)
 	if sources.is_empty():
 		return out
+	if _progress != null:
+		var bytes := 0
+		for source in sources:
+			bytes += FileAccess.get_size(source)
+		_progress.grow(sources.size(), bytes)
 	var hashed: Array = []
 	hashed.resize(sources.size())
 	WorkerThreadPool.wait_for_group_task_completion(WorkerThreadPool.add_group_task(
-		_hash_file.bind(sources, hashed), sources.size(), -1, true, "profile fingerprint"))
+		_hash_file.bind(sources, hashed, _progress), sources.size(), -1, true, "profile fingerprint"))
 	# Entries arrive sorted, so index order is the serial error order.
 	for k in sources.size():
 		var result: Dictionary = hashed[k]
@@ -405,8 +414,8 @@ func _fingerprint_all(entries: Array) -> Array[Dictionary]:
 	return out
 
 ## Worker body: writes only its own preallocated slot (element writes are
-## thread-safe in GDScript; resizing is not).
-static func _hash_file(k: int, sources: PackedStringArray, results: Array) -> void:
+## thread-safe in GDScript; resizing is not) and advances progress per chunk.
+static func _hash_file(k: int, sources: PackedStringArray, results: Array, progress: Progress) -> void:
 	var source := sources[k]
 	var f := FileAccess.open(source, FileAccess.READ)
 	if f == null:
@@ -424,6 +433,8 @@ static func _hash_file(k: int, sources: PackedStringArray, results: Array) -> vo
 			return
 		context.update(chunk)
 		remaining -= chunk.size()
+		if progress != null:
+			progress.advance(1 if remaining == 0 else 0, chunk.size())
 	if f.get_length() != length:
 		results[k] = {"error": "content length changed while hashing: %s" % source}
 		f.close()
