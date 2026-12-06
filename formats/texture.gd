@@ -285,12 +285,23 @@ static func _stems(pak: Pak) -> Dictionary:
 	return out
 
 ## Lowest entry index whose NUL-terminated name equals `name` byte-for-byte
-## (case-sensitive, full name with extension) -- the cursor lookup. The _stems
-## pass caches both indexes in the pak meta; a cold pak pays the one-time
-## index build here, which the boot's later model-texture lookups reuse.
+## (case-sensitive, full name with extension) -- the cursor lookup. Reads the
+## index the _stems pass caches in the pak meta; a cold pak pays the same
+## ascending scan as before instead of a full index build.
 static func find_exact(pak: Pak, name: String) -> int:
-	_stems(pak)
-	return pak.get_meta(&"texture_exact_names").get(name, -1)
+	if pak.has_meta(&"texture_exact_names"):
+		return pak.get_meta(&"texture_exact_names").get(name, -1)
+	var want := name.to_ascii_buffer()
+	var n := want.size()
+	if n <= 0 or n >= 32:
+		return -1
+	for i in pak.count():
+		var raw := pak.read_at(pak.entry_offset(i), 32)
+		if raw.size() < n + 1 or raw[n] != 0:
+			continue
+		if raw.slice(0, n) == want:
+			return i
+	return -1
 
 ## texture.pak id for a .GRN texture name, or -1. `name` is taken verbatim
 ## from Models.texture_names(), backslashes and drive letter included.

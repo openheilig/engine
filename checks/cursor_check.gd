@@ -44,8 +44,7 @@ func _init() -> void:
 		"clearing carried state restores the unshifted pointer")
 	# The exact-name index must agree with the old ascending byte scan, cold
 	# and warm, for a known name and one that occurs twice (found here, never
-	# hard-coded). Cold means a fresh pak: find_exact builds the index there;
-	# the check's own pak is warm -- select() already ran the stem pass.
+	# hard-coded). The check's pak is still cold: select() only ran the scan.
 	var reference := func(nm: String) -> int:
 		var want := nm.to_ascii_buffer()
 		var n := want.size()
@@ -73,12 +72,12 @@ func _init() -> void:
 			break
 		seen[nm] = true
 	expect(not dup.is_empty(), "texture.pak retains a duplicated exact name for the index check")
-	var cold := Sacred.Pak.new(install.path_join("pak/texture.pak"))
 	for nm: String in [Cursor.MAIN, dup]:
 		var want_id: int = reference.call(nm)
 		expect(want_id >= 0, "the ascending byte scan finds %s" % nm)
-		expect(Sacred.TextureFormat.find_exact(cold, nm) == want_id,
+		expect(Sacred.TextureFormat.find_exact(pak, nm) == want_id,
 			"find_exact matches the ascending byte scan on a cold pak: %s" % nm)
+		Sacred.TextureFormat._stems(pak)
 		expect(Sacred.TextureFormat.find_exact(pak, nm) == want_id,
 			"the cached exact-name index matches the ascending byte scan: %s" % nm)
 		expect(Cursor.find_named(pak, nm) == want_id,
