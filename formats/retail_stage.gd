@@ -150,14 +150,21 @@ static func listed(path: String, directory: bool) -> bool:
 ## an Android tree by the caller (listed_rows, filtered by listed()). Identical
 ## content publishes the same retail-<digest> root either way. progress is
 ## written from this thread; cancelled is polled per directory and per chunk.
+## documents maps relative paths to plain document URIs the caller listed:
+## Godot resolves every "treeUri#rel" by walking the tree one findFile per
+## segment (seconds per small file), so those are opened directly instead and
+## "treeUri#rel" stays the fallback for a path without one.
 static func import_tree(source: String, destination: String, cancelled := Callable(),
-		progress: Progress = null, listed_rows: Array = []) -> Dictionary:
+		progress: Progress = null, listed_rows: Array = [], documents: Dictionary = {}) -> Dictionary:
 	if progress == null: progress = Progress.new()
 	if source.is_empty() or source.contains("#"):
 		return _error("Select a retail directory")
 	var document: Variant = null
 	var rows := listed_rows
-	var manifest := FileAccess.open(_source_path(source, MANIFEST), FileAccess.READ)
+	# A listing that saw no manifest needs no tree lookup to confirm it.
+	var manifest: FileAccess = null
+	if documents.is_empty() or documents.has(MANIFEST):
+		manifest = FileAccess.open(documents.get(MANIFEST, _source_path(source, MANIFEST)), FileAccess.READ)
 	var hashed := manifest != null
 	if hashed:
 		var length := manifest.get_length()
@@ -196,7 +203,7 @@ static func import_tree(source: String, destination: String, cancelled := Callab
 	for row: Array in admitted["files"]:
 		progress.advance(0, 0, row[0])
 		var target := incoming.path_join(row[0])
-		var copied := _copy(_source_path(source, row[0]), target, row[1], cancelled, progress)
+		var copied := _copy(documents.get(row[0], _source_path(source, row[0])), target, row[1], cancelled, progress)
 		progress.advance(1, 0)
 		if not copied["ok"]:
 			problem = copied["error"]

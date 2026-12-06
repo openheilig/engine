@@ -93,6 +93,24 @@ func _check_listed_import(scratch: String, install: String) -> void:
 		and FileAccess.get_file_as_string(retried["path"].path_join("pak/tiles.pak")) == "revised terrain" \
 		and FileAccess.get_file_as_string(published.path_join("pak/tiles.pak")) == "terrain",
 		"a retry after cancelling publishes beside the previous root")
+	# Android passes each listed file's document URI; copies must open those,
+	# never resolve source#path. Here the source copy of every file is gone.
+	var listing: Array = []
+	expect(Stage._list_local(source, "", listing, Progress.new(), Callable()).is_empty(), "the source lists")
+	var mirror := scratch.path_join("documents")
+	var documents := {}
+	for row: Array in listing:
+		var moved := mirror.path_join(str(documents.size()))
+		_write(moved, FileAccess.get_file_as_bytes(source.path_join(row[0])))
+		documents[row[0]] = moved
+	DirAccess.rename_absolute(source, source + "-moved")
+	var direct: Dictionary = Stage.import_tree(source, destination, Callable(), null, listing, documents)
+	expect(direct["ok"] and direct["path"] == retried["path"],
+		"listed document URIs are copied directly and name the same root: %s" % direct)
+	_write(mirror.path_join("manifest"), JSON.stringify({"schema": 1, "files": rows}).to_utf8_buffer())
+	var by_manifest: Dictionary = Stage.import_tree(source, destination, Callable(), null, listing, {Stage.MANIFEST: mirror.path_join("manifest")})
+	expect(by_manifest["ok"] and by_manifest["path"] == published, "a listed manifest document is read directly")
+	DirAccess.rename_absolute(source + "-moved", source)
 
 	var incomplete := scratch.path_join("no-engine")
 	for path: String in ["pak/tiles.pak", "world/sectors.wldx"]:

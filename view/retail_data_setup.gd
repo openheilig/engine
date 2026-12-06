@@ -153,7 +153,7 @@ func _picked(ok: bool, paths: PackedStringArray, _filter: int) -> void:
 		_retry(listing["error"])
 		return
 	_worker = Thread.new()
-	var error := _worker.start(_copy.bind(paths[0], ProjectSettings.globalize_path(Stage.APP_INSTALLS), listing["rows"]))
+	var error := _worker.start(_copy.bind(paths[0], ProjectSettings.globalize_path(Stage.APP_INSTALLS), listing))
 	if error != OK:
 		_worker = null
 		_retry("Could not start the import.")
@@ -191,13 +191,14 @@ func _use_install(path: String) -> void:
 	finished.emit(path)
 
 
-func _copy(uri: String, destination: String, rows: Array) -> Dictionary:
-	return Stage.import_tree(uri, destination, _is_stopped, _progress, rows)
+func _copy(uri: String, destination: String, listing: Dictionary) -> Dictionary:
+	return Stage.import_tree(uri, destination, _is_stopped, _progress, listing["rows"], listing["documents"])
 
 
 ## SAF trees have no DirAccess: DocumentsContract lists one directory per frame
-## on the main thread, through Stage.listed(). A top-level manifest ends the
-## listing with no rows so import_tree() reads the manifest instead.
+## on the main thread, through Stage.listed(), with no per-file findFile. Each
+## kept file (and a top-level manifest) also records its plain document URI,
+## which import_tree() opens instead of resolving "treeUri#path".
 func _list_tree(uri: String) -> Dictionary:
 	var runtime := Engine.get_singleton("AndroidRuntime")
 	var java := Engine.get_singleton("JavaClassWrapper")
@@ -212,6 +213,7 @@ func _list_tree(uri: String) -> Dictionary:
 	if resolver == null or tree == null: return failed
 	var pending: Array[Array] = [["", contract.call("getTreeDocumentId", tree)]]
 	var rows: Array = []
+	var documents := {}
 	while not pending.is_empty() and rows.size() <= Stage.MAX_FILES:
 		if _is_stopped(): return {"ok": false, "error": "Import cancelled"}
 		var folder: Array = pending.pop_back()
@@ -224,20 +226,22 @@ func _list_tree(uri: String) -> Dictionary:
 			var name: String = cursor.call("getString", 1)
 			var path: String = name if String(folder[0]).is_empty() else String(folder[0]) + "/" + name
 			var directory: bool = cursor.call("getString", 2) == DIRECTORY_MIME
-			if path == Stage.MANIFEST and not directory:
-				cursor.call("close")
-				return {"ok": true, "rows": []}
-			if not Stage.listed(path, directory): continue
+			var manifest := path == Stage.MANIFEST and not directory
+			if not manifest and not Stage.listed(path, directory): continue
+			var id: String = cursor.call("getString", 0)
 			if directory:
-				pending.append([path, cursor.call("getString", 0)])
-			else:
+				pending.append([path, id])
+				continue
+			var file: Object = contract.call("buildDocumentUriUsingTree", tree, id)
+			if file != null: documents[path] = file.call("toString")
+			if not manifest:
 				rows.append([path, int(cursor.call("getLong", 3))])
 				_progress.advance(1, 0, path)
 		cursor.call("close")
 		_show()
 		await get_tree().process_frame
 		if not is_inside_tree(): return failed
-	return {"ok": true, "rows": rows}
+	return {"ok": true, "rows": rows, "documents": documents}
 
 
 ## Progress line, e.g. "Copying 812.0 MiB of 1.79 GiB (412/934) — pak/texture.pak".
