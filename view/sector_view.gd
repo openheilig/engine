@@ -124,6 +124,11 @@ var _settle_mode := false
 var stage_timing := false:
 	set(on):
 		stage_timing = on
+		# Turning on mid-build: start the job's marks now so earlier CPU is not
+		# charged to its first stage.
+		if on and not _build_job.is_empty():
+			_build_job["cpu_mark"] = _build_job["cpu_usec"] + Time.get_ticks_usec() - _build_job["slice_start"]
+			_build_job["decode_mark"] = _decode_us
 		_floor_view.stage_timing = on
 		_floor_view.stage_usec = stage_usec
 var stage_usec: Dictionary[String, int] = {}
