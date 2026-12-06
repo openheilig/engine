@@ -4,7 +4,6 @@ extends CanvasLayer
 ## Held images replace the world pointer; admission glow never applies to them.
 const MAIN := "MOUSE_MAIN.TGA"
 const NAME := MAIN
-const NAME_FIELD := 32
 const SIZE := 32
 const OFFSETS := {"MOUSE_DIRNW.TGA": Vector2(0, 0), "MOUSE_DIRN.TGA": Vector2(-16, 0),
 	"MOUSE_DIRNE.TGA": Vector2(-32, 0), "MOUSE_DIRW.TGA": Vector2(0, -16),
@@ -178,15 +177,7 @@ static func clear() -> void:
 	Input.set_custom_mouse_cursor(null, Input.CURSOR_ARROW)
 
 
+## The exact-name index TextureFormat builds with its stem pass answers this
+## (lowest index, byte-exact); a cold pak falls back to the same scan.
 static func find_named(pak: Sacred.Pak, name: String) -> int:
-	var want := name.to_ascii_buffer()
-	var n := want.size()
-	if n <= 0 or n >= NAME_FIELD:
-		return -1
-	for i in pak.count():
-		var raw := pak.read_at(pak.entry_offset(i), NAME_FIELD)
-		if raw.size() < n + 1 or raw[n] != 0:
-			continue
-		if raw.slice(0, n) == want:
-			return i
-	return -1
+	return Sacred.TextureFormat.find_exact(pak, name)

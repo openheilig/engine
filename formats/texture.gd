@@ -253,6 +253,11 @@ static func _stems(pak: Pak) -> Dictionary:
 	if pak.has_meta(&"texture_stems"):
 		return pak.get_meta(&"texture_stems")
 	var out: Dictionary = {}
+	# Exact-name index from the same pass: full NUL-terminated name -> lowest
+	# entry index. The descending pass overwrites unconditionally, so the last
+	# write for a duplicated name is the lowest index -- cursor.gd's ascending
+	# byte-scan semantics, byte-exact and case-sensitive (unlike the stems).
+	var exact: Dictionary = {}
 	for i in range(pak.count() - 1, -1, -1):
 		# Read the name from the entry's own bytes, NOT through blob(i, 0). The
 		# index's `size` is the ZLIB PAYLOAD length and the 32-byte name sits
@@ -266,7 +271,9 @@ static func _stems(pak: Pak) -> Dictionary:
 		var nul := b.find(0)
 		if nul <= 0:
 			continue
-		var nm := b.slice(0, nul).get_string_from_ascii().to_upper()
+		var raw_name := b.slice(0, nul).get_string_from_ascii()
+		exact[raw_name] = i
+		var nm := raw_name.to_upper()
 		var dot := nm.rfind(".")
 		if dot > 0:
 			nm = nm.substr(0, dot)
@@ -274,7 +281,27 @@ static func _stems(pak: Pak) -> Dictionary:
 		if nm != "" and not out.has(nm):
 			out[nm] = i
 	pak.set_meta(&"texture_stems", out)
+	pak.set_meta(&"texture_exact_names", exact)
 	return out
+
+## Lowest entry index whose NUL-terminated name equals `name` byte-for-byte
+## (case-sensitive, full name with extension) -- the cursor lookup. Reads the
+## index the _stems pass caches in the pak meta; a cold pak pays the same
+## ascending scan as before instead of a full index build.
+static func find_exact(pak: Pak, name: String) -> int:
+	if pak.has_meta(&"texture_exact_names"):
+		return pak.get_meta(&"texture_exact_names").get(name, -1)
+	var want := name.to_ascii_buffer()
+	var n := want.size()
+	if n <= 0 or n >= 32:
+		return -1
+	for i in pak.count():
+		var raw := pak.read_at(pak.entry_offset(i), 32)
+		if raw.size() < n + 1 or raw[n] != 0:
+			continue
+		if raw.slice(0, n) == want:
+			return i
+	return -1
 
 ## texture.pak id for a .GRN texture name, or -1. `name` is taken verbatim
 ## from Models.texture_names(), backslashes and drive letter included.
