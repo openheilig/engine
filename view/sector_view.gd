@@ -1675,15 +1675,51 @@ func _h(cells: PackedByteArray, cell: int, corner: int) -> float:
 var _decode_us := 0
 var _decode_count := 0
 
-## Decoded terrain tiles stay in memory only; decoding RGBA4444 straight to the
-## GPU format is cheaper than any disk cache read.
+var _tex_cache_dir := ""
+var _tex_hash := HashingContext.new()
+
+## Decoded tiles are cached by source entry bytes and decoder-cache version,
+## not just archive path, in the GPU format the decoder returned (RGBA4444 for
+## type 4, RGBA8 otherwise). Inflating a tile costs ~4 ms; reading it ~0.05 ms.
+## Hash only entries requested for rendering; pass those same bytes to the
+## decoder instead of reading the archive twice.
 func _image(texid: int) -> Image:
 	if _images.has(texid):
 		return _images[texid]
 	if texid >= _tex_pak.count():
 		return null
 	var t0 := Time.get_ticks_usec()
-	var img := Sacred.TextureFormat.decode_texture(_tex_pak, texid, true)
+	var source := _tex_pak.blob(texid, 80)
+	var img: Image = null
+	var cache_path := ""
+	if _tex_cache_dir == "" and _tex_pak_path != "":
+		_tex_cache_dir = "user://tex-cache/v3/%s" % _tex_pak_path.md5_text()
+		DirAccess.make_dir_recursive_absolute(_tex_cache_dir)
+	if _tex_cache_dir != "":
+		_tex_hash.start(HashingContext.HASH_SHA256)
+		_tex_hash.update(source)
+		cache_path = "%s/%d-%s.itx" % [_tex_cache_dir, texid, _tex_hash.finish().hex_encode()]
+		var f := FileAccess.open(cache_path, FileAccess.READ) if FileAccess.file_exists(cache_path) else null
+		if f != null and f.get_length() >= 16 and f.get_32() == 0x49545833:
+			var w := f.get_32()
+			var h := f.get_32()
+			var format := f.get_32()
+			var depth := 2 if format == Image.FORMAT_RGBA4444 else 4 if format == Image.FORMAT_RGBA8 else 0
+			var pixel_bytes := Sacred.TILE * Sacred.TILE * depth
+			if w == Sacred.TILE and h == Sacred.TILE and depth > 0 \
+					and f.get_length() == 16 + pixel_bytes:
+				img = Image.create_from_data(w, h, false, format, f.get_buffer(pixel_bytes))
+	if img == null:
+		img = Sacred.TextureFormat.decode_texture(_tex_pak, texid, true, source)
+		if img != null and img.get_width() == Sacred.TILE \
+				and img.get_height() == Sacred.TILE and cache_path != "":
+			var fo := FileAccess.open(cache_path, FileAccess.WRITE)
+			if fo != null:
+				fo.store_32(0x49545833)
+				fo.store_32(img.get_width())
+				fo.store_32(img.get_height())
+				fo.store_32(img.get_format())
+				fo.store_buffer(img.get_data())
 	_decode_us += Time.get_ticks_usec() - t0
 	_decode_count += 1
 	if img == null or img.get_width() != Sacred.TILE or img.get_height() != Sacred.TILE:
