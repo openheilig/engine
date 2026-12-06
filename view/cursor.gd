@@ -178,6 +178,6 @@ static func clear() -> void:
 
 
 ## The exact-name index TextureFormat builds with its stem pass answers this
-## (lowest index, byte-exact); a cold pak falls back to the same scan.
+## (lowest index, byte-exact); a cold pak pays the one-time index build.
 static func find_named(pak: Sacred.Pak, name: String) -> int:
 	return Sacred.TextureFormat.find_exact(pak, name)
