@@ -1886,7 +1886,7 @@ func run_armalion_september_character(source: ArmalionSource, type: int, crt_sta
 		return {"ok": false, "error": "September selection requires fresh owners and the original CRT state"}
 	var player := ArmalionBootstrap.prepare_selected_character(source, type)
 	if not player["ok"]: return player
-	var motion := ActorMotion.from_armalion_character(source.models, player["model"]["entry"], 0, true)
+	var motion := ArmalionMotion.from_armalion_character(source.models, player["model"]["entry"], 0, true)
 	if motion == null:
 		return {"ok": false, "error": "September character lacks its original idle and locomotion descriptors"}
 	var triggers := source.open_trigger_state()
@@ -1913,7 +1913,7 @@ func run_armalion_december_character(source: ArmalionSource, type: int) -> Dicti
 	if not plan["actors"].is_empty() or not plan["lookup"].is_empty():
 		return {"ok": false, "error": "the December selected start requires the original inert init"}
 	var group := source.december_starter_hand_group(source.item_definition_by_id(player["equipment"][10]["type"]))
-	var motion := ActorMotion.from_armalion_character(source.models, player["model"]["entry"], group)
+	var motion := ArmalionMotion.from_armalion_character(source.models, player["model"]["entry"], group)
 	if motion == null:
 		return {"ok": false, "error": "the original December character locomotion control cannot bind"}
 	var triggers := source.open_trigger_state()
@@ -2423,7 +2423,7 @@ func _tick_armalion_npc_melee(hero: ActorState, elapsed: float, ranged: Dictiona
 			_armalion_npc_scan_due[id] = _armalion_npc_clock + 4000.0
 			continue
 		if npc.native_motion == null:
-			npc.native_motion = ActorMotion.from_armalion_character(_armalion_source.models, npc.native_runtime["model"]["entry"], 0, true)
+			npc.native_motion = ArmalionMotion.from_armalion_character(_armalion_source.models, npc.native_runtime["model"]["entry"], 0, true)
 		if npc.native_motion == null: continue
 		if bow >= 0:
 			if not _begin_armalion_draw(npc, target, weapon.x, bow):

@@ -4,7 +4,6 @@ extends RefCounted
 ## control_window(), never the renderer's old-clock sample_* phase.
 ## EiMove, 8197C8A, 819AB54 and 82D81DE; corroborated in Gold.
 const Common := preload("res://formats/common.gd")
-const ArmalionModels := preload("res://formats/armalion_models.gd")
 const FLOAT_FIELDS := ["game_speed", "multiplier", "elapsed", "active_time", "queued_time",
 	"active_rate", "queued_rate", "blend_duration", "blend_left", "active_evaluated",
 	"queued_evaluated", "sample_active_time", "sample_queued_time", "sample_weight",
@@ -57,9 +56,6 @@ var request_identity := 0
 ## Nonzero only while primary9/secondary6 owns the actual body's control.
 var native_death_type := 0
 var _models: RefCounted
-var _armalion_profile := false
-var _armalion_september := false
-var _armalion_slots := Vector3i.ZERO
 var _clips: Dictionary[int, Dictionary] = {}
 var _float32 := PackedFloat32Array([0.0])
 
@@ -77,7 +73,6 @@ func configure(models: RefCounted, body: int, hand_mode: int, preference: int,
 	game_speed = _f32(global_speed)
 	multiplier = _f32(actor_multiplier)
 	native_death_type = 0
-	_armalion_profile = false
 	_clips.clear()
 	var idle := select(0)
 	if idle == 0:
@@ -110,18 +105,6 @@ func defer_initial_idle() -> bool:
 	return true
 
 func _clip(motion: int) -> Dictionary:
-	if _armalion_profile:
-		if _armalion_september and not _clips.has(motion) \
-				and motion in [128, 129, 130, 131, 135, 136, 137, 138, 140, 141, 142, 193, 194, 195, 196, 198]:
-			var clock: Vector3i = ArmalionModels.attack_clock(_models, model_entry, motion)
-			var clip := {}
-			if clock.x >= 0:
-				var duration: float = _models.clip_length(clock.x)
-				if is_finite(duration) and duration > 0.0:
-					clip = {"entry": clock.x, "duration": duration, "descriptor_rate": 1.0,
-						"duration_ms": clock.y, "contact_ms": clock.z}
-			_clips[motion] = clip
-		return _clips.get(motion, {})
 	if not _clips.has(motion):
 		_clips[motion] = _models.native_motion_metadata(model_entry, motion)
 	return _clips[motion]
@@ -678,10 +661,6 @@ func queued_weight() -> float:
 		if queued != 0 and blend_duration > 0.0 else 0.0
 
 func action_name() -> String:
-	if _armalion_profile:
-		if sample_active == _armalion_slots.y: return "WALK"
-		if sample_active == _armalion_slots.z: return "RUN"
-		return "IDLE" if sample_active == _armalion_slots.x else ""
 	if weapon_mode == 13:
 		if sample_active == 237:
 			return "WALK"
@@ -785,45 +764,11 @@ func restore(state: Dictionary) -> String:
 	return ""
 
 
-## September 43E1E0 uses 65/68; December 432C30 selects by equipped hand.
-static func from_armalion_character(models: RefCounted, body: int, hand_group: int, september := false) -> ActorMotion:
-	if models == null or body < 0 or hand_group < 0 or hand_group > 7: return null
-	var control := ActorMotion.new()
-	control._models = models
-	control.model_entry = body
-	control.weapon_mode = hand_group
-	control.game_speed = 1.0
-	control._armalion_profile = true
-	control._armalion_september = september
-	control._armalion_slots = Vector3i(1, 65, 68) if september else Vector3i(1, 72 + hand_group, 80 + hand_group)
-	for slot: int in [control._armalion_slots.x, control._armalion_slots.y, control._armalion_slots.z]:
-		var entry: int = models.native_motion_entry(body, slot)
-		if entry < 0: return null
-		var duration: float = models.clip_length(entry)
-		if not is_finite(duration) or duration <= 0.0: return null
-		control._clips[slot] = {"entry": entry, "duration": duration, "descriptor_rate": 1.0}
-	control._replace(1, 1.0)
-	control._sample_initial()
-	return control if control.error.is_empty() else null
+## Virtual seam: base (non-Armalion) controls have no posed Armalion replacement.
+## ArmalionMotion overrides these for the 2001 builds.
+func begin_armalion_pose(_row: int, _rate: float) -> bool:
+	return false
 
 
-## 429490/44BEE0 begin the original quarter-second replacement envelope.
-func begin_armalion_pose(row: int, rate: float) -> bool:
-	if not _armalion_profile or row < 0 or row > 2 or not is_finite(rate):
-		return false
-	var factor := _f32(rate)
-	if factor <= 0.0 or not is_finite(factor): return false
-	var slot := _armalion_slots[row]
-	if queued == slot or (queued == 0 and active == slot): return true
-	_blend(slot, 0.25, factor, 10000, 0.25, 0, false)
-	_sample_initial()
-	return true
-
-
-func begin_armalion_combat_pose(motion: int, rate: float) -> bool:
-	if not _armalion_september or not _clip(motion).has("contact_ms") \
-			or not is_finite(rate) or rate <= 0.0:
-		return false
-	_replace(motion, rate, 1)
-	_sample_initial()
-	return true
+func begin_armalion_combat_pose(_motion: int, _rate: float) -> bool:
+	return false

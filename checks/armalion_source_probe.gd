@@ -130,8 +130,8 @@ func _init() -> void:
 
 
 func _september_attack_motion_contract(source: RefCounted) -> bool:
-	var staff := ActorMotion.from_armalion_character(source.models, 50, 0, true)
-	var sword := ActorMotion.from_armalion_character(source.models, 26, 0, true)
+	var staff := ArmalionMotion.from_armalion_character(source.models, 50, 0, true)
+	var sword := ArmalionMotion.from_armalion_character(source.models, 26, 0, true)
 	if not expect(staff != null and sword != null, "bind the exact original bodies before loading their attack clips"):
 		return false
 	for fixture: Array in [[staff, 138, 556, 2899, 950], [sword, 130, 352, 1780, 600], [sword, 131, 338, 1860, 600]]:
@@ -141,7 +141,7 @@ func _september_attack_motion_contract(source: RefCounted) -> bool:
 				and descriptor.get("contact_ms") == fixture[4] and descriptor.get("duration", 0.0) > 0.0,
 				"each original weapon pose exposes the authored event clock separately from its Granny timeline"):
 			return false
-	var skeleton := ActorMotion.from_armalion_character(source.models, source.item_definition_by_id(13)["model"]["entry"], 0, true)
+	var skeleton := ArmalionMotion.from_armalion_character(source.models, source.item_definition_by_id(13)["model"]["entry"], 0, true)
 	if not expect(skeleton != null and skeleton.descriptor(140).get("entry") == 599 \
 			and skeleton.descriptor(140).get("duration_ms") == 2260 and skeleton.descriptor(140).get("contact_ms") == 850 \
 			and skeleton.descriptor(141).is_empty() and staff.descriptor(141).get("entry") == 551 \
@@ -172,7 +172,7 @@ func _september_arrow_geometry(source: RefCounted) -> bool:
 	var entry: int = source.item_definition_by_id(13)["model"]["entry"]
 	var skeleton := ModelView.new()
 	skeleton.set_texture_pak(source.textures)
-	var control := ActorMotion.from_armalion_character(source.models, entry, 0, true)
+	var control := ArmalionMotion.from_armalion_character(source.models, entry, 0, true)
 	if not skeleton.setup(source.models, entry, false) or not control.begin_armalion_combat_pose(140, 1.0):
 		skeleton.free()
 		return expect(false, "original archer geometry and its motion must load together")
@@ -367,7 +367,7 @@ func _selected_start_contract(sep: RefCounted, dec: RefCounted) -> bool:
 	var actors := SaveState.snapshot({"registry": session.registry})
 	var cold := ActorRegistry.new()
 	var factory := func(row: Dictionary, _motion: Dictionary) -> Variant:
-		return ActorMotion.from_armalion_character(dec.models, entry, 1) if int(row["native_type"]) == 3 \
+		return ArmalionMotion.from_armalion_character(dec.models, entry, 1) if int(row["native_type"]) == 3 \
 			else {"error": "wrong source actor for the selected idle"}
 	if not expect(not session.run_armalion_december_character(dec, 3)["ok"] \
 			and SaveState.restore(actors, {"registry": cold, "native_motion_factory": factory}).is_empty() \

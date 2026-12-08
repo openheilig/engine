@@ -72,7 +72,7 @@ static func restore(source: Source, snap: Dictionary) -> Dictionary:
 		var figure := source.item_definition_by_id(int(row["native_type"]))
 		if (int(row["id"]) != owner and not september) or figure.get("category") != 3 or figure["model"].is_empty():
 			return {"error": "checkpoint animation has no original body"}
-		return ActorMotion.from_armalion_character(source.models, figure["model"]["entry"], group, september)
+		return ArmalionMotion.from_armalion_character(source.models, figure["model"]["entry"], group, september)
 	var issue := SaveState.restore(fragment, {"registry": candidate.registry, "native_motion_factory": factory})
 	if not issue.is_empty(): return {"error": issue}
 	candidate.player_id = owner
