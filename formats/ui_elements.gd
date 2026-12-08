@@ -54,7 +54,22 @@ const NAME_LOW_LAST := 351
 const NAME_HIGH_OFFSET := 3
 const NAME_HIGH_FIRST := 443
 
+## The table and names are fixed per install, and each RetailChrome builds one:
+## parse once per install and share the read-only results.
+static var _parsed: Dictionary = {}
+
 func _init(install: String, tex_pak: Sacred.Pak) -> void:
+	if not _parsed.has(install):
+		_parse(install)
+		_parsed[install] = [_elements, _mirrored, _names, names_resolved]
+		return
+	var p: Array = _parsed[install]
+	_elements = p[0]
+	_mirrored = p[1]
+	_names = p[2]
+	names_resolved = p[3]
+
+func _parse(install: String) -> void:
 	var bytes := _read_table(install)
 	if bytes.is_empty():
 		push_error("UiElements: no self-consistent gfx table in %s -- see _read_table for the anchors it validates"
@@ -115,7 +130,10 @@ func _init(install: String, tex_pak: Sacred.Pak) -> void:
 ## passed the same two anchors hud_check measures; a wrong candidate fails
 ## loudly rather than partially loading.
 func _read_table(install: String) -> PackedByteArray:
-	var f := FileAccess.open(install.path_join("sacred"), FileAccess.READ)
+	var path := InstallProfile.resolve_case(install, "sacred")
+	if path.is_empty():
+		path = InstallProfile.resolve_case(install, "sacred.exe")
+	var f := FileAccess.open(path, FileAccess.READ)
 	if f == null:
 		return PackedByteArray()
 	var exe := f.get_buffer(f.get_length())

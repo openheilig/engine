@@ -5961,7 +5961,7 @@ func _maybe_screenshot() -> void:
 ## fights that class.
 func _spawn_tiers(install: String) -> Dictionary:
 	const HELD := 1
-	var funk := Sacred.Funk.new(install.path_join("bin/type_npc_seraphim"))
+	var funk := Sacred.Funk.new(install.path_join("bin/type_npc_seraphim"), true)
 	var creatures := Sacred.Creatures.new(install.path_join("pak"))
 	var factions := Sacred.Factions.new(install)
 	var out: Dictionary[Vector2i, int] = {}
@@ -6007,7 +6007,7 @@ const CREATURE_SPREAD := 4.0
 
 func _build_creatures(install: String, models: Sacred.Models, player_cell: Vector2) -> void:
 	var tex_pak := Sacred.Pak.new(install.path_join("pak/texture.pak"))
-	var funk := Sacred.Funk.new(install.path_join("bin/type_npc_seraphim"))
+	var funk := Sacred.Funk.new(install.path_join("bin/type_npc_seraphim"), true)
 	var items: Sacred.Items = Sacred.Items.shared(install.path_join("pak/items.pak"))
 	var gx := int(player_cell.x) / SECT
 	var gy := int(player_cell.y) / SECT

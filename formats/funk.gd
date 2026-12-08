@@ -85,7 +85,9 @@ var _sector := Vector2i(-1, -1)
 
 ## `dir` is one bin/TYPE_NPC_* directory: it holds both funkcode.bin and the
 ## vectoren.bin that indexes it.
-func _init(dir: String) -> void:
+## rolls_only skips the opcode 115 groups and opcode 100 sector params: runtime
+## reads only rolls, by_sector and pick. spawn_check reads all three, so it keeps the default.
+func _init(dir: String, rolls_only := false) -> void:
 	_read_procs(dir.path_join("vectoren.bin"))
 	var b := FileAccess.get_file_as_bytes(Pak.resolve(dir.path_join("funkcode.bin")))
 	if b.is_empty():
@@ -110,8 +112,8 @@ func _init(dir: String) -> void:
 					_sector = _procs[_cursor][2]
 		match opcode:
 			OP_ROLL: _read_roll(b, off + 4, off + length)
-			OP_GROUP: _read_group(b, off + 4, off + length)
-			OP_SECTOR: _read_sector(b, off + 4, off + length)
+			OP_GROUP: if not rolls_only: _read_group(b, off + 4, off + length)
+			OP_SECTOR: if not rolls_only: _read_sector(b, off + 4, off + length)
 		off += length
 
 ## Procedure names the engine builds with sprintf("Sector%d%3.3d%s", x, y,
