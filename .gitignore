@@ -70,6 +70,10 @@
 !tools/test_checks_runner.py
 # Authored boot-time harness; its runs stay in private temporary directories.
 !tools/boot_bench.py
+# Authored Armalion oracle-suite runner: hand-written shell over the owned
+# September/December media tree; it names no retail bytes and its captures stay
+# in the workspace's private tmp/.
+!tools/run_armalion_checks.sh
 # Verification claims and their reviewed negative controls, not raw game logs.
 !/verify/ledger.tsv
 !/verify/history.tsv
