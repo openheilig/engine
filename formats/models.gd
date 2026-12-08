@@ -114,6 +114,16 @@ func count() -> int:
 func pak_size() -> int:
 	return _pak.file_size()
 
+## The backing archive. Exposed for dialect field readers that need raw entry
+## bytes the general public surface does not carry (formats/armalion_models.gd).
+func pak() -> Pak:
+	return _pak
+
+## The mesh-root offset this reader opened with; dialect field gates key off
+## it (Armalion's motion fields live at 1264).
+func mesh_root() -> int:
+	return _mesh_root
+
 ## Bounds-checked read of the entry's stored kind (64 mesh, 65 motion).
 ## -1 for an out-of-range index.
 func kind_of(entry: int) -> int:
@@ -202,30 +212,6 @@ func native_motion_entry(model_entry: int, motion: int) -> int:
 	if reference >= _native_motion_entries.size():
 		return -1
 	return _native_motion_entries[reference]
-
-## December 41863C fields 2–4 are signed integers, not Gold parameters.
-func armalion_travel_fields(model_entry: int, motion: int) -> Vector3i:
-	var absent := Vector3i(-1, -1, -1)
-	if _mesh_root != 1264: return absent
-	var entry := native_motion_entry(model_entry, motion)
-	if entry < 0 or true_length(entry) < 84: return absent
-	var params := _pak.read_at(_pak.entry_offset(entry) + 72, 12)
-	if params.size() != 12: return absent
-	return Vector3i(params.decode_s32(0), params.decode_s32(4), params.decode_s32(8))
-
-
-## September 415200/4152C0 read integer finish/contact times from MDL v3.
-## The embedded Granny duration controls sampled pose, not the event countdown.
-func armalion_attack_clock(model_entry: int, motion: int) -> Vector3i:
-	const INVALID := Vector3i(-1, 0, 0)
-	if _mesh_root != 1264: return INVALID
-	var entry := native_motion_entry(model_entry, motion)
-	if entry < 0 or true_length(entry) < 68: return INVALID
-	var data := _pak.read_at(_pak.entry_offset(entry) + 48, 20)
-	if data.size() != 20: return INVALID
-	var duration := data.decode_s32(0)
-	var contact := data.decode_s32(16)
-	return Vector3i(entry, duration, contact) if duration > 0 and contact >= 0 and contact <= duration else INVALID
 
 
 ## Effective authored descriptor values after the native Motions.pak parameter

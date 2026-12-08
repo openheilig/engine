@@ -4,6 +4,7 @@ extends RefCounted
 const Source := preload("res://formats/armalion_source.gd")
 const MoveCurve := preload("res://world/armalion_move_curve.gd")
 const Common := preload("res://formats/common.gd")
+const ArmalionModels := preload("res://formats/armalion_models.gd")
 const SCHEMA := 1
 
 
@@ -152,7 +153,7 @@ static func _valid_pursuits(session: GameSession) -> bool:
 			return false
 		var walk := GameSession.ArmalionPursuit.WALK
 		if npc.native_motion.active != walk and npc.native_motion.queued != walk: return false
-		var travel := session._armalion_source.models.armalion_travel_fields(npc.native_motion.model_entry, walk)
+		var travel := ArmalionModels.travel_fields(session._armalion_source.models, npc.native_motion.model_entry, walk)
 		if chase[7] != Vector2(travel.x / 100.0, travel.y / 1000.0): return false
 		var route: PackedVector2Array = chase[2]
 		for cell: Vector2 in route:
@@ -404,7 +405,7 @@ static func _restore_route(session: GameSession, source: Source, command: Array)
 	var max_speed := 0.0
 	var september := source.build == "2001-09-20"
 	for slot: int in ([65, 68] if september else [72, 80]):
-		var row := source.models.armalion_travel_fields(hero.native_motion.model_entry, slot + hero.native_motion.weapon_mode)
+		var row := ArmalionModels.travel_fields(source.models, hero.native_motion.model_entry, slot + hero.native_motion.weapon_mode)
 		max_speed = maxf(max_speed, float(row.x) / 100.0)
 		valid_pace = valid_pace or pace == Vector2(float(row.x) / 100.0, float(row.y) / 1000.0)
 	if not valid_pace or entering > max_speed + 0.001 or Vector2i(route[-1]) != Movement.native_cell(goal):

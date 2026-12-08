@@ -1,6 +1,7 @@
 extends "res://checks/check.gd"
 
 const ModManifest := preload("res://formats/mod_manifest.gd")
+const ArmalionModels := preload("res://formats/armalion_models.gd")
 
 
 func _init() -> void:
@@ -356,10 +357,10 @@ func _selected_start_contract(sep: RefCounted, dec: RefCounted) -> bool:
 			and dec.models.native_motion_entry(entry, 80) == 382 \
 			and hero.native_motion.sample_active_entry() == 384,
 			"December resolves actual idle, walk and run ordinals without Gold rows"): return false
-	var walk: Vector3i = dec.models.armalion_travel_fields(entry, 72)
+	var walk: Vector3i = ArmalionModels.travel_fields(dec.models, entry, 72)
 	if not expect(walk == Vector3i(4411, 6283, 100) \
-			and dec.models.armalion_travel_fields(entry, 80) == Vector3i(11456, 3141, 100) \
-			and dec.models.armalion_travel_fields(entry, 255) == Vector3i(-1, -1, -1),
+			and ArmalionModels.travel_fields(dec.models, entry, 80) == Vector3i(11456, 3141, 100) \
+			and ArmalionModels.travel_fields(dec.models, entry, 255) == Vector3i(-1, -1, -1),
 			"December's movement descriptors retain their own integral fields"): return false
 	hero.native_motion.advance(0.31)
 	hero.native_motion.advance(0.02)

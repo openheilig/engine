@@ -3,6 +3,7 @@ extends RefCounted
 ## walk; 43BE60/43C270 refresh the referent while it remains within 20 cells.
 const Wave := preload("res://world/armalion_local_wave.gd")
 const MoveCurve := preload("res://world/armalion_move_curve.gd")
+const ArmalionModels := preload("res://formats/armalion_models.gd")
 const WALK := 65
 const TRACK_CELLS := 20
 const RUN := 68
@@ -14,7 +15,7 @@ var _closed_centers := PackedVector2Array()
 
 
 func begin(session, actor: ActorState, target: ActorState) -> bool:
-	var travel: Vector3i = session._armalion_source.models.armalion_travel_fields(actor.native_motion.model_entry, WALK)
+	var travel: Vector3i = ArmalionModels.travel_fields(session._armalion_source.models, actor.native_motion.model_entry, WALK)
 	if travel.x <= 0 or travel.y <= 0: return false
 	var route := _route(session, actor, target)
 	if route.size() < 2 or not actor.native_motion.begin_armalion_pose(1, 1.0): return false
@@ -60,7 +61,7 @@ static func retreat_aim(origin: Vector2i, target: Vector2i) -> Vector2i:
 
 func begin_retreat(session, actor: ActorState, target: ActorState) -> bool:
 	var delay: float = (3000 + session._armalion_random_byte()) * 0.001
-	var travel: Vector3i = session._armalion_source.models.armalion_travel_fields(actor.native_motion.model_entry, RUN)
+	var travel: Vector3i = ArmalionModels.travel_fields(session._armalion_source.models, actor.native_motion.model_entry, RUN)
 	var origin := actor.native_movement.world_position
 	var aim := retreat_aim(origin, target.native_movement.world_position)
 	if aim == origin or travel.x <= 0 or travel.y <= 0 or not actor.native_motion.begin_armalion_pose(2, 1.0):
@@ -74,7 +75,7 @@ func tick_retreat(session, actor: ActorState, action: Array, elapsed: float) -> 
 	action[4] -= elapsed
 	if action[4] <= 0.0: return false
 	actor.native_motion.advance(elapsed)
-	var travel: Vector3i = session._armalion_source.models.armalion_travel_fields(actor.native_motion.model_entry, RUN)
+	var travel: Vector3i = ArmalionModels.travel_fields(session._armalion_source.models, actor.native_motion.model_entry, RUN)
 	var origin := _curve.project_base(Vector2(action[0]))
 	var toward := float(action[5]) if action.size() == 6 else (_curve.project_base(Vector2(action[1])) - origin).angle()
 	var facing: Vector2 = action[2]

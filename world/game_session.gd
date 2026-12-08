@@ -30,6 +30,7 @@ const ArmalionPlacedScript := preload("res://world/armalion_placed_script.gd")
 const ArmalionArrow := preload("res://world/armalion_arrow.gd")
 const ArmalionClock := preload("res://world/armalion_clock.gd")
 const ArmalionPursuit := preload("res://world/armalion_pursuit.gd")
+const ArmalionModels := preload("res://formats/armalion_models.gd")
 signal armalion_effect_requested(stream: AudioStreamMP3)
 signal armalion_notice_requested(text: String)
 signal armalion_dialogue_changed(state: Dictionary)
@@ -1981,7 +1982,7 @@ func _request_armalion_move(target: Vector2i, mode: int, referent: int) -> bool:
 	var target_cell := Movement.native_cell(target)
 	var route := plan_armalion_route(target_cell)
 	if route.size() < 2: return false
-	var travel := _armalion_source.models.armalion_travel_fields(hero.native_motion.model_entry, row)
+	var travel := ArmalionModels.travel_fields(_armalion_source.models, hero.native_motion.model_entry, row)
 	if travel.x <= 0 or travel.y <= 0 or not hero.native_motion.begin_armalion_pose(mode, 1.0):
 		return false
 	_clear_armalion_weapon_actions()

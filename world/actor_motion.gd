@@ -4,6 +4,7 @@ extends RefCounted
 ## control_window(), never the renderer's old-clock sample_* phase.
 ## EiMove, 8197C8A, 819AB54 and 82D81DE; corroborated in Gold.
 const Common := preload("res://formats/common.gd")
+const ArmalionModels := preload("res://formats/armalion_models.gd")
 const FLOAT_FIELDS := ["game_speed", "multiplier", "elapsed", "active_time", "queued_time",
 	"active_rate", "queued_rate", "blend_duration", "blend_left", "active_evaluated",
 	"queued_evaluated", "sample_active_time", "sample_queued_time", "sample_weight",
@@ -112,7 +113,7 @@ func _clip(motion: int) -> Dictionary:
 	if _armalion_profile:
 		if _armalion_september and not _clips.has(motion) \
 				and motion in [128, 129, 130, 131, 135, 136, 137, 138, 140, 141, 142, 193, 194, 195, 196, 198]:
-			var clock: Vector3i = _models.armalion_attack_clock(model_entry, motion)
+			var clock: Vector3i = ArmalionModels.attack_clock(_models, model_entry, motion)
 			var clip := {}
 			if clock.x >= 0:
 				var duration: float = _models.clip_length(clock.x)
