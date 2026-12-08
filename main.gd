@@ -1854,9 +1854,14 @@ func _mount_dialogue_runtime(session: GameSession, ordinary_birth: bool) -> Stri
 		var _bt_m3 := Time.get_ticks_msec() if _boot_phases else 0
 		var admission: Dictionary = preload("res://world/source_object_population.gd").certify_ordinary(
 			session._source_bootstrap, runtime.vm, runtime.table, runtime.code,
-			session.sim.interior._statics, session._native_items, session.native_source_context)
+			session.sim.interior._statics, session._native_items, session.native_source_context,
+			runtime.boot_records, runtime.boot_code)
 		if _bt_m3 != 0:
 			_boot_phase("mount-certify", Time.get_ticks_msec() - _bt_m3)
+		# The census consumed the stashed decode; release it so the session does
+		# not retain the full StartCode decode + bytes after mount.
+		runtime.boot_records = []
+		runtime.boot_code = PackedByteArray()
 		if admission.has("error"):
 			return str(admission["error"])
 	return ""

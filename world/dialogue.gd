@@ -14,6 +14,13 @@ var host: RefCounted:
 var resources: RefCounted
 var table: RefCounted
 var code := PackedByteArray()
+## bootstrap()'s full decode of the StartCode, stashed so the 869 producer
+## census (certify_ordinary) can reuse it instead of decoding the same bytes a
+## second time. Mount-scoped: the owner clears it once the census consumed it.
+## Decode output is treated read-only by every consumer (reachable/_select_records
+## write only to duplicated copies; _apply and _census_records never touch it).
+var boot_records: Array = []
+var boot_code := PackedByteArray()
 var vm := VM.new()
 ## Index zero is the native empty sentinel; definitions are 80-byte records.
 var definitions: Array[Dictionary] = []
@@ -54,6 +61,8 @@ func bootstrap(start) -> bool:
 	var records := vm.decode(start.code, 0, start.code.size())
 	if records.is_empty():
 		return _fail("unreadable StartCode")
+	boot_records = records
+	boot_code = start.code
 	var selected := vm.reachable(records, host.named_variables(), host)
 	if not selected.get("ok", false):
 		return _fail(str(selected.get("error", "StartCode condition refused")))

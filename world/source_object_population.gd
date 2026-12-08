@@ -98,7 +98,8 @@ static func _validate_corpse_fx_row(row: Dictionary, items: Sacred.Items = null)
 ## The producer gate remains explicit; this does not execute startup OP8.
 static func certify_ordinary(start: RefCounted, vm: RefCounted, table: RefCounted,
 		funkcode: PackedByteArray, statics: Sacred.Statics, items: Sacred.Items,
-		context: Dictionary) -> Dictionary:
+		context: Dictionary, pre_decoded: Array = [],
+		pre_decoded_code: PackedByteArray = PackedByteArray()) -> Dictionary:
 	if start == null or vm == null or table == null or statics == null or items == null \
 			or not bool(start.get("framed_complete")):
 		return {"error": "869 absence requires completely framed selected bootstrap, procedure table, mounted statics and definitions"}
@@ -107,7 +108,14 @@ static func certify_ordinary(start: RefCounted, vm: RefCounted, table: RefCounte
 	if items.native_definition_kind(SOULCATCHER) != 12:
 		return {"error": "mounted type869 differs from source FX_SOULCATCHER kind12"}
 	var source_code: PackedByteArray = start.get("code")
-	var records: Array = vm.decode(source_code, 0, source_code.size())
+	# Reuse bootstrap's decode only when it is byte-for-byte the same StartCode;
+	# any difference falls back to a fresh decode (fail-closed). The shared array
+	# is read-only here -- _census_records never mutates it.
+	var records: Array = []
+	if not pre_decoded.is_empty() and pre_decoded_code == source_code:
+		records = pre_decoded
+	else:
+		records = vm.decode(source_code, 0, source_code.size())
 	if records.is_empty():
 		return {"error": "869 absence requires complete bootstrap argument decoding"}
 	var census := {"object_declarations": 0, "door_declarations": 0, "scopes": {}, "door_offsets": []}
