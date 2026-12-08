@@ -1128,6 +1128,7 @@ func _ready() -> void:
 		maintainer_start = false
 	# The application is started: the startup screen gives way to the menu,
 	# or to the maintainer mode that owns the frame from here.
+	var _bt_cur := Time.get_ticks_msec() if _boot_phases else 0
 	_loading.close()
 	# Finish the loading layer's platform-pointer ownership before claiming it.
 	if DisplayServer.get_name() != "headless":
@@ -1139,6 +1140,8 @@ func _ready() -> void:
 			_cursor = null
 		else:
 			_update_cursor()
+	if _bt_cur != 0:
+		_boot_phase("pre-cursor", Time.get_ticks_msec() - _bt_cur)
 	if not maintainer_start:
 		_build_persistence_panel()
 		_ui_paused = true
@@ -1148,9 +1151,12 @@ func _ready() -> void:
 		_main_menu = null
 		# Stay paused until the world is settled (cleared at startup-ready): a
 		# clock advancing under the loading screen desyncs restored corpse FX.
+	var _bt_rs := Time.get_ticks_msec() if _boot_phases else 0
 	if _session == null and not _apply_retail_start(install):
 		get_tree().quit(1)
 		return
+	if _bt_rs != 0:
+		_boot_phase("pre-retail-start", Time.get_ticks_msec() - _bt_rs)
 	_player_type = _resolve_player_type()
 
 	if figure_name != "":
@@ -1204,6 +1210,7 @@ func _ready() -> void:
 
 	# cEngine (80AFCDE): GFXLOADING, "Initializing" at 0. The menu's New
 	# Game / Load handlers already opened it when the player chose.
+	var _bt_views := Time.get_ticks_msec() if _boot_phases else 0
 	if not _loading.visible:
 		_loading.open(RetailLoading.setting_image(_retail_settings, "GFXLOADING"))
 		await _loading.step(0, "Initializing")
@@ -1232,6 +1239,8 @@ func _ready() -> void:
 	var detail := _retail_settings.native_corpse_detail()
 	if not detail.has("error"):
 		_view._floor_view.configure_loot_sparkles(tex_pak, int(detail["corpse_detail"]))
+	if _bt_views != 0:
+		_boot_phase("pre-views", Time.get_ticks_msec() - _bt_views)
 
 	# F3 overlay. Hidden until pressed, so captures and gates see the frame
 	# they saw before it existed. Preloaded rather than named as a global
@@ -1280,8 +1289,11 @@ func _ready() -> void:
 	# exactly as it does today" (plan 04-03 Task 2) states this as the
 	# intended shape for those modes.
 	if region == Vector3i.ZERO and _probe_ticks <= 0:
+		var _bt_ig := Time.get_ticks_msec() if _boot_phases else 0
 		_build_persistence_panel()
 		await _loading.step(60, "Initgame")
+		if _bt_ig != 0:
+			_boot_phase("pre-initgame", Time.get_ticks_msec() - _bt_ig)
 		if _load_path != "":
 			# cEngine "Loading savegame" 95, then the save reader (80CCA20) with
 			# a3=1: the GFXLOADING screen and its label stay. Only the in-game
@@ -1295,6 +1307,7 @@ func _ready() -> void:
 			await _loading.step(95, "Loading savegame")
 			_restored_on_boot = true
 		# Startup selection precedes class/template/world derivation.
+		var _bt_spawn := Time.get_ticks_msec() if _boot_phases else 0
 		var walk := Walkable.new(world)
 		walk.interior = _sim.interior
 		if walk.interior != null:
@@ -1302,6 +1315,8 @@ func _ready() -> void:
 			walk.support_ref = walk.interior.initial_support_ref(
 				_retail_start, _player_type, _retail_start_layer)
 		var spawn := _resolve_spawn(walk)
+		if _bt_spawn != 0:
+			_boot_phase("pre-spawn", Time.get_ticks_msec() - _bt_spawn)
 		if spawn.is_empty():
 			push_warning("player: no walkable spawn cell found -- drawing nothing")
 		else:
