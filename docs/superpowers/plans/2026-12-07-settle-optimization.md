@@ -65,11 +65,11 @@ Stages ≥ 150 ms get a task below — `cells` and `floor-compose`. Two ≥ 150 
 
 **Measured:** 344 ms boot median (≈16 ms × 21.5 frames), 2172 ms in the 3×3 bench — 57 % of that case. `main.gd` states nothing of the world is presented until `_pump_until_settled` returns, yet composition runs a full sliced pass every frame while sectors stream in.
 
-- [ ] **Step 1: Sub-split the floor stage** — extend the floor stage timing with the existing parts of `_sync_frame` (build slice, retire slice, actor targets, admission apply), printed under the same `--boot-phases` gate, so compose-pass vs bookkeeping cost is measured before changing anything.
-- [ ] **Step 2: Defer or dirty-gate composition** — while the sector stream is still loading in settle mode, run only the bookkeeping/retire slices and compose the floor in the final pass(es); keep the play-time pan/urgency and `complete_before_draw` paths untouched. If the parity gate in Step 3 shows any presented frame changed during settle, fall back to dirty-sector-only composition instead of deferral.
-- [ ] **Step 3: Verify parity** — `python3 tools/verify_scenarios.py --engine-root . --install $I --output-root <private> --scenario spawn-settled` and `--scenario click-walk-arrive`: every PNG byte-identical outside the known HUD corner (task 6 round 2 gate; both scenarios have pre-existing HEAD failures unrelated to the floor — compare against fresh HEAD references, do not mask).
-- [ ] **Step 4: Run** `floor_check,floor_sort_check,sector_scheduler_check` → PASS; boot_bench `settle-floor-compose` median ≤ 150 ms with `settle` wall median not worse than +50 ms and `settled-cumulative`/`settled-ms` not regressed; windowed `load_bench --only=view.` note `floor-compose` ≤ 500 ms.
-- [ ] **Step 5: Commit.**
+- [x] **Step 1: Sub-split the floor stage** — extend the floor stage timing with the existing parts of `_sync_frame` (build slice, retire slice, actor targets, admission apply), printed under the same `--boot-phases` gate, so compose-pass vs bookkeeping cost is measured before changing anything.
+- [x] **Step 2: Defer or dirty-gate composition** — while the sector stream is still loading in settle mode, run only the bookkeeping/retire slices and compose the floor in the final pass(es); keep the play-time pan/urgency and `complete_before_draw` paths untouched. If the parity gate in Step 3 shows any presented frame changed during settle, fall back to dirty-sector-only composition instead of deferral.
+- [x] **Step 3: Verify parity** — `python3 tools/verify_scenarios.py --engine-root . --install $I --output-root <private> --scenario spawn-settled` and `--scenario click-walk-arrive`: every PNG byte-identical outside the known HUD corner (task 6 round 2 gate; both scenarios have pre-existing HEAD failures unrelated to the floor — compare against fresh HEAD references, do not mask).
+- [x] **Step 4: Run** `floor_check,floor_sort_check,sector_scheduler_check` → PASS; boot_bench `settle-floor-compose` median ≤ 150 ms with `settle` wall median not worse than +50 ms and `settled-cumulative`/`settled-ms` not regressed; windowed `load_bench --only=view.` note `floor-compose` ≤ 500 ms.
+- [x] **Step 5: Commit.**
 
 ### Task S2: Bulk-decode sector cells
 

@@ -43,6 +43,22 @@ const OVERLAY_Z := DEPTH_STEP * 0.1
 ## observed truncated, count the real maximum before raising it.
 const OVERLAY_MAX := 8
 
+## The 18 atlas-diamond UV quads are a pure function of the slot index
+## (orientation(tile) == tile % 18 is an identity, tiles.gd), so the whole set
+## is computed once and reused. _build_sector runs per streamed sector over
+## 4096 cells x ~1.7 tiles, and a fresh PackedVector2Array per tile is pure
+## allocation churn. Built lazily on first use; values are byte-identical to
+## Sacred.slot_uv() (the golden probe in tools/cells_golden_probe.gd gates it).
+static var _slot_uv_table: Array[PackedVector2Array] = []
+
+
+static func _slot_uv(n: int) -> PackedVector2Array:
+	if _slot_uv_table.is_empty():
+		_slot_uv_table.resize(Sacred.TextureFormat.SLOT_COUNT)
+		for s in Sacred.TextureFormat.SLOT_COUNT:
+			_slot_uv_table[s] = Sacred.TextureFormat.slot_uv(s)
+	return _slot_uv_table[n % Sacred.TextureFormat.SLOT_COUNT]
+
 
 ## Static painter order comes from the owning cell and its linked records,
 ## not sprite width or height. The old STRUCTURE_W=256 heuristic hid shelf
@@ -785,7 +801,15 @@ func _build_sector(gx: int, gy: int, job: Dictionary) -> MeshInstance3D:
 	var ruv2 := PackedVector2Array()
 	var rcol2 := PackedColorArray()
 	var ridx2 := PackedInt32Array()
-
+	# Reused scratch buffers: the cell loop runs 4096 times per sector and the
+	# old code allocated a fresh PackedVector3Array/ColorArray/Int32Array per
+	# tile. append_array copies, so reusing these is byte-identical to the old
+	# per-tile temporaries (golden probe: tools/cells_golden_probe.gd).
+	var quad := PackedVector3Array()
+	var quad_col := PackedColorArray()
+	var quad_l := PackedVector2Array()
+	var quad_idx := PackedInt32Array()
+	var corner := [1, 2, 3, 0]
 	for i in Sacred.SECT * Sacred.SECT:
 		if not await _build_checkpoint(job):
 			return null
@@ -904,7 +928,7 @@ func _build_sector(gx: int, gy: int, job: Dictionary) -> MeshInstance3D:
 						images.append(mimg)
 				if layer_of.has(mtex):
 					mask_layer = float(layer_of[mtex])
-					mask_uv = Sacred.slot_uv(_tiles.orientation(mask_id))
+					mask_uv = _slot_uv(_tiles.orientation(mask_id))
 			var l := float(layer_of[texid])
 			var v := pos.size() if mask_layer < 0.0 else bpos.size()
 			# The logical corners share height/light samples with neighbours.
@@ -921,22 +945,31 @@ func _build_sector(gx: int, gy: int, job: Dictionary) -> MeshInstance3D:
 			# 2.5D iso engine height raises the tile on SCREEN, so it goes into
 			# vertex Y -- putting it in Z would fight the depth ordering that lets
 			# separate sector meshes coexist.
-			var quad := PackedVector3Array([
-				Vector3(px, py + HH + 0.2 + _h(cells, cell, 1), qz),    # N
-				Vector3(px + HW + 0.2, py + _h(cells, cell, 2), qz),    # E
-				Vector3(px, py - HH - 0.2 + _h(cells, cell, 3), qz),    # S
-				Vector3(px - HW - 0.2, py + _h(cells, cell, 0), qz)])   # W
+			quad.resize(4)
+			quad[0] = Vector3(px, py + HH + 0.2 + _h(cells, cell, 1), qz)    # N
+			quad[1] = Vector3(px + HW + 0.2, py + _h(cells, cell, 2), qz)    # E
+			quad[2] = Vector3(px, py - HH - 0.2 + _h(cells, cell, 3), qz)    # S
+			quad[3] = Vector3(px - HW - 0.2, py + _h(cells, cell, 0), qz)    # W
 			# Four asymmetric retail UV tips, shared by the art and mask.
-			var quad_uv := Sacred.slot_uv(_tiles.orientation(tile_id))
+			var quad_uv := _slot_uv(_tiles.orientation(tile_id))
 			# +0x14..0x17 are four per-corner light bytes (never zero; 255/235/215/195,
 			# a clean step of -20), in the same W,N,E,S order.
-			var quad_col := PackedColorArray()
-			for c in [1, 2, 3, 0]:
-				var s := cells.decode_u8(cell + 0x14 + c) / 255.0
-				quad_col.append(Color(s, s, s))
-			var quad_l := PackedVector2Array([
-				Vector2(l, 0), Vector2(l, 0), Vector2(l, 0), Vector2(l, 0)])
-			var quad_idx := PackedInt32Array([v, v + 1, v + 2, v, v + 2, v + 3])
+			quad_col.resize(4)
+			for ci in 4:
+				var s := cells.decode_u8(cell + 0x14 + corner[ci]) / 255.0
+				quad_col[ci] = Color(s, s, s)
+			quad_l.resize(4)
+			quad_l[0] = Vector2(l, 0)
+			quad_l[1] = Vector2(l, 0)
+			quad_l[2] = Vector2(l, 0)
+			quad_l[3] = Vector2(l, 0)
+			quad_idx.resize(6)
+			quad_idx[0] = v
+			quad_idx[1] = v + 1
+			quad_idx[2] = v + 2
+			quad_idx[3] = v
+			quad_idx[4] = v + 2
+			quad_idx[5] = v + 3
 			if mask_layer < 0.0:
 				pos.append_array(quad)
 				uv.append_array(quad_uv)
@@ -955,7 +988,8 @@ func _build_sector(gx: int, gy: int, job: Dictionary) -> MeshInstance3D:
 				masked_metadata.append(int(x))
 				masked_metadata.append(int(y))
 				masked_metadata.append(si)
-				for muv: Vector2 in mask_uv:
+				for ci in 4:
+					var muv: Vector2 = mask_uv[ci]
 					bcus.append_array([muv.x, muv.y, mask_layer, 0.0])
 
 	_mark(job, "cells")
