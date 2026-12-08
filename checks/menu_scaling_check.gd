@@ -12,11 +12,11 @@ func _run() -> void:
 		menu.open("pause", [], true, true)
 		await process_frame
 		await process_frame
-		var expected_scale := minf(dimensions.x / 1024.0, dimensions.y / 768.0)
+		var expected_scale := RetailChrome.custom_ui_factor(root.get_window(), Vector2(560, 360))
 		var button: Button = menu._settings_button
 		var bounds := button.get_global_transform_with_canvas() * Rect2(Vector2.ZERO, button.size)
 		if not is_equal_approx(bounds.size.y, 40.0 * expected_scale):
-			push_error("Menu controls do not scale with window: %s height=%s" % [dimensions, bounds.size.y])
+			push_error("Menu controls do not scale with window: %s height=%s expected_scale=%s" % [dimensions, bounds.size.y, expected_scale])
 			quit(1)
 			return
 		var viewport := Rect2(Vector2.ZERO, Vector2(dimensions))
@@ -43,7 +43,7 @@ func _run() -> void:
 			return
 		var settings_bounds := menu._settings.get_global_transform_with_canvas() * Rect2(Vector2.ZERO, menu._settings.size)
 		if not viewport.encloses(settings_bounds):
-			push_error("Settings content outside window: %s" % dimensions)
+			push_error("Settings content outside window: %s viewport=%s bounds=%s" % [dimensions, viewport, settings_bounds])
 			quit(1)
 			return
 		if DisplayServer.get_name() != "headless" and "--capture" in OS.get_cmdline_user_args():

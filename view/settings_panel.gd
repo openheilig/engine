@@ -8,7 +8,7 @@ const Preferences := preload("res://view/player_settings.gd")
 const Choice := preload("res://view/settings_choice.gd")
 ## Minimum touch target on every control (44 px, the phone guideline).
 const TOUCH_TARGET := 44.0
-const RAIL_WIDTH := 200.0
+const RAIL_WIDTH := 120.0
 const FRAME_FILL := Color(0.055, 0.05, 0.045, 0.97)
 const FRAME_EDGE := Color("#b8903f")
 const HEADING := Color("#e7cf8c")
@@ -36,7 +36,7 @@ func _init() -> void:
 	add_theme_stylebox_override("panel", _frame())
 	var margin := MarginContainer.new()
 	for side in ["left", "top", "right", "bottom"]:
-		margin.add_theme_constant_override("margin_" + side, 28)
+		margin.add_theme_constant_override("margin_" + side, 10)
 	add_child(margin)
 	var column := VBoxContainer.new()
 	column.add_theme_constant_override("separation", 10)
@@ -50,8 +50,8 @@ func _init() -> void:
 	title.add_theme_color_override("font_color", HEADING)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(title)
-	_button(header, "Reset to defaults", 260.0, _reset)
-	_button(header, "Back", 160.0, func() -> void: closed.emit())
+	_button(header, "Reset to defaults", 180.0, _reset)
+	_button(header, "Back", 100.0, func() -> void: closed.emit())
 	_status = Label.new()
 	_status.add_theme_font_size_override("font_size", 16)
 	_status.add_theme_color_override("font_color", INK)
@@ -59,7 +59,7 @@ func _init() -> void:
 	column.add_child(_status)
 	var body := HBoxContainer.new()
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	body.add_theme_constant_override("separation", 16)
+	body.add_theme_constant_override("separation", 10)
 	column.add_child(body)
 	_rail = VBoxContainer.new()
 	_rail.custom_minimum_size.x = RAIL_WIDTH
@@ -86,11 +86,10 @@ func _init() -> void:
 
 ## Called by the host after it creates the retail chrome. Buttons get the
 ## retail button art and a gold focus ring; the frame gets retail's corners.
+## The retail theme stays off the panel so Settings keeps its built look.
 func configure(chrome: RetailChrome) -> void:
 	if not chrome.ok:
 		return
-	if chrome.theme != null:
-		theme = chrome.theme
 	for button: Button in find_children("*", "Button", true, false):
 		# The rail keeps its own selected state; retail art would hide it.
 		if button.get_parent() != _rail:
@@ -262,7 +261,7 @@ func _focus_ring() -> StyleBoxFlat:
 func _page(title: String, columns: int) -> Array[VBoxContainer]:
 	var page := HBoxContainer.new()
 	page.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	page.add_theme_constant_override("separation", 16)
+	page.add_theme_constant_override("separation", 10)
 	_register(page, title)
 	var cards: Array[VBoxContainer] = []
 	for i in columns:
@@ -318,7 +317,7 @@ func _card(page: Control) -> VBoxContainer:
 	style.border_color = Color(FRAME_EDGE, 0.5)
 	style.set_border_width_all(1)
 	style.set_corner_radius_all(6)
-	style.set_content_margin_all(14)
+	style.set_content_margin_all(8)
 	card.add_theme_stylebox_override("panel", style)
 	var column := VBoxContainer.new()
 	column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -347,7 +346,7 @@ func _toggle(parent: Node, text: String) -> Button:
 	var button := Button.new()
 	button.toggle_mode = true
 	button.text = "Off"
-	button.custom_minimum_size = Vector2(110, TOUCH_TARGET)
+	button.custom_minimum_size = Vector2(96, TOUCH_TARGET)
 	button.toggled.connect(func(on: bool) -> void:
 		button.text = "On" if on else "Off"
 		_commit())
@@ -368,7 +367,7 @@ func _slider(parent: Node, text: String) -> HSlider:
 	var slider := HSlider.new()
 	slider.max_value = 100
 	slider.step = 1
-	slider.custom_minimum_size = Vector2(120, TOUCH_TARGET)
+	slider.custom_minimum_size = Vector2(96, TOUCH_TARGET)
 	_style_slider(slider)
 	var readout := Label.new()
 	readout.custom_minimum_size.x = 52
@@ -387,7 +386,7 @@ func _spin(parent: Node, text: String) -> SpinBox:
 	spin.min_value = 30
 	spin.max_value = 3600
 	spin.step = 30
-	spin.custom_minimum_size = Vector2(120, TOUCH_TARGET)
+	spin.custom_minimum_size = Vector2(96, TOUCH_TARGET)
 	spin.value_changed.connect(func(_value: float) -> void: _commit())
 	_row(parent, text).add_child(spin)
 	return spin

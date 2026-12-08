@@ -285,7 +285,16 @@ func _draw_barrier_sparks(item: RID, project: Callable, center: Vector3, age: fl
 	# shortcut: high-detail slot interval and effect-local seed, until the shared presentation RNG is wired.
 	var newest := floori(age * 20.0)
 	var basis := NativeProjection.CAMERA.inverse()
-	var anchor: Vector2 = project.call(center)
+	var p0: Vector2 = project.call(center)
+	var ax: Vector2 = project.call(center + Vector3(1.0, 0.0, 0.0)) - p0
+	var ay: Vector2 = project.call(center + Vector3(0.0, 1.0, 0.0)) - p0
+	var az: Vector2 = project.call(center + Vector3(0.0, 0.0, 1.0)) - p0
+	var bx := ax * basis.x.x + ay * basis.x.y + az * basis.x.z
+	var by := ax * basis.y.x + ay * basis.y.y + az * basis.y.z
+	var probe := center + basis.x * 10.0 + basis.y * 10.0
+	var probe_p := p0 + ax * (probe.x - center.x) + ay * (probe.y - center.y) + az * (probe.z - center.z)
+	var affine := probe_p.distance_squared_to(project.call(probe)) < 1.0
+	var anchor: Vector2 = p0
 	var used := 0
 	for emission in range(maxi(0, newest - 25), newest + 1):
 		var elapsed := age - float(emission) * 0.05
@@ -300,10 +309,18 @@ func _draw_barrier_sparks(item: RID, project: Callable, center: Vector3, age: fl
 		seed = (seed * 214013 + 2531011) & 0xffffffff
 		var size := 3.0 + 4.0 * float((seed >> 16) & 32767) / 32767.0 + 10.0 * elapsed
 		var tint := Color(0.25, 0.25, 0.5) * fade
-		for j in 4:
-			var corner: Vector2 = QUAD[j] * size
-			_spark_points[used * 4 + j] = project.call(center + offset + basis.x * corner.x + basis.y * corner.y)
-			_cast_colors[used * 4 + j] = tint
+		var origin := center + offset
+		if affine:
+			var pp := p0 + ax * (origin.x - center.x) + ay * (origin.y - center.y) + az * (origin.z - center.z)
+			for j in 4:
+				var corner: Vector2 = QUAD[j] * size
+				_spark_points[used * 4 + j] = pp + bx * corner.x + by * corner.y
+				_cast_colors[used * 4 + j] = tint
+		else:
+			for j in 4:
+				var corner: Vector2 = QUAD[j] * size
+				_spark_points[used * 4 + j] = project.call(origin + basis.x * corner.x + basis.y * corner.y)
+				_cast_colors[used * 4 + j] = tint
 		used += 1
 	if used == 0: return
 	for j in range(used * 4, GROUND_COUNT * 4): _spark_points[j] = anchor
@@ -318,7 +335,16 @@ func _draw_cast_sparks(item: RID, project: Callable, center: Vector3, age: float
 	var count := 1 + floori((minf(age, 1.7) - 0.7) * 100.0)
 	var seed := reference
 	var basis := NativeProjection.CAMERA.inverse()
-	var anchor: Vector2 = project.call(center)
+	var p0: Vector2 = project.call(center)
+	var ax: Vector2 = project.call(center + Vector3(1.0, 0.0, 0.0)) - p0
+	var ay: Vector2 = project.call(center + Vector3(0.0, 1.0, 0.0)) - p0
+	var az: Vector2 = project.call(center + Vector3(0.0, 0.0, 1.0)) - p0
+	var bx := ax * basis.x.x + ay * basis.x.y + az * basis.x.z
+	var by := ax * basis.y.x + ay * basis.y.y + az * basis.y.z
+	var probe := center + basis.x * 10.0 + basis.y * 10.0
+	var probe_p := p0 + ax * (probe.x - center.x) + ay * (probe.y - center.y) + az * (probe.z - center.z)
+	var affine := probe_p.distance_squared_to(project.call(probe)) < 1.0
+	var anchor: Vector2 = p0
 	var used := 0
 	for i in count:
 		seed = (seed * 214013 + 2531011) & 0xffffffff
@@ -333,7 +359,10 @@ func _draw_cast_sparks(item: RID, project: Callable, center: Vector3, age: float
 		var tint := Color(0.546875, 0.546875, 0.625) * envelope
 		for j in 4:
 			var corner: Vector2 = QUAD[j].rotated(turn) * size
-			_spark_points[used * 4 + j] = project.call(center + basis.x * corner.x + basis.y * corner.y)
+			if affine:
+				_spark_points[used * 4 + j] = p0 + bx * corner.x + by * corner.y
+			else:
+				_spark_points[used * 4 + j] = project.call(center + basis.x * corner.x + basis.y * corner.y)
 			_cast_colors[used * 4 + j] = tint
 		used += 1
 	if used == 0: return
@@ -347,16 +376,32 @@ func _release_ribbons(item: RID, project: Callable, center: Vector3, age: float,
 	# shortcut: effect-local phase seed until the presentation CRT draw is wired.
 	var seed := (reference + int(age * 0.3)) * 214013 + 2531011
 	var phase := float((seed >> 16) & 32767) * (TAU / 32767.0)
+	var p0: Vector2 = project.call(center)
+	var ax: Vector2 = project.call(center + Vector3(1.0, 0.0, 0.0)) - p0
+	var ay: Vector2 = project.call(center + Vector3(0.0, 1.0, 0.0)) - p0
+	var az: Vector2 = project.call(center + Vector3(0.0, 0.0, 1.0)) - p0
+	var probe := center + Vector3(30.0, 0.0, 50.0)
+	var affine := (p0 + ax * (probe.x - center.x) + ay * (probe.y - center.y) + az * (probe.z - center.z)).distance_squared_to(project.call(probe)) < 1.0
 	for i in 50:
 		var offset := progress * 100.0 + float(i)
 		var z := 50.0 + offset * 0.3
 		var angle := phase + offset * 0.25
 		var radial := Vector3(cos(angle), sin(angle), 0.0)
 		var point := center + Vector3(0.0, 0.0, z)
-		_ribbon_points[2 * i] = project.call(point + radial * 16.0)
-		_ribbon_points[2 * i + 1] = project.call(point + radial * 20.0)
-		_ribbon_points[100 + 2 * i] = project.call(point + radial * 18.0 + Vector3.BACK * 2.0)
-		_ribbon_points[101 + 2 * i] = project.call(point + radial * 18.0 - Vector3.BACK * 2.0)
+		var p1 := point + radial * 16.0
+		var p2 := point + radial * 20.0
+		var p3 := point + radial * 18.0 + Vector3.BACK * 2.0
+		var p4 := point + radial * 18.0 - Vector3.BACK * 2.0
+		if affine:
+			_ribbon_points[2 * i] = p0 + ax * (p1.x - center.x) + ay * (p1.y - center.y) + az * (p1.z - center.z)
+			_ribbon_points[2 * i + 1] = p0 + ax * (p2.x - center.x) + ay * (p2.y - center.y) + az * (p2.z - center.z)
+			_ribbon_points[100 + 2 * i] = p0 + ax * (p3.x - center.x) + ay * (p3.y - center.y) + az * (p3.z - center.z)
+			_ribbon_points[101 + 2 * i] = p0 + ax * (p4.x - center.x) + ay * (p4.y - center.y) + az * (p4.z - center.z)
+		else:
+			_ribbon_points[2 * i] = project.call(p1)
+			_ribbon_points[2 * i + 1] = project.call(p2)
+			_ribbon_points[100 + 2 * i] = project.call(p3)
+			_ribbon_points[101 + 2 * i] = project.call(p4)
 	_tint[0] = Color(0xd0a527ff) * sin(progress * PI)
 	RenderingServer.canvas_item_add_triangle_array(item, _ribbon_indices, _ribbon_points, _tint,
 		_ribbon_uv, PackedInt32Array(), PackedFloat32Array(), _textures[RELEASE_TEXTURES[1]].get_rid())
@@ -376,6 +421,15 @@ func _ground_sparks(item: RID, project: Callable, center: Vector3, age: float, r
 	var alpha := clampf(1.0 - age * 104.0 / 255.0, 0.0, 1.0)
 	var size := maxf(0.0, 20.0 - age * 8.0)
 	var basis := NativeProjection.CAMERA.inverse()
+	var p0: Vector2 = project.call(center)
+	var ax: Vector2 = project.call(center + Vector3(1.0, 0.0, 0.0)) - p0
+	var ay: Vector2 = project.call(center + Vector3(0.0, 1.0, 0.0)) - p0
+	var az: Vector2 = project.call(center + Vector3(0.0, 0.0, 1.0)) - p0
+	var bx := ax * basis.x.x + ay * basis.x.y + az * basis.x.z
+	var by := ax * basis.y.x + ay * basis.y.y + az * basis.y.z
+	var probe := center + basis.x * 10.0 + basis.y * 10.0
+	var probe_p := p0 + ax * (probe.x - center.x) + ay * (probe.y - center.y) + az * (probe.z - center.z)
+	var affine := probe_p.distance_squared_to(project.call(probe)) < 1.0
 	# shortcut: stable effect-local seed until the original CRT presentation draws can be joined.
 	var seed := reference
 	for i in GROUND_COUNT:
@@ -387,9 +441,15 @@ func _ground_sparks(item: RID, project: Callable, center: Vector3, age: float, r
 		var angle := float((seed >> 16) & 32767) / 32767.0 * TAU + 3.0 * age
 		var origin := center + Vector3(25.0 * cos(around), 25.0 * sin(around),
 			2.0 * age + acceleration * 0.5 * age * maxf(0.0, age - 1.0 / 60.0))
-		for j in 4:
-			var corner: Vector2 = QUAD[j].rotated(angle) * size
-			_spark_points[i * 4 + j] = project.call(origin + basis.x * corner.x + basis.y * corner.y)
+		if affine:
+			var pp := p0 + ax * (origin.x - center.x) + ay * (origin.y - center.y) + az * (origin.z - center.z)
+			for j in 4:
+				var corner: Vector2 = QUAD[j].rotated(angle) * size
+				_spark_points[i * 4 + j] = pp + bx * corner.x + by * corner.y
+		else:
+			for j in 4:
+				var corner: Vector2 = QUAD[j].rotated(angle) * size
+				_spark_points[i * 4 + j] = project.call(origin + basis.x * corner.x + basis.y * corner.y)
 	_tint[0] = Color(rgb | 0xff000000) * alpha
 	RenderingServer.canvas_item_add_triangle_array(item, _spark_indices, _spark_points, _tint, _spark_uv,
 		PackedInt32Array(), PackedFloat32Array(), _textures[SPARK].get_rid())

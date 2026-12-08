@@ -4700,8 +4700,8 @@ func validate_script_record(record: Dictionary) -> bool:
 	if record["op"] == ScriptVM.OP_CAST_EFFECT and is_chapter_pulse(record.get("offset", -1)):
 		return chapter_pulse(record, false)
 	if int(record["op"]) == ScriptVM.OP_NPC_GOTO:
-		if record["offset"] == 1718575: return daemon_empty_goto(record)
-		if record["offset"] == 71359: return chapter_two_vilya_goto(record, false)
+		if record.get("offset", -1) == 1718575: return daemon_empty_goto(record)
+		if record.get("offset", -1) == 71359: return chapter_two_vilya_goto(record, false)
 		var args: Array = record["args"]
 		if args == [[1, "res:17801"], [4, "cpos:res:17790"]] and session != null and session.campaign == "underworld":
 			return demon_vilya_cell() != NO_CELL

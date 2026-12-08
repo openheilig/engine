@@ -10630,6 +10630,7 @@ func _validate_native_world(state: Variant, snap: Dictionary, container: ItemIns
 				or not item.native_state.has(InventoryGrid.KEY) or item.definition_id in InventoryGrid.COSMETIC_HAIR):
 			return "saved hero chest item lacks its hero, grid anchor or native inventory binding"
 		if item.owner_id != 0 and item.location == ItemInstances.Location.INVENTORY \
+				and actors.has(item.owner_id) \
 				and _has_trade_service(int(actors[item.owner_id]["native_type"]), actor_runtime.get(item.owner_id, {})):
 			var tab: Variant = item.native_state.get("inventory_owner_ref")
 			if not tab is int or tab not in [20, 21, 22] or item.source_ref <= 0 or item.source_relation != 0:

@@ -109,15 +109,39 @@ func draw(item: RID, packet: Dictionary, project: Callable) -> Dictionary:
 	if phase[1] <= 0.0: return {"ok": true}
 	var center: Vector3 = packet["position"]
 	var age: float = state["age"]
-	for i in Phase.PARTICLES:
-		var seed := _seeds[i]
-		var angle := fposmod(age * seed.y, phase[1])
-		var point := center + Vector3(30.0 * cos(angle), 30.0 * sin(angle), 50.0 + sin(seed.x + age) * phase[2])
-		var v := i * 4
-		_points[v] = project.call(point - _x - _y)
-		_points[v + 1] = project.call(point - _x + _y)
-		_points[v + 2] = project.call(point + _x - _y)
-		_points[v + 3] = project.call(point + _x + _y)
+	# Floor projection is affine under orthographic camera (Sacred default).
+	# Project center + axes once, then place every particle by linear math.
+	var p0: Vector2 = project.call(center)
+	var ax: Vector2 = project.call(center + Vector3(1.0, 0.0, 0.0)) - p0
+	var ay: Vector2 = project.call(center + Vector3(0.0, 1.0, 0.0)) - p0
+	var az: Vector2 = project.call(center + Vector3(0.0, 0.0, 1.0)) - p0
+	var cdx := ax * _x.x + ay * _x.y + az * _x.z
+	var cdy := ax * _y.x + ay * _y.y + az * _y.z
+	var probe := center + Vector3(30.0, 0.0, 50.0)
+	var affine := (p0 + ax * (probe.x - center.x) + ay * (probe.y - center.y) + az * (probe.z - center.z)).distance_squared_to(project.call(probe)) < 1.0
+	if affine:
+		for i in Phase.PARTICLES:
+			var seed := _seeds[i]
+			var angle := fposmod(age * seed.y, phase[1])
+			var dx := 30.0 * cos(angle)
+			var dy := 30.0 * sin(angle)
+			var dz := 50.0 + sin(seed.x + age) * phase[2]
+			var v := i * 4
+			var pp := p0 + ax * dx + ay * dy + az * dz
+			_points[v] = pp - cdx - cdy
+			_points[v + 1] = pp - cdx + cdy
+			_points[v + 2] = pp + cdx - cdy
+			_points[v + 3] = pp + cdx + cdy
+	else:
+		for i in Phase.PARTICLES:
+			var seed := _seeds[i]
+			var angle := fposmod(age * seed.y, phase[1])
+			var point := center + Vector3(30.0 * cos(angle), 30.0 * sin(angle), 50.0 + sin(seed.x + age) * phase[2])
+			var v := i * 4
+			_points[v] = project.call(point - _x - _y)
+			_points[v + 1] = project.call(point - _x + _y)
+			_points[v + 2] = project.call(point + _x - _y)
+			_points[v + 3] = project.call(point + _x + _y)
 	RenderingServer.canvas_item_set_material(item, _material.get_rid())
 	RenderingServer.canvas_item_set_default_texture_filter(item, RenderingServer.CANVAS_ITEM_TEXTURE_FILTER_LINEAR)
 	RenderingServer.canvas_item_add_triangle_array(item, _indices, _points, _colors, _uv,

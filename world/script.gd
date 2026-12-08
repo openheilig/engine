@@ -1038,9 +1038,9 @@ func _apply(rec: Dictionary, host: Object) -> bool:
 		OP_ADD_REGION_POOL, OP_GET_REGION_POOL:
 			return host.region_pool(rec, true)
 		OP_NPC_GOTO:
-			if rec["offset"] == 1718575:
+			if rec.get("offset", -1) == 1718575:
 				return host.daemon_empty_goto(rec)
-			if rec["offset"] == 71359: return host.chapter_two_vilya_goto(rec, true)
+			if rec.get("offset", -1) == 71359: return host.chapter_two_vilya_goto(rec, true)
 			# (string handle, VARIANT cell). The cell is the (x, y, z) triple;
 			# z is 0 on every record read so far and is dropped HERE rather than
 			# in the parser, so the tag's real width stays visible above.

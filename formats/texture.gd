@@ -223,13 +223,12 @@ static func _argb4444_to_rgba8(px: PackedByteArray, n: int, start: int = 0) -> P
 		for b in 256:
 			_hi[b] = ((b & 15) | ((b >> 4) << 24)) * 17
 			_lo[b] = (((b >> 4) << 8) | ((b & 15) << 16)) * 17
-	var out := PackedByteArray()
-	out.resize(n * 4)
+	var out := PackedInt32Array()
+	out.resize(n)
 	for i in n:
 		var at := start + i * 2
-		out.encode_u32(i * 4, _lo[px[at]] | _hi[px[at + 1]])
-	return out
-
+		out[i] = _lo[px[at]] | _hi[px[at + 1]]
+	return out.to_byte_array()
 
 ## --- Model textures -------------------------------------------------------
 ##
