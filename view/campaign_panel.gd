@@ -144,7 +144,7 @@ func _init() -> void:
 
 func configure(install: String, chrome: RetailChrome) -> void:
 	_install = install
-	_resources = Sacred.Resources.new(install.path_join("scripts/us/global.res"))
+	_resources = Sacred.Resources.for_install(install)
 	_back.text = _resources.by_name("UI_NET_BACK").strip_edges()
 	_begin.text = _resources.by_id(1029).strip_edges()
 	var import_text := _resources.by_name("UI_IMPORT").strip_edges()
@@ -160,7 +160,7 @@ func configure(install: String, chrome: RetailChrome) -> void:
 		if not label.is_empty(): _difficulty_names[index] = label
 	_chrome = chrome
 	var caption_font := FontFile.new()
-	if caption_font.load_dynamic_font(install.path_join("font/caroling.ttf")) == OK:
+	if caption_font.load_dynamic_font(InstallProfile.resolve_case(install, "font/caroling.ttf")) == OK:
 		_caption_font = caption_font
 	for slot: Button in _empty_slots:
 		slot.add_theme_color_override("font_color",Color.WHITE)
@@ -288,11 +288,11 @@ func open(install: String, chosen_campaign: String = "") -> void:
 	_select_hero("")
 
 
-func fit_widescreen(reference_width: float) -> void:
-	_wide.fit(reference_width)
+func fit_widescreen(reference_size: Vector2) -> void:
+	_wide.fit(reference_size)
 	if _viewport == null:
 		return
-	var pad := WIDE_MODEL_PAD if reference_width > CANVAS.x + 1.0 else 0
+	var pad := WIDE_MODEL_PAD if reference_size.x > CANVAS.x + 1.0 else 0
 	var render_width := CANVAS.x + 2 * pad
 	if _viewport.size.x != render_width:
 		# With vertical FOV locked, symmetric padding reveals the clipped models

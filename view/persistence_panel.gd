@@ -222,7 +222,7 @@ func _resize_menu() -> void:
 	var stage := RetailChrome.reference_canvas(_root.size)
 	_campaign_setup.position = stage.origin
 	_campaign_setup.scale = stage.get_scale()
-	_campaign_setup.fit_widescreen(_root.size.x / stage.get_scale().x)
+	_campaign_setup.fit_widescreen(_root.size / stage.get_scale().x)
 
 
 

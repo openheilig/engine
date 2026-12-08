@@ -146,6 +146,27 @@ func _check_activation(Stage: Script, source: String, save: String) -> void:
 		and FileAccess.get_file_as_string(first["path"].path_join("sacred")) == contents[0] \
 		and FileAccess.get_file_as_string(save) == "retained save",
 		"rejected activation preserves the app-private selection and save without the source")
+	names[0] = "Sacred.exe"
+	contents[0] = "MZ"
+	for i in range(1, names.size()):
+		var parts: PackedStringArray = names[i].split("/")
+		parts[0] = parts[0].to_upper()
+		names[i] = "/".join(parts)
+	var windows := source + "-windows"
+	_fixture(windows, names, contents)
+	DirAccess.remove_absolute(windows.path_join("openheilig-import.json"))
+	var settings := "__support/app/Settings.cfg"
+	_write(windows.path_join(settings), "DETAILLEVEL : 2\n".to_utf8_buffer())
+	_write(windows.path_join("__support/app/Other.cfg"), "Not game data".to_utf8_buffer())
+	var win: Dictionary = Stage.import_tree(windows, destination)
+	if expect(win["ok"], "a plain Windows Gold folder copies through the Android importer"):
+		expect(FileAccess.file_exists(win["path"].path_join(settings)) \
+			and not FileAccess.file_exists(win["path"].path_join("__support/app/Other.cfg")),
+			"only the shipped Windows settings template is copied from installer support")
+		expect(Stage.select_verified(win["path"]).is_empty() and Stage.selected_install() == win["path"],
+			"mixed-case Windows Gold data can be selected without disturbing the prior import")
+		expect(Stage.validate_runtime(first["path"]).is_empty() and FileAccess.get_file_as_string(save) == "retained save",
+			"switching to Windows Gold preserves Linux Gold and the save")
 
 
 func _fixture(root: String, names: Array, text: Array) -> Dictionary:

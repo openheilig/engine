@@ -24,6 +24,8 @@ var _legacy_uvs: Dictionary[int, Rect2] = {}
 var _legacy_quad_height := 0
 
 func mount(path: String, pixel_size := NOMINAL) -> bool:
+	if not FileAccess.file_exists(path):
+		path = InstallProfile.resolve_case(path.get_base_dir(), path.get_file())
 	pixels = pixel_size
 	_glyphs.clear()
 	_legacy_glyphs.clear()
@@ -67,7 +69,7 @@ func mount(path: String, pixel_size := NOMINAL) -> bool:
 			error = "owned font metric table is outside file"
 			return false
 		var tag := bytes.slice(at, at + 4).get_string_from_ascii()
-		if tag in ["head", "hhea"]:
+		if tag in ["head", "hhea", "OS/2"]:
 			tables[tag] = bytes.slice(offset, offset + length)
 	var head: PackedByteArray = tables.get("head", PackedByteArray())
 	var hhea: PackedByteArray = tables.get("hhea", PackedByteArray())
@@ -75,7 +77,15 @@ func mount(path: String, pixel_size := NOMINAL) -> bool:
 		error = "owned font lacks bounded head/hhea metrics"
 		return false
 	var units := _u16(head, 18)
-	var face_height := _s16(hhea, 4) - _s16(hhea, 6) + _s16(hhea, 8)
+	var descent := _s16(hhea, 6)
+	var face_height := _s16(hhea, 4) - descent + _s16(hhea, 8)
+	# Russian retail Antiqua stores a positive hhea descender. Subtracting
+	# it gives 14 px at 21 px nominal and puts Cyrillic ink on adjacent rows.
+	# Use the same face's unsigned Windows ascent/descent in this case.
+	if descent > 0:
+		var windows_metrics: PackedByteArray = tables.get("OS/2", PackedByteArray())
+		if windows_metrics.size() >= 78:
+			face_height = _u16(windows_metrics, 74) + _u16(windows_metrics, 76)
 	# FT size metrics height rounds to a pixel grid; native C(26.6) then
 	# returns that integral height. No ascent+descent or screenshot tuning.
 	height = int(floor(float(face_height * pixels) / units + 0.5))

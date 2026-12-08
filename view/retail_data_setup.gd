@@ -35,8 +35,18 @@ func _ready() -> void:
 	overlay.add_child(_safe)
 	_safe.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	var center := CenterContainer.new()
-	_safe.add_child(center)
-	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	if _android:
+		var scroll := ScrollContainer.new()
+		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		scroll.follow_focus = true
+		_safe.add_child(scroll)
+		scroll.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		center.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		scroll.add_child(center)
+	else:
+		_safe.add_child(center)
+		center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_panel = PanelContainer.new()
 	center.add_child(_panel)
 	var style := StyleBoxFlat.new()
@@ -51,9 +61,11 @@ func _ready() -> void:
 	var title := Label.new()
 	title.text = "OpenHeilig game data"
 	title.add_theme_font_size_override("font_size", 24)
+	if _android:
+		title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	body.add_child(title)
 	var instructions := Label.new()
-	instructions.text = "Select your Sacred Gold folder for Linux. OpenHeilig copies and verifies its game data; existing saves stay unchanged." \
+	instructions.text = "Select your Sacred Gold folder for Linux or Windows. OpenHeilig copies and verifies its game data; existing saves stay unchanged." \
 		if _android else "Select the folder where Sacred Gold is installed. OpenHeilig reads it there and remembers it; nothing is copied."
 	instructions.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	body.add_child(instructions)
@@ -90,11 +102,18 @@ func _layout() -> void:
 	var pixels := DisplayServer.get_display_safe_area() if _android else Rect2i()
 	var safe := visible_rect.intersection(screen.affine_inverse() * Rect2(pixels)) if pixels.has_area() else visible_rect
 	if not safe.has_area(): safe = visible_rect
-	_safe.position = safe.position + Vector2(12, 12)
-	_safe.size = (safe.size - Vector2(24, 24)).max(Vector2(1, 1))
-	_panel.custom_minimum_size.x = minf(440.0, _safe.size.x)
-	var dpi := DisplayServer.screen_get_dpi()
-	var target := maxf(48.0, (float(dpi) / 160.0) * 48.0 / screen.y.length())
+	var density := maxf(1.0, DisplayServer.screen_get_dpi() / 160.0 / screen.y.length())
+	_layout_safe(safe, density)
+
+
+func _layout_safe(safe: Rect2, density: float) -> void:
+	# Scale the whole prompt, not just the touch targets. Short windows scroll.
+	var factor := minf(density, safe.size.x / 304.0) if _android else 1.0
+	_safe.scale = Vector2.ONE * factor
+	_safe.position = safe.position + Vector2(12, 12) * factor
+	_safe.size = (safe.size / factor - Vector2(24, 24)).max(Vector2.ONE)
+	_panel.custom_minimum_size.x = minf(440.0, _safe.size.x - 16.0 if _android else _safe.size.x)
+	var target := maxf(48.0, 48.0 * density / factor)
 	_choose.custom_minimum_size.y = target
 	_cancel.custom_minimum_size.y = target
 
@@ -102,12 +121,25 @@ func _layout() -> void:
 func _pick() -> void:
 	if _picking or _busy: return
 	var native := DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE)
-	if _android and not native:
+	var bridge := Engine.get_singleton("OpenHeiligUpdater") if _android else null
+	if _android and not native and bridge == null:
 		_status.text = "The Android folder picker is unavailable."
 		return
 	_picking = true
 	_choose.disabled = true
 	_status.text = ""
+	if bridge != null:
+		bridge.call("chooseRetailFolder")
+		while is_inside_tree() and _picking:
+			await get_tree().process_frame
+			var result: String = bridge.call("retailFolderResult")
+			if result == "error":
+				_retry("Read access was not granted. Choose the game data folder again.")
+				return
+			if not result.is_empty():
+				_picked(result != "cancel", PackedStringArray([result]), 0, true)
+				return
+		return
 	if native and DisplayServer.file_dialog_show("Choose game data", "", "", false,
 			DisplayServer.FILE_DIALOG_MODE_OPEN_DIR, PackedStringArray(), _picked) == OK:
 		return
@@ -126,7 +158,7 @@ func _pick() -> void:
 	_dialog.popup_centered_clamped(Vector2i(744, 520), 0.92)
 
 
-func _picked(ok: bool, paths: PackedStringArray, _filter: int) -> void:
+func _picked(ok: bool, paths: PackedStringArray, _filter: int, native_grant := false) -> void:
 	_picking = false
 	if not ok:
 		_retry("")
@@ -135,7 +167,7 @@ func _picked(ok: bool, paths: PackedStringArray, _filter: int) -> void:
 		_use_install(paths[0] if paths.size() == 1 else "")
 		return
 	if paths.size() != 1 or not paths[0].begins_with("content://") or paths[0].contains("#") \
-			or not _take_read_grant(paths[0]):
+			or (not native_grant and not _take_read_grant(paths[0])):
 		_retry("Read access was not granted. Choose the game data folder again.")
 		return
 	_busy = true
@@ -183,9 +215,6 @@ func _use_install(path: String) -> void:
 	var profile := InstallProfile.probe(path)
 	if not profile.ok():
 		_retry(profile.error_text())
-		return
-	if not Sacred.is_install(path):
-		_retry("This folder has no lowercase pak/tiles.pak and world/sectors.wldx.")
 		return
 	Sacred.save_install(path)
 	finished.emit(path)

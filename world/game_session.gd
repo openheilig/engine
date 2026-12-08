@@ -4049,7 +4049,7 @@ func item_label(item: ItemInstances.Instance) -> String:
 		return _pickup_resource(reference)
 	if not name_roll.is_empty():
 		if _hud_resources == null:
-			_hud_resources = Sacred.Resources.new(install.path_join("scripts/us/global.res"))
+			_hud_resources = Sacred.Resources.for_install(install)
 		var candidate := int(name_roll.get("resource_candidate", 0))
 		var text := _pickup_resource(candidate) if candidate != 0 else ""
 		if not text.is_empty(): return text
@@ -9075,7 +9075,7 @@ func definition_label(type: int) -> String:
 func _pickup_resource(ref: int) -> String:
 	if ref >= 0x80000000: ref -= 0x100000000
 	if _hud_resources == null:
-		_hud_resources = Sacred.Resources.new(install.path_join("scripts/us/global.res"))
+		_hud_resources = Sacred.Resources.for_install(install)
 	return Sacred.Resources.presentation_text(_hud_resources.by_id(ref))
 
 const ATTRIBUTE_NAMES := ["Strength", "Endurance", "Dexterity", "Physical regeneration", "Mental regeneration", "Charisma"]
@@ -9372,7 +9372,7 @@ func learn_skill(id: int) -> String:
 	return ""
 
 func skill_name(id: int) -> String:
-	if _hud_resources == null: _hud_resources = Sacred.Resources.new(install.path_join("scripts/us/global.res"))
+	if _hud_resources == null: _hud_resources = Sacred.Resources.for_install(install)
 	var label := Sacred.Resources.presentation_text(_hud_resources.by_id(9399 + id))
 	return label if not label.is_empty() else "Skill %d" % id
 
@@ -9383,7 +9383,7 @@ static func potion_slot(definition: int) -> int:
 
 func inventory_rows() -> Array[Dictionary]:
 	if _hud_resources == null:
-		_hud_resources = Sacred.Resources.new(install.path_join("scripts/us/global.res"))
+		_hud_resources = Sacred.Resources.for_install(install)
 	var rows: Array[Dictionary] = []
 	var actor := registry.get_actor(player_id)
 	for item: ItemInstances.Instance in items.all_instances():
@@ -12151,7 +12151,7 @@ func learned_arts() -> Array[Dictionary]:
 	var actor := registry.get_actor(player_id)
 	if actor == null: return out
 	if _hud_resources == null:
-		_hud_resources = Sacred.Resources.new(install.path_join("scripts/us/global.res"))
+		_hud_resources = Sacred.Resources.for_install(install)
 	for art: Dictionary in actor.native_runtime["combat_arts"]:
 		var row := art.duplicate(true)
 		var presentation := _art_data.presentation(int(art["id"]))
@@ -12179,7 +12179,7 @@ func hero_effect_lines() -> String:
 	var actor := registry.get_actor(player_id)
 	if actor == null or actor.native_runtime.is_empty(): return ""
 	if _hud_resources == null:
-		_hud_resources = Sacred.Resources.new(install.path_join("scripts/us/global.res"))
+		_hud_resources = Sacred.Resources.for_install(install)
 	var equipment := _native_equipment(actor)
 	if equipment.has("error"): return ""
 	return preload("res://world/bonus_summary.gd").collect(equipment["equipped"],actor,_hud_resources,_art_data)
@@ -12241,7 +12241,7 @@ func character_text() -> String:
 	return text
 
 func journal_entries() -> Array[Dictionary]:
-	if _hud_resources == null: _hud_resources = Sacred.Resources.new(install.path_join("scripts/us/global.res"))
+	if _hud_resources == null: _hud_resources = Sacred.Resources.for_install(install)
 	var grouped := {}
 	var entries: Array[Dictionary] = []
 	for line: Dictionary in quest_log.lines:

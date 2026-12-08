@@ -1,10 +1,8 @@
 class_name SacredSoundNames
 extends RefCounted
-## A0: the retail sound-id table, read at RUNTIME from the user's own
-## install/sacred -- never shipped. The binary carries a static
-## { int32 id; char name[64] } array, 6869 records, at .data vaddr
-## 0x879AC80 (Linux 1.0.02; entry 0 = SOUND_FX_INVALID; ids are not
-## indexes). Proof and addresses: tmp/a0-music/notes.md.
+## Read the static {int32 id; char name[64]} table from the owned executable.
+## Linux Gold 1.0.02 uses an ELF virtual address; English and Russian Gold
+## 2.28 use different PE file offsets. IDs, not row indices, select sounds.
 ##
 ## cMSS::playMusic (sub_84E78C0) builds the audio path as: strip the
 ## "SOUND_FX_" prefix, append ".ogg"; the pack-aware fopen wrapper
@@ -15,6 +13,9 @@ const PREFIX := "SOUND_FX_"
 const TABLE_VADDR := 0x879AC80
 const RECORD := 68
 const COUNT := 6869
+const PE_TABLE_OFFSETS := [0x564870, 0x563878]
+const Common := preload("res://formats/common.gd")
+const Pak := preload("res://formats/pak.gd")
 
 ## Fallback subset (sector-music ids) transcribed from the same table;
 ## used only when the runtime parse fails (e.g. a non-1.0.02 binary whose
@@ -63,65 +64,46 @@ const FALLBACK := {
 }
 
 static var _cache: Dictionary = {}
-static var _loaded := false
+static var _cached_install := ""
 
 
-## The full id -> stem table (stem = name minus SOUND_FX_, uppercase as
-## shipped). Reads install/sacred's PT_LOAD segments once; falls back to
-## the transcribed subset if the binary is missing or shaped differently.
+## The full id -> stem table (without SOUND_FX_), cached for the active install.
 static func table(install: String) -> Dictionary:
-	if _loaded:
+	if install == _cached_install and not _cache.is_empty():
 		return _cache
-	_loaded = true
-	var parsed := _parse_binary(install.path_join("sacred"))
-	# Entry 0 (SOUND_FX_INVALID) and any non-positive ids are filtered, so
-	# accept anything close to the full 6869 rather than demanding an exact
-	# filtered count.
-	_cache = parsed if parsed.size() >= COUNT - 16 else FALLBACK.duplicate()
+	_cached_install = install
+	var elf := install.path_join("sacred")
+	var parsed := _read_table(elf, Common.elf_vaddr_offset(elf, TABLE_VADDR))
+	if parsed.is_empty():
+		var pe := InstallProfile.resolve_case(install, "sacred.exe")
+		if not pe.is_empty():
+			for offset: int in PE_TABLE_OFFSETS:
+				parsed = _read_table(pe, offset)
+				if not parsed.is_empty():
+					break
+	_cache = parsed if not parsed.is_empty() else FALLBACK.duplicate()
 	return _cache
 
 
-## ELF32: find the PT_LOAD covering TABLE_VADDR, translate to a file
-## offset, read COUNT records of {i32 id; char[64] name}.
-static func _parse_binary(path: String) -> Dictionary:
+static func _read_table(path: String, offset: int) -> Dictionary:
+	if offset < 0:
+		return {}
 	var f := FileAccess.open(path, FileAccess.READ)
-	if f == null:
+	if f == null or offset > f.get_length() - COUNT * RECORD:
 		return {}
-	# Magic + class/data/version bytes; EI_OSABI is 3 (Linux) in this
-	# binary, so bytes 4-7 read 0x03010101, not the textbook 0x00010101.
-	if f.get_32() != 0x464C457F or (f.get_32() & 0x00FFFFFF) != 0x00010101:
-		return {}
-	f.seek(28)
-	var phoff := f.get_32()
-	f.seek(42)
-	var phentsize := f.get_16()
-	var phnum := f.get_16()
-	var file_off := -1
-	for i in phnum:
-		f.seek(phoff + i * phentsize)
-		var p_type := f.get_32()
-		var p_offset := f.get_32()
-		var p_vaddr := f.get_32()
-		f.get_32()  # p_paddr
-		var p_filesz := f.get_32()
-		var p_memsz := f.get_32()
-		if p_type == 1 and p_vaddr <= TABLE_VADDR and TABLE_VADDR < p_vaddr + p_memsz:
-			if TABLE_VADDR - p_vaddr >= p_filesz:
-				return {}  # BSS-only coverage: the table would not be in the file.
-			file_off = p_offset + (TABLE_VADDR - p_vaddr)
-			break
-	if file_off < 0:
+	f.seek(offset)
+	var rows := f.get_buffer(COUNT * RECORD)
+	if rows.size() != COUNT * RECORD or rows.slice(4, 20).get_string_from_ascii() != "SOUND_FX_INVALID" or rows[20] != 0:
 		return {}
 	var out: Dictionary = {}
-	f.seek(file_off)
-	for i in COUNT:
-		var id := f.get_32()  # signed, but ids are positive
-		var raw := f.get_buffer(64)
-		var z := raw.find(0)
-		var name := raw.slice(0, z if z >= 0 else 64).get_string_from_ascii()
-		if id > 0 and not name.is_empty():
+	for at in range(0, rows.size(), RECORD):
+		var id := rows.decode_u32(at)
+		var raw := rows.slice(at + 4, at + RECORD)
+		var end := raw.find(0)
+		var name := raw.slice(0, end if end >= 0 else raw.size()).get_string_from_ascii()
+		if id > 0 and name.begins_with(PREFIX):
 			out[id] = name.trim_prefix(PREFIX)
-	return out
+	return out if out.size() >= COUNT - 16 else {}
 
 
 ## Retail's path for id: mp3/<stem lowercase>.ogg, or "" for an unknown id
@@ -131,6 +113,26 @@ static func ogg_relpath(id: int, install: String) -> String:
 	if stem.is_empty():
 		return ""
 	return "mp3/%s.ogg" % stem.to_lower()
+
+
+## Linux Gold ships Vorbis; Windows Gold ships MP3 under the same names.
+static func music_stream(id: int, install: String, loop: bool) -> AudioStream:
+	var rel := ogg_relpath(id, install)
+	if rel.is_empty():
+		return null
+	var path := Pak.resolve(install.path_join(rel))
+	if FileAccess.file_exists(path):
+		var ogg := AudioStreamOggVorbis.load_from_file(path)
+		if ogg != null:
+			ogg.loop = loop
+		return ogg
+	path = Pak.resolve(install.path_join(rel.get_basename() + ".mp3"))
+	if not FileAccess.file_exists(path):
+		return null
+	var mp3 := AudioStreamMP3.new()
+	mp3.data = FileAccess.get_file_as_bytes(path)
+	mp3.loop = loop
+	return mp3 if mp3.get_length() > 0.0 else null
 
 
 ## True for the ambience families; retail branches on memcmp(name+9,"ATMO",4)

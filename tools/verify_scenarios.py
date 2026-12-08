@@ -71,6 +71,17 @@ def sector_lifecycle_error(state):
     return ""
 
 
+# Mirrors formats/triggers.gd PORTO_DOOR_NAMES, UNDERWORLD_DOOR_NAMES and the
+# special names validate_script_triggers accepts with a non-zero reference.
+PORTO_DOOR_NAMES = ("770", "771", "772", "773", "774", "775", "776", "735")
+UNDERWORLD_DOOR_NAMES = ("83", "43", "38", "50", "51", "64", "65", "66", "67", "94", "95", "962")
+SPECIAL_DOOR_NAMES = ("740", "chest701", "chest_demon4", "chest_demon2", "811", "860")
+
+
+def door_named(names, self_id, group):
+    return any(names.get(name, -1) == self_id for name in group)
+
+
 def script_triggers_error(value, states):
     if not isinstance(states, list) or not all(bounded_int(v, 0, 65535) for v in states) \
             or not isinstance(value, dict) or set(value) != {"records", "names", "patches"} \
@@ -83,10 +94,16 @@ def script_triggers_error(value, states):
         if not isinstance(record, dict) or set(record) != {
                 "self", "flags", "ref", "state", "prerequisite"} \
                 or not all(bounded_int(v, 0, 0xffffffff) for v in record.values()) \
-                or record["self"] != base + index or record["flags"] not in (0x81, 0x82) \
-                or record["ref"] != 0 or record["prerequisite"] != 0 \
+                or record["self"] != base + index or record["flags"] not in (0x81, 0x82, 0x2081) \
+                or record["ref"] > 0x7fffffff or record["prerequisite"] != 0 \
                 or record["state"] > 65535:
             return "invalid source trigger definition"
+        if record["ref"] != 0 or record["flags"] == 0x2081:
+            porto = door_named(value["names"], record["self"], PORTO_DOOR_NAMES)
+            if record["ref"] <= 16 or record["flags"] == 0x82 \
+                    or (not porto and not door_named(
+                        value["names"], record["self"], SPECIAL_DOOR_NAMES + UNDERWORLD_DOOR_NAMES)):
+                return "invalid source trigger definition"
     for name, identity in value["names"].items():
         if not isinstance(name, str) or not name or name != name.lower() \
                 or not bounded_int(identity, base, limit - 1):
@@ -225,7 +242,8 @@ def dialogue_error(dialogue, cast_records, actor_ids, hero_id=0):
         return "malformed compass selection"
     for quest, target in dialogue["quest_targets"].items():
         if not isinstance(quest, str) or re.fullmatch(r"-?\d+", quest) is None \
-                or not isinstance(target, dict) or set(target) != {"cell", "radius"} \
+                or not isinstance(target, dict) or not {"cell", "radius"} <= set(target) <= {"cell", "radius", "handle"} \
+                or ("handle" in target and not isinstance(target["handle"], str)) \
                 or not vector(target["cell"]) \
                 or not all(integer(v, -2**63) for v in target["cell"]) \
                 or not integer(target["radius"], -2**63):
@@ -2570,7 +2588,9 @@ def run_engine(engine, out, scenario, install, env):
                "--rendering-driver", "vulkan", "--audio-driver", "Dummy", "--",
                f"--install={install}", f"--class={scenario['class']}",
                f"--campaign={scenario['campaign']}", f"--scenario={scenario['name']}",
-               f"--checkpoint-out={sidecar}", f"--scenario-run-id={run_id}"]
+               f"--checkpoint-out={sidecar}", f"--scenario-run-id={run_id}",
+               # Fixed native UI clock: otherwise it is OS uptime and differs between repeat runs.
+               "--input-clock=1000.0"]
     log_path = directory / "engine.log"
     started_ns = time.time_ns()
     with log_path.open("w") as log:

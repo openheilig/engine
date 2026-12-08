@@ -20,6 +20,9 @@ const TEXT_COLOR := Color8(248, 232, 165)
 const DEFAULT_IMAGE := "LOADING0.BMP"
 ## 80C9FC6's stage table (flt_8732020..8732068), in save order.
 const SAVE_STAGES := {"Init": 10.0, "Hdd": 98.0}
+## Bitmap resource IDs 0x70 (empty) / 0x71 (full) in Gold 2.28 PE.
+const PE_BAR_OFFSETS := [[0x6502b8, 0x665080], [0x64f2b8, 0x664080]]
+const BAR_DIB_SIZE := 40 + ((813 * 3 + 3) & ~3) * 35
 
 var _install := ""
 var _canvas: Control
@@ -51,9 +54,18 @@ func _init(install: String) -> void:
 	_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_canvas.draw.connect(_draw_canvas)
 	add_child(_canvas)
-	_full = _bitmap(install.path_join("resource"), "progBarFullUW.bmp")
-	_empty = _bitmap(install.path_join("resource"), "progBarEmptyUW.bmp")
+	_full = _bitmap(install.path_join("resource"), "progBarFullUW.bmp", false)
+	_empty = _bitmap(install.path_join("resource"), "progBarEmptyUW.bmp", false)
+	if _full == null or _empty == null:
+		var bars := _windows_bars(install)
+		if not bars.is_empty():
+			_empty = bars[0]
+			_full = bars[1]
+		else:
+			push_warning("loading screen: retail progress bar textures are unavailable")
 	var font_path := _find(install.path_join("resource"), "liberationserif-regular.ttf")
+	if font_path.is_empty():
+		font_path = _find(install.path_join("font"), "antqs__.ttf")
 	if font_path != "":
 		_font = FontFile.new()
 		if _font.load_dynamic_font(font_path) != OK:
@@ -190,6 +202,9 @@ func _draw_canvas() -> void:
 		return
 	var h := float(BAR_SIZE.y)
 	var w := float(_drawn_width)
+	if _full == null or _empty == null:
+		_canvas.draw_rect(Rect2(Vector2(BAR_AT), Vector2(BAR_SIZE)), Color("#292521"))
+		_canvas.draw_rect(Rect2(Vector2(BAR_AT), Vector2(w, h)), Color("#b72f23"))
 	if _full != null:
 		_canvas.draw_texture_rect_region(_full, Rect2(Vector2(BAR_AT), Vector2(w, h)),
 			Rect2(0.0, 0.0, w, h))
@@ -209,22 +224,46 @@ func _draw_canvas() -> void:
 	_canvas.draw_string(_font, at, _drawn_text, HORIZONTAL_ALIGNMENT_LEFT, -1, TEXT_SIZE, TEXT_COLOR)
 
 
-## Retail names files with DOS case ("LoadingUW00.bmp"); the install is
-## lower-case. Resolve within the one directory, never by guessing a path.
+static func _windows_bars(install: String) -> Array[Texture2D]:
+	var file := FileAccess.open(InstallProfile.resolve_case(install, "sacred.exe"), FileAccess.READ)
+	if file == null or file.get_16() != 0x5a4d:
+		return []
+	for offsets: Array in PE_BAR_OFFSETS:
+		var bars: Array[Texture2D] = []
+		for offset: int in offsets:
+			if offset > file.get_length() - BAR_DIB_SIZE:
+				break
+			file.seek(offset)
+			var dib := file.get_buffer(BAR_DIB_SIZE)
+			if dib.size() != BAR_DIB_SIZE or dib.decode_u32(0) != 40 \
+					or dib.decode_u32(4) != BAR_SIZE.x or dib.decode_u32(8) != BAR_SIZE.y \
+					or dib.decode_u32(12) != 0x00180001 or dib.decode_u32(16) != 0:
+				break
+			# PE bitmap resources are DIBs; prepend only the BMP file header.
+			var bmp := PackedByteArray()
+			bmp.resize(14)
+			bmp.encode_u16(0, 0x4d42)
+			bmp.encode_u32(2, 14 + dib.size())
+			bmp.encode_u32(10, 14 + 40)
+			bmp.append_array(dib)
+			var image := Image.new()
+			if image.load_bmp_from_buffer(bmp) != OK:
+				break
+			bars.append(ImageTexture.create_from_image(image))
+		if bars.size() == 2:
+			return bars
+	return []
+
+
 static func _find(dir_path: String, name: String) -> String:
-	var dir := DirAccess.open(dir_path)
-	if dir == null:
-		return ""
-	for file in dir.get_files():
-		if file.nocasecmp_to(name) == 0:
-			return dir_path.path_join(file)
-	return ""
+	return InstallProfile.resolve_case(dir_path.get_base_dir(), dir_path.get_file().path_join(name))
 
 
-static func _bitmap(dir_path: String, name: String) -> Texture2D:
+static func _bitmap(dir_path: String, name: String, warn_missing := true) -> Texture2D:
 	var path := _find(dir_path, name)
 	if path.is_empty():
-		push_warning("loading screen: %s/%s is not installed" % [dir_path, name])
+		if warn_missing:
+			push_warning("loading screen: %s/%s is not installed" % [dir_path, name])
 		return null
 	var image := Image.new()
 	if image.load_bmp_from_buffer(FileAccess.get_file_as_bytes(path)) != OK:

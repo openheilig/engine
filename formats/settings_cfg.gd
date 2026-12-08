@@ -26,13 +26,28 @@ static func load_startup(user_path: String, install_root: String) -> RefCounted:
 	if user.found:
 		user.provenance = "user"
 		return user
-	var template: RefCounted = new(install_root.path_join("settings.cfg"))
+	var template: RefCounted = new(InstallProfile.settings_path(install_root))
 	if template.found:
 		template.provenance = "install-template"
 		return template
 	var absent: RefCounted = new("")
 	absent.provenance = "absent"
 	return absent
+
+
+func resource_path(install_root: String) -> String:
+	var path := _language_resource(install_root, values.get("LANGUAGE", ""))
+	if path.is_empty() and provenance != "install-template":
+		var template := new(InstallProfile.settings_path(install_root))
+		path = _language_resource(install_root, template.values.get("LANGUAGE", ""))
+	return InstallProfile.resolve_case(install_root, "scripts/us/global.res") if path.is_empty() else path
+
+
+static func _language_resource(install_root: String, language: String) -> String:
+	var code := language.to_lower()
+	if code.length() != 2 or not code.is_valid_identifier() or code[0] == "_" or code[1] == "_" or code[1].is_valid_int():
+		return ""
+	return InstallProfile.resolve_case(install_root, "scripts/%s/global.res" % code)
 
 
 func _init(path: String) -> void:

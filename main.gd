@@ -90,6 +90,10 @@ var _export_sera_path := ""
 # --- Semantic capture protocol (tools/scenarios.json, tools/checkpoint.gd) ---
 var _scenario_requested := false
 var _scenario_name := ""
+## Scenario runs: the simulation and gear tick stay still until the timeline starts,
+## so settle frames (a varying count) cannot change the state the first shot captures.
+var _scenario_timeline_active := false
+var _timeline_start_frame := 0
 var _scenario_route := ""
 var _scenario_checkpoints: Dictionary = {}
 var _scenario_steps: Array = []
@@ -138,6 +142,7 @@ var _android_suspended := false
 const AndroidActionStrip := preload("res://view/android_action_strip.gd")
 var _android_actions: AndroidActionStrip
 var _retail_data_setup: RetailDataSetup
+var _android_safe_area := Rect2i()
 ## Combat and its timing are session-owned, never a view-stepped brain.
 ## Live quest state is session-owned; checkpoints read its actual cast.
 var _quest_log: QuestLog = null
@@ -548,11 +553,20 @@ func _boot_phase(label: String, value: int) -> void:
 
 
 func _ready() -> void:
+	GameLog.start(GameLog.device_context())
 	_android = OS.get_name() == "Android"
 	_android_touch = _android
 	if _android:
 		get_tree().quit_on_go_back = false
 		get_window().go_back_requested.connect(_on_android_back)
+		_android_safe_area = DisplayServer.get_display_safe_area()
+		# A 180° rotation moves the cutout without resizing the viewport.
+		var insets := Timer.new()
+		insets.process_mode = Node.PROCESS_MODE_ALWAYS
+		insets.wait_time = 0.15
+		insets.autostart = true
+		insets.timeout.connect(_update_android_safe_area)
+		add_child(insets)
 	Input.joy_connection_changed.connect(_on_pad_connection_changed)
 	_boot_baseline_ms = Time.get_ticks_msec()
 	var argv := OS.get_cmdline_user_args() + OS.get_cmdline_args()
@@ -627,14 +641,17 @@ func _ready() -> void:
 	# it also names the GFXSTARTUP/GFXLOADING images (8099ADC/809A3C0).
 	# A first-run profile has no ~/.lgp user file; retail starts from the
 	# install template, so use it and report that origin (never as the user's).
-	_retail_settings = Sacred.SettingsCfg.load_startup(
-		OS.get_environment("HOME").path_join(".lgp/sacred/settings.cfg"), install)
+	var windows_gold := Sacred.last_profile != null and Sacred.last_profile.family == InstallProfile.Family.WINDOWS_GOLD
+	var user_settings := "" if windows_gold else OS.get_environment("HOME").path_join(".lgp/sacred/settings.cfg")
+	_retail_settings = Sacred.SettingsCfg.load_startup(user_settings, install)
 	PlayerSettings.initialize(_retail_settings, argv)
 	_loading = RetailLoading.new(install)
 	add_child(_loading)
 	_loading.visibility_changed.connect(_update_cursor)
 	# 8097A42: GFXSTARTUP from the first frame, bar at 0 with no text.
+	var _tl := Time.get_ticks_msec()
 	_loading.open(RetailLoading.setting_image(_retail_settings, "GFXSTARTUP"))
+	if _boot_phases: _boot_phase("loading-open", Time.get_ticks_msec() - _tl)
 	await _loading.direct(0.0, "")
 	var loading := ContentLoading.new()
 	add_child(loading)
@@ -647,6 +664,7 @@ func _ready() -> void:
 	# The bar advances with the bytes hashed, up to retail's 50 below.
 	var profile = await loading.prepare(install, mod_roots,
 		func(share: float) -> void: _loading.direct(50.0 * share, ""))
+	if _boot_phases: _boot_phase("content-verify", Time.get_ticks_msec() - _tl)
 	loading.queue_free()
 	if not is_inside_tree():
 		return
@@ -1410,12 +1428,16 @@ func _ready() -> void:
 			if not _restored_on_boot:
 				if _show_creatures and models != null:
 					_build_creatures(install, models, player_cell)
+					if _boot_phases: _boot_phase("cast-creatures", Time.get_ticks_msec() - _bt_cast)
 				if _show_npcs and models != null:
 					_build_npcs(install, models, player_cell)
+					if _boot_phases: _boot_phase("cast-npcs", Time.get_ticks_msec() - _bt_cast)
 				if models != null:
 					_build_quest_cast(install, models, items, tex_pak)
+					if _boot_phases: _boot_phase("cast-quest", Time.get_ticks_msec() - _bt_cast)
 					_scripted_models = models
 					_spawn_sector_views(_registry.ids(), _scripted_models, items, tex_pak)
+					if _boot_phases: _boot_phase("cast-sector-views", Time.get_ticks_msec() - _bt_cast)
 			_boot_phase("cast+views", Time.get_ticks_msec() - _bt_cast)
 
 	if region != Vector3i.ZERO:
@@ -1771,7 +1793,7 @@ func _mount_dialogue_runtime(session: GameSession, ordinary_birth: bool) -> Stri
 	session.region19_surface_sampler = MorphBurstView.sample
 	var start := Sacred.Startcode.new(dir)
 	cast.quest_origin = start.start_cell
-	var resources := Sacred.Resources.new(session.install.path_join("scripts/us/global.res"))
+	var resources := Sacred.Resources.for_install(session.install)
 	var runtime := DialogueRuntime.new(dir, cast, resources)
 	if not runtime.bootstrap(start):
 		return "dialogue bootstrap: %s" % runtime.last_error
@@ -2240,7 +2262,7 @@ func _run_scenario() -> void:
 	var result: Dictionary = await Drive.run(self, [
 		"--drive=" + script,
 		"--shots=" + ",".join(_scenario_shots.map(func(time: int) -> String: return str(time))),
-		"--drive-out=" + _checkpoint_path.get_base_dir(), "--drive-clock=frames"],
+		"--drive-out=" + _checkpoint_path.get_base_dir(), "--drive-clock=frames", "--settle-frames=600"],
 		_scenario_before_capture)
 	var envelope := {
 		"schema": ScenarioCheckpoint.SCHEMA, "run_id": _scenario_run_id,
@@ -2673,8 +2695,7 @@ func _drain_script_effects() -> void:
 				var quest_fanfare: bool = effect["kind"] == "QuestFanfare"
 				# 9:66 chooses fanfare02 on one draw out of three, otherwise fanfare01.
 				var id := (6542 if randi() % 3 == 2 else 6541) if quest_fanfare else int(effect["id"])
-				var path := Sacred.SoundNames.ogg_relpath(id, _install_ref)
-				var stream := AudioStreamOggVorbis.load_from_file(_install_ref.path_join(path))
+				var stream := Sacred.SoundNames.music_stream(id, _install_ref, false)
 				if stream == null:
 					if quest_fanfare:
 						push_warning("quest fanfare cannot decode from its owned soundtrack")
@@ -2818,13 +2839,11 @@ func _play_sound_slot(id: int, speech: bool, gain: float = 1.0, relative: Varian
 				return "sound ID %d: %s" % [id, decoded["error"]]
 			stream = decoded["stream"]
 		0x21:
-			if bytes.size() < 27 or bytes.slice(0, 4).get_string_from_ascii() != "OggS":
-				return "sound ID %d has no declared Ogg payload" % id
-			stream = AudioStreamOggVorbis.load_from_buffer(bytes)
-			# Vorbis's first packet is the identification header; channel count is byte11.
-			var identification := 27 + int(bytes[26])
-			mono = identification + 11 < bytes.size() and bytes[identification] == 1 \
-				and bytes[identification + 11] == 1
+			var decoded := SoundStream.decode_compressed(bytes)
+			if decoded.has("error"):
+				return "sound ID %d: %s" % [id, decoded["error"]]
+			stream = decoded["stream"]
+			mono = decoded["mono"]
 		_:
 			return "sound ID %d has unsupported codec flag" % id
 	if stream == null:
@@ -2960,14 +2979,32 @@ func _scene_clock_ms() -> int:
 	return roundi(_fixed_scene_seconds * 1000.0)
 
 
+func _update_android_safe_area() -> void:
+	var safe := DisplayServer.get_display_safe_area()
+	if safe == _android_safe_area:
+		return
+	_android_safe_area = safe
+	if is_instance_valid(_hud):
+		_hud._rescale()
+	if is_instance_valid(_android_actions):
+		_android_actions._relayout()
+	if is_instance_valid(_retail_data_setup):
+		_retail_data_setup._layout()
+	if is_instance_valid(_debug_overlay):
+		_debug_overlay._layout()
+
+
 func _process(delta: float) -> void:
 	if _android_suspended:
 		return
 	_sector_rig_deadline = Time.get_ticks_usec() + RIG_SLICE_USEC
 	if _sector_rig_building:
 		_sector_rig_slice.emit()
-	RenderingServer.global_shader_parameter_set(&"native_gear_tick", Time.get_ticks_msec() & 0xffff)
-	var elapsed := delta
+	var gear_tick := Time.get_ticks_msec()
+	if _scenario_name != "":
+		gear_tick = Engine.get_process_frames() - _timeline_start_frame if _scenario_timeline_active else 0
+	RenderingServer.global_shader_parameter_set(&"native_gear_tick", gear_tick & 0xffff)
+	var elapsed := 0.0 if _scenario_name != "" and not _scenario_timeline_active else delta
 	if _live_elapsed:
 		var now := int(Time.get_unix_time_from_system() * 1000.0) - IsoCamera.INPUT_EPOCH_MS
 		elapsed = (now - _native_frame_ms) * 0.001
@@ -3347,6 +3384,8 @@ func _update_hud_portrait() -> void:
 ## tick that call runs is written to the recorder afterwards carrying that
 ## same intent (D-01, D-06).
 func _advance_sim(dt: float, focus: Vector2) -> int:
+	if _scenario_name != "" and not _scenario_timeline_active:
+		dt = 0.0
 	if _sim == null:
 		return 0
 	if _session != null:
@@ -4925,6 +4964,15 @@ func _run_replay() -> void:
 ## Pumps the same progressive streamer used during play. A frame-count limit
 ## is invalid once construction deliberately spans many inexpensive frames.
 ## Timeout is an error, never permission to measure a partially built scene.
+## Scenario timelines start here: the input clock restarts from its injected value,
+## and the simulation and gear tick count timeline frames only.
+func begin_scenario_timeline() -> void:
+	_scenario_timeline_active = true
+	_timeline_start_frame = Engine.get_process_frames()
+	if _cam != null and is_finite(_input_clock_start):
+		_cam.set_input_clock(_input_clock_start)
+
+
 func _pump_until_settled() -> bool:
 	var _settle_started := Time.get_ticks_msec()
 	var _settle_frames := 0
@@ -6945,10 +6993,12 @@ func _reframe(view: Node3D, mesh_node: MeshInstance3D, yaw_deg: float) -> void:
 func _build_hud(tex_pak) -> void:
 	if not _show_hud or tex_pak == null:
 		return
+	var _t := Time.get_ticks_msec() if _boot_phases else 0
 	_hud = Hud.new(tex_pak)
 	add_child(_hud)
 	_hud.layout_changed.connect(_sync_overview_layout)
 	_hud.mount_text(_install_ref)
+	if _boot_phases: _boot_phase("hud-hud-mount", Time.get_ticks_msec() - _t)
 	# Initial item reconciliation can finish before the HUD exists.
 	_update_hud_portrait()
 	_apply_player_settings(PlayerSettings.active)
@@ -6956,6 +7006,7 @@ func _build_hud(tex_pak) -> void:
 	_inventory_panel = Sacred.InventoryPanel.new()
 	add_child(_inventory_panel)
 	_inventory_panel.configure(_install_ref, tex_pak)
+	if _boot_phases: _boot_phase("hud-inventory", Time.get_ticks_msec() - _t)
 	_inventory_panel.layer = 110
 	_inventory_panel.weapon_slot_bounds = _hud.weapon_slot_bounds
 	_inventory_panel.equip_requested.connect(_on_equip_requested)
@@ -6979,6 +7030,7 @@ func _build_hud(tex_pak) -> void:
 	_hero_panel = preload("res://view/hero_panel.gd").new()
 	add_child(_hero_panel)
 	_hero_panel.configure(_install_ref, tex_pak)
+	if _boot_phases: _boot_phase("hud-hero", Time.get_ticks_msec() - _t)
 	_hero_panel.closed.connect(_on_hero_panel_closed)
 	_hero_panel.art_selected.connect(_on_hud_art_selected)
 	_hero_panel.page_changed.connect(_refresh_open_panel)
@@ -6995,12 +7047,15 @@ func _build_hud(tex_pak) -> void:
 		if not problem.is_empty(): _show_world_refusal({"ok": false, "error": problem})
 		_refresh_open_panel()
 		_hud_elapsed = 1.0)
+	if _boot_phases: _boot_phase("hud-before-map", Time.get_ticks_msec() - _t)
 	_world_map = preload("res://view/world_map.gd").new()
 	add_child(_world_map)
 	_world_map.closed.connect(_on_hero_panel_closed)
+	if _boot_phases: _boot_phase("hud-map-and-add", Time.get_ticks_msec() - _t)
 	_enemy_health = preload("res://view/enemy_health.gd").new(_hud._tooltip._font.font, tex_pak)
 	_hud.add_child(_enemy_health)
 	_view._floor_view.configure_enemy_rings(tex_pak, PlayerView.NativeActorShadow.retail_to_port())
+	if _boot_phases: _boot_phase("hud-panels-and-map", Time.get_ticks_msec() - _t)
 	_quest_markers = preload("res://view/quest_markers.gd").new()
 	_quest_markers.configure(tex_pak)
 	_hud.add_child(_quest_markers)
@@ -7023,7 +7078,9 @@ func _build_hud(tex_pak) -> void:
 ## whose install lacks the file draws the world and says the environment is
 ## unavailable, matching every other reader here.
 func _build_sector_env(install: String) -> void:
+	var _ts := Time.get_ticks_msec()
 	var s = Sacred.Sectors.new(install)
+	if _boot_phases: _boot_phase("sector-env-open", Time.get_ticks_msec() - _ts)
 	if not s.found:
 		push_warning("sector-env: world/sectors.keyx unreadable -- no environment selected")
 		return
@@ -7118,16 +7175,13 @@ func _update_ambience(night: bool) -> void:
 	_ambience_id = id
 	if _ambience_player != null: _ambience_player.stop()
 	if id == 0: return
-	var rel := Sacred.SoundNames.ogg_relpath(id,_install_ref)
-	if rel.is_empty(): return
-	var stream := AudioStreamOggVorbis.load_from_file(_install_ref.path_join(rel))
+	var stream := Sacred.SoundNames.music_stream(id, _install_ref, true)
 	if stream == null: return
 	if _ambience_player == null:
 		_ambience_player = AudioStreamPlayer.new()
 		_ambience_player.bus = PlayerSettings.SFX_BUS
 		_ambience_player.volume_db = -10.0
 		add_child(_ambience_player)
-	stream.loop = true
 	_ambience_player.stream = stream
 	_ambience_player.play()
 
@@ -7424,16 +7478,9 @@ func _update_fight_music(delta: float) -> void:
 
 
 func _play_music_id(id: int, loop: bool, on_done: Callable = Callable()) -> void:
-	var rel: String = Sacred.SoundNames.ogg_relpath(id, _install_ref)
-	if rel.is_empty():
-		return
-	var path := _install_ref.path_join(rel)
-	if not FileAccess.file_exists(path):
-		return
-	var stream := AudioStreamOggVorbis.load_from_file(path)
+	var stream := Sacred.SoundNames.music_stream(id, _install_ref, loop)
 	if stream == null:
 		return
-	stream.loop = loop
 	if _music_player == null:
 		_music_player = AudioStreamPlayer.new()
 		_music_player.bus = PlayerSettings.MUSIC_BUS
@@ -7461,11 +7508,14 @@ func _play_sector_music() -> void:
 ## The shipped .ptx template files (hero00..hero07), sorted.
 func _list_ptx(dir: String) -> PackedStringArray:
 	var out: PackedStringArray = []
-	var d := DirAccess.open(dir)
+	var resolved := InstallProfile.resolve_case(dir.get_base_dir(), dir.get_file(), true)
+	if resolved.is_empty():
+		return out
+	var d := DirAccess.open(resolved)
 	if d == null:
 		return out
 	for f in d.get_files():
-		if f.begins_with("hero") and (f.ends_with(".ptx") or f.ends_with(".pax")):
+		if f.to_lower().begins_with("hero") and f.get_extension().to_lower() in ["ptx", "pax"]:
 			out.append(f)
 	out.sort()
 	return out

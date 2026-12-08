@@ -58,6 +58,9 @@ const WRAP := 1 << 32
 var _slots: PackedStringArray
 var _by_hash: Dictionary          ## name hash -> text, first entry wins
 
+static func for_install(install: String) -> RefCounted:
+	return new(SettingsCfg.load_startup("", install).resource_path(install))
+
 func _init(path: String) -> void:
 	var f := FileAccess.open(Pak.resolve(path), FileAccess.READ)
 	if f == null:

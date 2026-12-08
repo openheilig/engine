@@ -15,7 +15,7 @@ func _init() -> void:
 func mount(install: String, pak: Sacred.Pak, ui: UiElements) -> void:
 	var setup := configure_retail(install, pak, ui, TooltipFont.HINT_SIZE)
 	if not setup["ok"]: push_error(setup["error"])
-	_resources = Resources.new(install.path_join("scripts/us/global.res"))
+	_resources = Resources.for_install(install)
 
 func text_for(help_id: int) -> String:
 	return Resources.presentation_text(_resources.by_id(help_id)) if _resources != null else ""

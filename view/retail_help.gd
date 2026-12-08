@@ -28,7 +28,7 @@ var _entries: Array[Dictionary] = []
 func _init(install: String, pak: Sacred.Pak, ui: UiElements) -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	size = Vector2(1024, 768)
-	_resources = Resources.new(install.path_join("scripts/us/global.res"))
+	_resources = Resources.for_install(install)
 	var setup := configure_retail(install, pak, ui, TooltipFont.HINT_SIZE)
 	if not setup["ok"]: push_error(setup["error"])
 	visible = false

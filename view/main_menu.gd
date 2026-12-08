@@ -102,7 +102,7 @@ func _init(install: String, pak) -> void:
 	layer = 100
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_pak = pak
-	_resources = Resources.new(install.path_join("scripts/us/global.res"))
+	_resources = Resources.for_install(install)
 	_backdrop = ColorRect.new()
 	_backdrop.color = Color.BLACK
 	_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -114,7 +114,7 @@ func _init(install: String, pak) -> void:
 	_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_canvas)
 	_font = FontFile.new()
-	if _font.load_dynamic_font(install.path_join("font/caroling.ttf")) != OK:
+	if _font.load_dynamic_font(InstallProfile.resolve_case(install, "font/caroling.ttf")) != OK:
 		missing.append("font/caroling.ttf")
 		_font = null
 	_credits_font = TooltipFont.new()
@@ -170,10 +170,10 @@ func _rescale() -> void:
 	var s := minf(win.x / CANVAS.x, win.y / CANVAS.y)
 	_backdrop.size = win
 	_canvas.scale = Vector2(s, s)
-	_canvas.position = ((win - CANVAS * s) * 0.5).round()
+	_canvas.position = (win - CANVAS * s) * 0.5
 	_wide.position = _canvas.position
 	_wide.scale = _canvas.scale
-	_wide.fit(win.x / s)
+	_wide.fit(win / s)
 
 
 func _build_quit_confirmation(chrome: RetailChrome) -> void:

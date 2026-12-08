@@ -63,6 +63,9 @@ func _init() -> void:
 	var map_page := _tab("Map")
 	_controls["explore"] = _toggle(map_page, "Reveal map as you explore")
 	_controls["map_opacity"] = _slider(map_page, "Minimap opacity")
+	if OS.get_name() == "Android" and Engine.has_singleton("OpenHeiligUpdater"):
+		var updates := preload("res://view/app_updates_panel.gd")
+		_tab("App updates").add_child(updates.new(Engine.get_singleton("OpenHeiligUpdater")))
 	_status = _label(self, "Changes apply only when saved. Escape cancels.")
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 12)
@@ -74,7 +77,23 @@ func _init() -> void:
 	_data_import.custom_minimum_size.y = 52
 	_data_import.pressed.connect(func() -> void: data_import_requested.emit())
 	add_child(_data_import)
+	var log_button := Button.new()
+	log_button.text = "Save diagnostic log"
+	log_button.custom_minimum_size.y = 52
+	log_button.pressed.connect(_save_diagnostic_log)
+	add_child(log_button)
 	visible = false
+
+## Android: the system save dialog receives a copy of the game log. Desktop:
+## the folder holding the log opens. Both read the same file, GameLog.PATH.
+func _save_diagnostic_log() -> void:
+	var path := ProjectSettings.globalize_path(GameLog.PATH)
+	if OS.get_name() == "Android" and Engine.has_singleton("OpenHeiligUpdater"):
+		Engine.get_singleton("OpenHeiligUpdater").saveLog(path)
+		_status.text = "Choose where to save the diagnostic log."
+	else:
+		OS.shell_show_in_file_manager(ProjectSettings.globalize_path(GameLog.DIR))
+		_status.text = "Opened the log folder."
 
 func _tab(title: String) -> VBoxContainer:
 	var scroll := ScrollContainer.new()

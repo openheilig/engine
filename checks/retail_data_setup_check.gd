@@ -179,7 +179,31 @@ func _check_desktop_screen(scratch: String, install: String) -> void:
 	expect(emitted.size() == 1 and emitted[0] == install and cfg.load(Sacred.CFG) == OK \
 		and cfg.get_value("game", "install_path", "") == install,
 		"the real install is recorded in user://openheilig.cfg and finishes the screen")
+	var windows := scratch.path_join("windows-retail")
+	_write(windows.path_join("Sacred.exe"), "MZ".to_utf8_buffer())
+	_write(windows.path_join("PAK/tiles.pak"), "tiles".to_utf8_buffer())
+	_write(windows.path_join("World/sectors.wldx"), "world".to_utf8_buffer())
+	screen._picked(true, PackedStringArray([windows]), 0)
+	expect(emitted.size() == 2 and emitted.back() == windows and cfg.load(Sacred.CFG) == OK \
+		and cfg.get_value("game", "install_path", "") == windows,
+		"the desktop picker accepts and remembers a mixed-case Windows Gold folder")
 	screen.queue_free()
+	var mobile := Setup.new()
+	mobile._android = true
+	root.add_child(mobile)
+	if expect(mobile.has_method("_layout_safe"), "Android setup lays out the full panel in density-scaled safe space"):
+		for bounds: Rect2 in [Rect2(141, 0, 2631, 1272), Rect2(0, 0, 850, 460)]:
+			mobile.call("_layout_safe", bounds, 3.5)
+			mobile._status.text = "Verifying 1.24 GiB of 2.61 GiB — scripts/us/global.res"
+			mobile._bar.show()
+			await process_frame
+			await process_frame
+			var panel := mobile._panel.get_global_rect()
+			var button := mobile._choose.get_global_rect()
+			expect(panel.position.x >= bounds.position.x - 0.01 and panel.end.x <= bounds.end.x + 0.01 \
+				and button.size.y >= 48.0 * 3.5 - 0.01 and mobile._panel.get_global_transform().x.length() > 2.0,
+				"Android panel fits and keeps 48 dp targets: safe=%s panel=%s button=%s" % [bounds, panel, button])
+	mobile.queue_free()
 	finish()
 
 

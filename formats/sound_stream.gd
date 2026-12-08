@@ -10,6 +10,30 @@ const IMA_STEP := [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31,
 	10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086,
 	29794, 32767]
 
+## Both retail builds tag compressed slots 0x21: Linux uses Vorbis,
+## Windows uses MP3 and can pad the start of a slot with zero bytes.
+static func decode_compressed(bytes: PackedByteArray) -> Dictionary:
+	var stream: AudioStream
+	var mono := false
+	if bytes.size() >= 27 and bytes.decode_u32(0) == 0x5367674f:
+		stream = AudioStreamOggVorbis.load_from_buffer(bytes)
+		var identification := 27 + int(bytes[26])
+		mono = identification + 11 < bytes.size() and bytes[identification] == 1 \
+			and bytes[identification + 11] == 1
+	else:
+		var start := 0
+		while start < bytes.size() and bytes[start] == 0:
+			start += 1
+		if start + 4 > bytes.size() or bytes[start] != 0xff or (bytes[start + 1] & 0xe6) != 0xe2:
+			return {"error": "compressed sound slot has neither Vorbis nor MP3 frames"}
+		var mp3 := AudioStreamMP3.new()
+		mp3.data = bytes if start == 0 else bytes.slice(start)
+		stream = mp3
+		mono = bytes[start + 3] >> 6 == 3
+	if stream == null or stream.get_length() <= 0.0:
+		return {"error": "cannot decode compressed sound slot"}
+	return {"stream": stream, "mono": mono}
+
 static func decode_wave(bytes: PackedByteArray) -> Dictionary:
 	if bytes.size() < 12 or bytes.decode_u32(0) != 0x46464952 or bytes.decode_u32(8) != 0x45564157:
 		return {"error": "sound slot has no RIFF/WAVE header"}

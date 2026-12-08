@@ -32,6 +32,7 @@ gdscript/warnings/unsafe_call_argument=1
 window/size/viewport_width=1024
 window/size/viewport_height=768
 window/frame_pacing/android/enable_frame_pacing=false
+window/handheld/orientation=4
 
 [input]
 

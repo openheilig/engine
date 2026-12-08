@@ -253,7 +253,7 @@ func _autosort_button(install: String) -> void:
 		_set_held(-1)
 		show_error("")
 		autosort_requested.emit(by_rows))
-	var text := Resources.new(install.path_join("scripts/us/global.res"))
+	var text := Resources.for_install(install)
 	var hint := Resources.presentation_text(text.by_name("UI_TOOLTIP_AUTOSORT"))
 	_tooltip.bind_hint(button, hint, Vector2(60, 24), false)
 	_backpack.add_child(button)

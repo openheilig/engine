@@ -64,7 +64,7 @@ func configure_retail(install: String, settings: SettingsCfg, ui_elements) -> Di
 		_chat_delay = settings.values["CHAT_DELAY"].to_float()
 	if not _font.mount(install.path_join("font/antqs__.ttf")):
 		_mount_error = _font.error
-	_resources = Resources.new(install.path_join("scripts/us/global.res"))
+	_resources = Resources.for_install(install)
 	if _mount_error.is_empty() and _resources.count() == 0:
 		_mount_error = "owned headline resources are unavailable"
 	# Reuse the existing scalar reader, but admit the actual fixed-region framing

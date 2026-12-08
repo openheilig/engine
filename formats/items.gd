@@ -29,6 +29,18 @@ const Pak := preload("res://formats/pak.gd")
 const Weapons := preload("res://formats/weapons.gd")
 const Common := preload("res://formats/common.gd")
 const LGP_SOURCE_NAME_SHA256 := "8784ae11f876d1c7aeb2f9afeb4d721c8c6ac0c1788ac71b5d817095812528a4"
+const WIN_EN_SOURCE_SHA256 := "db9b86a44c8c1cc8c5ed9e3f427121ab8b4ed62760861e58995f10af9d971e74"
+const WIN_RU_SOURCE_SHA256 := "3b480ace2e3c219870b7c6ead996ca9d1b3a4ff2aa5fcd90551af52282958191"
+## Gold 2.28 PE file offsets. Full table extents match across both builds.
+## On PE, the fallback entry maps directly to the string, not its LGP pointer.
+const WIN_SOURCE_OFFSETS := {
+	WIN_EN_SOURCE_SHA256: {0x8735ac0: 0x4ec328, 0x87930c8: 0x549920,
+		0x8793180: 0x5499b4, 0x8793500: 0x5565a0, 0x86f19c0: 0x4915cc,
+		0x86f1700: 0x491328, 0x86f17e1: 0x491409, 0x87931c8: 0x549b08},
+	WIN_RU_SOURCE_SHA256: {0x8735ac0: 0x4eb330, 0x87930c8: 0x548928,
+		0x8793180: 0x5489bc, 0x8793500: 0x5555a8, 0x86f19c0: 0x4905cc,
+		0x86f1700: 0x490328, 0x86f17e1: 0x490409, 0x87931c8: 0x548b10},
+}
 
 const SPRITE_OFF := 0x10
 const MINIATURE_TEXTURE_OFF := 0x04
@@ -146,6 +158,8 @@ var _collect_always: Dictionary[int, bool] = {}
 var _blood_kinds := PackedInt32Array()
 var _source_name_cache: Dictionary[int, Dictionary] = {}
 var _source_name_file: FileAccess
+var _source_name_path := ""
+var _source_pe_offsets: Dictionary = {}
 var _source_name_offset := -1
 var _source_name_problem := ""
 ## Raw definition flags used by retail's static draw-list routing.
@@ -444,27 +458,9 @@ func native_source_name(record: int, install: String) -> Dictionary:
 		return _source_name_cache[record]
 	if not _source_name_problem.is_empty():
 		return {"error": _source_name_problem}
-	var binary := install.path_join("sacred")
-	if _source_name_file == null:
-		_source_name_file = FileAccess.open(binary, FileAccess.READ)
-		if _source_name_file == null:
-			_source_name_problem = "source item names require the owned LGP executable"
-			return {"error": _source_name_problem}
-		var hash := HashingContext.new()
-		hash.start(HashingContext.HASH_SHA256)
-		while _source_name_file.get_position() < _source_name_file.get_length():
-			var bytes := _source_name_file.get_buffer(mini(262144, _source_name_file.get_length() - _source_name_file.get_position()))
-			if bytes.is_empty():
-				_source_name_problem = "source item name executable hash read failed"
-				return {"error": _source_name_problem}
-			hash.update(bytes)
-		if hash.finish().hex_encode() != LGP_SOURCE_NAME_SHA256:
-			_source_name_problem = "source item names refuse an unqualified executable build"
-			return {"error": _source_name_problem}
-		_source_name_offset = Common.elf_vaddr_offset(binary, 0x8735ac0)
-		if _source_name_offset < 0 or _source_name_offset + 5624 * 68 > _source_name_file.get_length():
-			_source_name_problem = "source item name table is truncated or unavailable"
-			return {"error": _source_name_problem}
+	var problem := _mount_source_tables(install)
+	if not problem.is_empty():
+		return {"error": problem}
 	var found := ""
 	var matched := false
 	for index in 5624:
@@ -477,11 +473,10 @@ func native_source_name(record: int, install: String) -> Dictionary:
 		if model.contains(".grn") or model.contains(".GRN"):
 			found = model
 		else:
-			var pointer_offset := Common.elf_vaddr_offset(binary, 0x87931c8)
-			if pointer_offset < 0:
-				return {"error": "source item name fallback pointer is unavailable"}
-			_source_name_file.seek(pointer_offset)
-			var fallback_offset := Common.elf_vaddr_offset(binary, _source_name_file.get_32())
+			var fallback_offset := _source_table_offset(0x87931c8)
+			if fallback_offset >= 0 and _source_pe_offsets.is_empty():
+				_source_name_file.seek(fallback_offset)
+				fallback_offset = _source_table_offset(_source_name_file.get_32())
 			if fallback_offset < 0:
 				return {"error": "source item name fallback string is unavailable"}
 			_source_name_file.seek(fallback_offset)
@@ -489,6 +484,53 @@ func native_source_name(record: int, install: String) -> Dictionary:
 	var result := {"name": found}
 	_source_name_cache[record] = result
 	return result
+
+
+## Consumers name the LGP table address; Windows uses verified file offsets.
+func source_table(install: String, address: int, length: int) -> PackedByteArray:
+	if not _mount_source_tables(install).is_empty():
+		return PackedByteArray()
+	var offset := _source_table_offset(address)
+	if offset < 0 or length > _source_name_file.get_length() - offset:
+		return PackedByteArray()
+	_source_name_file.seek(offset)
+	return _source_name_file.get_buffer(length)
+
+
+func _source_table_offset(address: int) -> int:
+	return _source_pe_offsets.get(address, -1) if not _source_pe_offsets.is_empty() \
+		else Common.elf_vaddr_offset(_source_name_path, address)
+
+
+func _mount_source_tables(install: String) -> String:
+	if not _source_name_problem.is_empty() or _source_name_file != null:
+		return _source_name_problem
+	_source_name_path = install.path_join("sacred")
+	if not FileAccess.file_exists(_source_name_path):
+		_source_name_path = InstallProfile.resolve_case(install, "sacred.exe")
+	_source_name_file = FileAccess.open(_source_name_path, FileAccess.READ)
+	if _source_name_file == null:
+		_source_name_problem = "source item names require the owned Sacred executable"
+		return _source_name_problem
+	var hash := HashingContext.new()
+	hash.start(HashingContext.HASH_SHA256)
+	var remaining := _source_name_file.get_length()
+	while remaining > 0:
+		var bytes := _source_name_file.get_buffer(mini(262144, remaining))
+		if bytes.is_empty():
+			_source_name_problem = "source item name executable hash read failed"
+			return _source_name_problem
+		hash.update(bytes)
+		remaining -= bytes.size()
+	var digest := hash.finish().hex_encode()
+	_source_pe_offsets = WIN_SOURCE_OFFSETS.get(digest, {})
+	if digest != LGP_SOURCE_NAME_SHA256 and _source_pe_offsets.is_empty():
+		_source_name_problem = "source item names refuse an unqualified executable build"
+		return _source_name_problem
+	_source_name_offset = _source_table_offset(0x8735ac0)
+	if _source_name_offset < 0 or _source_name_offset + 5624 * 68 > _source_name_file.get_length():
+		_source_name_problem = "source item name table is truncated or unavailable"
+	return _source_name_problem
 
 ## C strings terminate at the first NUL; a matched empty table value is
 ## distinct from a missing key and must never select the model fallback.

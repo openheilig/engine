@@ -136,13 +136,17 @@ func region(sx: int, sy: int) -> int:
 
 
 ## 811AC50 translates the physical region byte before selecting script hooks.
-## Only the owned Linux 1.0.02 table is admitted; do not treat adjacent ELF data
-## as remaps for unknown physical regions.
+## Admit only the observed 69-byte table, irrespective of executable layout.
 static func region_script_ids(install: String) -> PackedByteArray:
 	var path := install.path_join("sacred")
-	var offset := Common.elf_vaddr_offset(path, 0x8734e40)
-	if offset < 0 or Common.elf_vaddr_offset(path, 0x8734e84) != offset + 68:
-		return PackedByteArray()
+	var offset := -1
+	if FileAccess.file_exists(path):
+		offset = Common.elf_vaddr_offset(path, 0x8734e40)
+		if offset < 0 or Common.elf_vaddr_offset(path, 0x8734e84) != offset + 68:
+			return PackedByteArray()
+	else:
+		path = InstallProfile.resolve_case(install, "sacred.exe")
+		offset = 0x55cbfc  # Gold 2.28 English; verified by the table digest below.
 	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null: return PackedByteArray()
 	file.seek(offset)

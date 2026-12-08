@@ -149,6 +149,13 @@ Some checks require additional owned fixtures. `--layers` runs
 `parity/verify.gd`; `--flags` lists parsed flags. See the tooling document
 for corpus requirements and the limits of each gate.
 
+To build the Windows x86-64 executable with matching export templates:
+`godot --headless --path . --export-release "Windows Desktop" /path/to/OpenHeilig.exe`.
+Keep the exported `.pck` beside the `.exe`. On desktop and Android, the
+folder picker accepts an owned Linux or Windows Gold installation. For
+Windows Gold, keep its original `Settings.cfg` at the install root or in
+GOG's `__support/app` folder.
+
 The path is remembered in `user://openheilig.cfg` as `install_path`, so later
 runs need no flag. `main.gd` is the composition root: it resolves the install,
 builds the readers, and dispatches on the CLI flags (`--grn=NAME` renders a

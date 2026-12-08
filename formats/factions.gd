@@ -24,9 +24,7 @@ const FEIND := 13          ## the enum's unused class: hostile to everything
 const CLASS_NAMES := ["", "Held", "Monster", "NPC", "Pferd", "Untoter",
 	"Tier", "Soeldner", "Goblinoide", "Daemon", "Drache", "Energiewesen",
 	"Elf", "Feind", "Mensch", "Dryade"]
-## Binaries to look in, in order. The install ships the patched `sacred`;
-## `sacred_orig` is this project's pristine copy and is tried second.
-const BINARIES := ["sacred", "sacred_orig"]
+const BINARIES := ["sacred", "sacred.exe", "sacred_orig"]
 
 var found := false
 var source := ""           ## which binary it came from
@@ -35,8 +33,8 @@ var _m := PackedByteArray()
 
 func _init(install: String) -> void:
 	for name in BINARIES:
-		var path := install.path_join(name)
-		if not FileAccess.file_exists(path):
+		var path := InstallProfile.resolve_case(install, name)
+		if path.is_empty():
 			continue
 		var b := FileAccess.get_file_as_bytes(path)
 		var off := _scan(b)

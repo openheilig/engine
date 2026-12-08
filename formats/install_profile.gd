@@ -26,6 +26,8 @@ extends RefCounted
 ##
 ## Plain RefCounted, no scene tree, consistent with formats/.
 
+const WINDOWS_SETTINGS := "__support/app/settings.cfg"
+
 enum Family { LGP_LINUX, WINDOWS_GOLD, UNKNOWN }
 enum Layout { LOWERCASE, MIXED, MIXED_AMBIGUOUS, UNPROBED }
 
@@ -54,13 +56,17 @@ static func probe(path: String) -> InstallProfile:
 	# filesystem is data corruption or a bad overlay; picking either silently
 	# is how the wrong corpus gets read. Refuse with the exact names.
 	for probe: Probe in [tiles, wldx]:
-		if probe.found and probe.collision != "":
+		if probe.collision != "":
 			p.errors.append("case-fold collision: both %s and %s exist -- refusing to pick one"
 				% [probe.resolved, probe.collision])
 	# --- the engine binary, whose FORMAT (not identity) gates the UI table
 	# reader. ELF32 magic = 7f 45 4c 46 with ei_class 1; PE = "MZ". Probed
 	# BEFORE the family decision so the ui_tables gap below can name it.
 	var exe := _probe_file(path, "sacred")
+	if not exe.found and exe.collision.is_empty():
+		exe = _probe_file(path, "sacred.exe")
+	if not exe.collision.is_empty():
+		p.errors.append("case-fold executable collision: " + exe.collision)
 	p.executable_found = exe.found
 	p.executable_format = _executable_format(path, exe)
 	# --- family. The LGP tree is all-lowercase; the Windows tree carries
@@ -77,13 +83,10 @@ static func probe(path: String) -> InstallProfile:
 			lower_hits += 1
 		elif d.resolved == d.resolved.to_upper():
 			upper_hits += 1
-	if lower_hits == 2:
+	if lower_hits == 2 and p.executable_format == "elf32":
 		p.layout = Layout.LOWERCASE
-		# Family is provisional until the exe-format refusal below; a
-		# lowercase tree with an ELF32 engine IS the LGP layout.
-		if exe.found and p.executable_format == "elf32":
-			p.family = Family.LGP_LINUX
-	elif upper_hits == 2:
+		p.family = Family.LGP_LINUX
+	elif p.executable_format == "pe" or upper_hits == 2:
 		p.layout = Layout.MIXED
 		p.family = Family.WINDOWS_GOLD
 		# A valid Windows tree. Its UI tables are NOT readable by this engine
@@ -105,12 +108,10 @@ static func probe(path: String) -> InstallProfile:
 		p.layout = Layout.MIXED_AMBIGUOUS
 		p.errors.append("mixed directory casing (%d lower, %d upper) -- refusing to guess which tree this is"
 			% [lower_hits, upper_hits])
-	elif p.layout == Layout.LOWERCASE and exe.found and p.executable_format != "elf32":
-		# A lowercase tree whose engine is not ELF32: not an LGP layout we
-		# know, refused rather than treated as one.
-		p.family = Family.UNKNOWN
-		p.errors.append("lowercase tree but engine format is '%s', not elf32 -- not a recognized LGP install"
-			% p.executable_format)
+	elif lower_hits == 2 and not exe.found:
+		p.layout = Layout.LOWERCASE
+	else:
+		p.errors.append("Unrecognized retail data layout or executable")
 	return p
 
 
@@ -149,36 +150,54 @@ func summary_line() -> String:
 ## silently picking one is how the wrong corpus gets read).
 
 static func _probe_file(root: String, rel: String) -> Probe:
-	return _probe_generic(root, rel, func(p: String) -> bool: return FileAccess.file_exists(p))
+	return _probe_generic(root, rel, false)
 
 
 static func _probe_dir(root: String, rel: String) -> Probe:
-	return _probe_generic(root, rel, func(p: String) -> bool: return DirAccess.dir_exists_absolute(p))
+	return _probe_generic(root, rel, true)
 
 
-static func _probe_generic(root: String, rel: String, exists: Callable) -> Probe:
+## Before the content profile mounts, loading art and directory listings still
+## need the on-disk spelling. Ambiguous paths do not resolve.
+static func resolve_case(root: String, relative: String, directory := false) -> String:
+	var result := _probe_generic(root, relative.to_lower(), directory)
+	return root.path_join(result.resolved) if result.found else ""
+
+
+## GOG ships the install template here before its installer promotes it.
+static func settings_path(root: String) -> String:
+	var settings := _probe_generic(root, "settings.cfg", false, true)
+	if not settings.found and settings.collision.is_empty() \
+			and _executable_format(root, _probe_file(root, "sacred.exe")) == "pe":
+		settings = _probe_generic(root, WINDOWS_SETTINGS, false, true)
+	return root.path_join(settings.resolved) if settings.found else ""
+
+
+static func _probe_generic(root: String, rel: String, directory: bool, reject_links := false) -> Probe:
 	var p := Probe.new()
-	var lower := root.path_join(rel)
-	var upper := root.path_join(_upper_path(rel))
-	if exists.call(lower):
-		p.found = true
-		p.resolved = rel
-		if exists.call(upper) and upper != lower:
-			p.collision = _upper_path(rel)
-	elif exists.call(upper):
-		p.found = true
-		p.resolved = _upper_path(rel)
-	return p
-
-
-## Uppercases each path SEGMENT ("pak/tiles.pak" -> "PAK/TILES.PAK") -- not
-## the whole string, which would mangle nothing here but keeps the rule
-## explicit for future callers with extension-sensitive names.
-static func _upper_path(rel: String) -> String:
 	var parts := rel.split("/")
 	for i in parts.size():
-		parts[i] = parts[i].to_upper()
-	return "/".join(parts)
+		var current := root.path_join(p.resolved)
+		var last := i == parts.size() - 1
+		var dir := DirAccess.open(current)
+		if dir == null:
+			return p
+		var names := dir.get_files() if last and not directory else dir.get_directories()
+		var match_name := ""
+		for name: String in names:
+			if name.to_lower() != parts[i]:
+				continue
+			if not match_name.is_empty():
+				p.collision = p.resolved.path_join(name)
+				return p
+			match_name = name
+		if match_name.is_empty():
+			return p
+		if reject_links and dir.is_link(match_name):
+			return p
+		p.resolved = p.resolved.path_join(match_name)
+	p.found = true
+	return p
 
 
 ## Reads just enough of the engine binary to classify it. Never executes it.

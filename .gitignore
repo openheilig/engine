@@ -32,8 +32,31 @@
 !run.sh
 !/export_presets.cfg
 !/tools/android_build_preview.sh
-!/tools/android_install_preview.sh
-!/view/android_preview_icon.svg
+!/tools/android_build_sideload.sh
+# Updater plugin: hand-written Kotlin and the build files we own inside the
+# generated Godot android/build template. The template bulk (libs/*.aar, res/,
+# gradle wrapper, instrumented fixtures) stays untracked; re-extracting
+# android_source.zip over a checkout would clobber these edits, so the small
+# authored set is tracked instead. Later rules win, so the chain below only
+# re-includes the one directory path leading to our files.
+!/android/.build_version
+/android/build/*
+!/android/build/build.gradle
+!/android/build/src
+/android/build/src/*
+!/android/build/src/main
+/android/build/src/main/*
+!/android/build/src/main/AndroidManifest.xml
+!/android/build/src/main/java
+/android/build/src/main/java/*
+!/android/build/src/main/java/com
+/android/build/src/main/java/com/*
+!/android/build/src/main/java/com/godot
+/android/build/src/main/java/com/godot/*
+!/android/build/src/main/java/com/godot/game
+/android/build/src/main/java/com/godot/game/*
+!/android/build/src/main/java/com/godot/game/updater
+!/android/build/src/main/java/com/godot/game/updater/*.kt
 # E1's authored scenario harness. The manifest defines scenarios by input
 # grammar and expected authoritative state -- it names no retail bytes. The
 # runner is plain Python against the public engine CLI. Both are hand-written;

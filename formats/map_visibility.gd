@@ -2,7 +2,6 @@ extends RefCounted
 ## 82E171E ->80F0674 ->80D6AE8: native reveal brushes from the owned LGP
 ## executable. Each sector owns128 bytes (32x32 bits, each bit2x2 cells).
 ## Day:29x29 brush at86F19C0; night/interior: the two15x15 brushes at86F1700.
-const Common := preload("res://formats/common.gd")
 var error := ""
 var _brushes: Array[PackedVector2Array] = []
 var _sectors: Dictionary[Vector2i, PackedByteArray] = {}
@@ -14,20 +13,12 @@ func has_brushes() -> bool:
 	return not _brushes.is_empty()
 
 func load_brushes(install: String, items: Sacred.Items) -> void:
-	var qualified := items.native_source_name(1,install)
-	if qualified.has("error"):
-		error = str(qualified["error"])
-		return
-	var path := install.path_join("sacred")
-	var file := FileAccess.open(path,FileAccess.READ)
 	for spec: Array in [[0x86F19C0,29],[0x86F1700,15],[0x86F17E1,15]]:
 		var side := int(spec[1])
-		var offset := Common.elf_vaddr_offset(path,int(spec[0]))
-		if file == null or offset < 0 or offset+side*side > file.get_length():
+		var bytes := items.source_table(install, int(spec[0]), side * side)
+		if bytes.size() != side * side:
 			error = "Owned map discovery brush unavailable"
 			return
-		file.seek(offset)
-		var bytes := file.get_buffer(side*side)
 		var brush := PackedVector2Array()
 		for y in side:
 			for x in side:

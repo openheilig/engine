@@ -92,9 +92,7 @@ const RetailStage := preload("res://formats/retail_stage.gd")
 ## R0 (2026-09-29): an EXPLICIT --install= that fails is a hard error naming
 ## that root -- never a silent fall-through to a remembered path, which is how
 ## the wrong corpus used to load. The remaining candidates keep the old
-## best-effort order. is_install() keeps its two-file meaning for callers that
-## only want "can the terrain reader open something"; the full profile is
-## available via last_profile().
+## best-effort order and use the same profile admission as the folder picker.
 static func find_install() -> String:
 	last_profile = null
 	var cli := _cli_install()
@@ -114,8 +112,11 @@ static func find_install() -> String:
 	var platform_install := ProjectSettings.globalize_path("user://retail") \
 		if OS.get_name() == "Android" else _sibling_install()
 	for candidate in [_cfg_install(), platform_install]:
-		if candidate != "" and is_install(candidate):
-			last_profile = InstallProfile.probe(candidate)
+		if candidate.is_empty():
+			continue
+		var profile := InstallProfile.probe(candidate)
+		if profile.ok():
+			last_profile = profile
 			return candidate
 	return ""
 
@@ -124,12 +125,6 @@ static func find_install() -> String:
 ## composition root prints it at startup; capability gaps are DECLARED there,
 ## not discovered mid-render.
 static var last_profile: InstallProfile = null
-
-
-## An install is anything that has the two files the terrain reader needs.
-static func is_install(path: String) -> bool:
-	return FileAccess.file_exists(path.path_join("pak/tiles.pak")) \
-		and FileAccess.file_exists(path.path_join("world/sectors.wldx"))
 
 
 static func save_install(path: String) -> void:

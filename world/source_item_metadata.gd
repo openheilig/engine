@@ -6,7 +6,6 @@ extends RefCounted
 ## item_positive_overrides, rare_translations, authored_drop_rows and
 ## authored_drop_result Callable(type,definition,chance)->Dictionary; the last
 ## must own source time()/srand()/rand() semantics, not a fabricated draw.
-const Common := preload("res://formats/common.gd")
 const Pak := preload("res://formats/pak.gd")
 const CLASS_MASK := 0xC0003F
 const CLASS_BITS := {1:1,2:2,3:4,4:8,5:16,6:32,7:32,8:0x400000,9:0x800000}
@@ -41,20 +40,11 @@ func _init(install: String, items: RefCounted, weapons: RefCounted,
 	_armour = armour
 	_balance = balance
 	_runtime = runtime
-	# Items performs streamed SHA8784... admission before any absolute table.
-	var qualification: Dictionary = _items.native_source_name(1, install)
-	if qualification.has("error"):
-		_problem = str(qualification.error)
+	var currency: PackedByteArray = _items.source_table(install, 0x87930c8, 16)
+	if currency.size() != 16:
+		_problem = "8159936 requires the owned executable with its qualified four-entry currency table"
 		return
-	var path := install.path_join("sacred")
-	var file := FileAccess.open(path, FileAccess.READ)
-	var offset := Common.elf_vaddr_offset(path, 0x87930c8)
-	if file == null or offset < 0 or offset + 16 > file.get_length():
-		_problem = "8159936 qualified four-entry currency table is unavailable"
-		return
-	file.seek(offset)
-	for index in 4:
-		_currency.append(file.get_32())
+	_currency = currency.to_int32_array()
 	_context = _load_context()
 
 func source_context() -> Dictionary:

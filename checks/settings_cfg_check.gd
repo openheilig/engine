@@ -52,7 +52,7 @@ func _init() -> void:
 	var install_dir := "user://_settings_cfg_install"
 	DirAccess.make_dir_recursive_absolute(install_dir)
 	var tmpl := FileAccess.open(install_dir.path_join("settings.cfg"), FileAccess.WRITE)
-	tmpl.store_string("SOUND : 1\r\nFULLSCREEN : 0\r\nDETAILLEVEL : 2\r\n")
+	tmpl.store_string("SOUND : 1\r\nFULLSCREEN : 0\r\nDETAILLEVEL : 2\r\nLANGUAGE : RU\r\n")
 	tmpl.close()
 	var first := Sacred.SettingsCfg.load_startup(
 		dir.path_join("absent.cfg"), install_dir)
@@ -60,6 +60,24 @@ func _init() -> void:
 	expect(first.provenance == "install-template", "origin is the install template, not the user")
 	expect(first.wants_sound(), "template SOUND : 1 -> sound on")
 	expect(first.native_corpse_detail().get("corpse_detail", -1) == 2, "template DETAILLEVEL reads")
+	var russian_path := install_dir.path_join("scripts/ru/global.res")
+	DirAccess.make_dir_recursive_absolute(russian_path.get_base_dir())
+	var russian := FileAccess.open(russian_path, FileAccess.WRITE)
+	russian.close()
+	var english_path := install_dir.path_join("scripts/us/global.res")
+	DirAccess.make_dir_recursive_absolute(english_path.get_base_dir())
+	var english := FileAccess.open(english_path, FileAccess.WRITE)
+	english.close()
+	expect(first.resource_path(install_dir) == russian_path, "RU selects Russian even when US exists")
+	first.values["LANGUAGE"] = "FR"
+	first.provenance = "user"
+	expect(first.resource_path(install_dir) == russian_path, "unavailable user locale falls back to the retail locale")
+	tmpl = FileAccess.open(install_dir.path_join("settings.cfg"), FileAccess.WRITE)
+	tmpl.store_string("LANGUAGE : DE\n")
+	tmpl.close()
+	expect(first.resource_path(install_dir) == english_path, "absent user and retail resources fall back to US")
+	DirAccess.remove_absolute(russian_path)
+	DirAccess.remove_absolute(english_path)
 
 	# User file wins over the template.
 	var user_first := Sacred.SettingsCfg.load_startup(p, install_dir)

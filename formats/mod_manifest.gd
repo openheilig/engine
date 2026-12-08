@@ -91,6 +91,12 @@ func _init(install_path: String, package_roots: Array = [], progress: Progress =
 				p._errors.append("retail executable symlink is refused: %s" % name)
 			else:
 				p._add_file(base_files, name.to_lower(), p._root.path_join(name))
+	# Bind the Windows install template to the same logical path the runtime
+	# readers use. Do not change content identities of existing Linux imports.
+	if base_files.has("sacred.exe") and not base_files.has("sacred"):
+		var settings := InstallProfile.settings_path(p._root)
+		if not settings.is_empty():
+			p._add_file(base_files, "settings.cfg", settings)
 	if not p._errors.is_empty():
 		return
 	var selected: Dictionary = {}

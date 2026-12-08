@@ -95,7 +95,7 @@ func configure(session: GameSession, pak: Sacred.Pak, ui: UiElements, install: S
 	# 857C312: statics 229/230, then pin (231/232) and quit (233/234).
 	_piece(ui, cache, 229, Vector2(CENTER.x - ui.rect(229).size.x, 750 - ui.rect(229).size.y))
 	_piece(ui, cache, 230, Vector2(CENTER.x, 750 - ui.rect(230).size.y))
-	var text := Resources.new(install.path_join("scripts/us/global.res"))
+	var text := Resources.for_install(install)
 	_tooltip = HudTooltip.new()
 	_tooltip.mount(install, pak, ui)
 	for spec: Array in [[231, 232, Vector2(432, 685), "UI_TOOLTIP_MAP1", begin_waypoint],

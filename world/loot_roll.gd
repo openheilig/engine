@@ -5,7 +5,6 @@ extends RefCounted
 ## committable; the caller must latch/admit once before consuming that stream.
 const Reward := preload("res://world/kill_reward.gd")
 const Realization := preload("res://world/item_realization.gd")
-const Common := preload("res://formats/common.gd")
 const ARM_CATEGORIES: Array[int] = [6,13,17,18,19,21,22,23,24,25,29]
 const OTHER_CATEGORIES: Array[int] = [8,20,8]
 const CLASS_MASK: int = 0xc0003f
@@ -115,25 +114,14 @@ static func fill_container(container: Dictionary, beneficiary: Dictionary,
 
 ## User-local, bounded EXACT-LGP tables; never a guaranteed first/type drop.
 static func read_native_pools(install: String, items: RefCounted) -> Dictionary:
-	if items == null or not items.has_method("native_source_name"):
+	if items == null or not items.has_method("source_table"):
 		return {"error": "81B0BC0 static pools require the owned exact-build qualifier"}
-	var qualification: Dictionary = items.native_source_name(1,install)
-	if qualification.has("error"):
-		return qualification
-	var binary: String = install.path_join("sacred")
-	var file := FileAccess.open(binary, FileAccess.READ)
-	if file == null:
-		return {"error": "81B0BC0 native static pools require the user's executable"}
 	var result: Dictionary = {}
 	for entry: Array in [["potion_pool",0x8793180,18],["special_pool",0x8793500,123]]:
-		var offset: int = Common.elf_vaddr_offset(binary, int(entry[1]))
-		if offset < 0 or offset + int(entry[2]) * 4 > file.get_length():
+		var bytes: PackedByteArray = items.source_table(install, int(entry[1]), int(entry[2]) * 4)
+		if bytes.size() != int(entry[2]) * 4:
 			return {"error": "81B0BC0 native pool is unavailable: %s" % entry[0]}
-		file.seek(offset)
-		var pool := PackedInt32Array()
-		for index in int(entry[2]):
-			pool.append(file.get_32())
-		result[entry[0]] = pool
+		result[entry[0]] = bytes.to_int32_array()
 	return result
 
 class Producer:

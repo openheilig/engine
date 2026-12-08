@@ -28,26 +28,28 @@ func _init() -> void:
 	var tmp := ProjectSettings.globalize_path("user://checks/install-profile-%s-%s"
 		% [OS.get_process_id(), Time.get_ticks_usec()])
 	DirAccess.make_dir_recursive_absolute(tmp + "/PAK")
-	DirAccess.make_dir_recursive_absolute(tmp + "/WORLD")
-	FileAccess.open(tmp + "/PAK/TILES.PAK", FileAccess.WRITE).close()
-	FileAccess.open(tmp + "/WORLD/SECTORS.WLDX", FileAccess.WRITE).close()
+	DirAccess.make_dir_recursive_absolute(tmp + "/World")
+	FileAccess.open(tmp + "/PAK/tiles.pak", FileAccess.WRITE).close()
+	FileAccess.open(tmp + "/World/sectors.wldx", FileAccess.WRITE).close()
+	var executable := FileAccess.open(tmp + "/Sacred.exe", FileAccess.WRITE)
+	executable.store_string("MZ")
+	executable.close()
 	var mixed := InstallProfile.probe(tmp)
 	if mixed.layout == InstallProfile.Layout.MIXED \
 			and mixed.family == InstallProfile.Family.WINDOWS_GOLD \
-			and mixed.errors.is_empty() \
+			and mixed.executable_format == "pe" and mixed.errors.is_empty() \
 			and not mixed.capability_gaps.is_empty():
 		print("ok\tmixed tree: family=windows_gold gaps=%d" % mixed.capability_gaps.size())
 	else:
 		fails += 1
 		printerr("FAIL mixed tree: fam=%d layout=%d gaps=%s errors=%s"
 			% [mixed.family, mixed.layout, mixed.capability_gaps, mixed.error_text()])
-	# 4. a collision: both pak/ and PAK/ exist with both files
+	# A real second directory on a case-sensitive filesystem is ambiguous.
 	DirAccess.make_dir_recursive_absolute(tmp + "/pak")
-	DirAccess.make_dir_recursive_absolute(tmp + "/world")
-	FileAccess.open(tmp + "/pak/tiles.pak", FileAccess.WRITE).close()
-	FileAccess.open(tmp + "/world/sectors.wldx", FileAccess.WRITE).close()
+	if "pak" in DirAccess.get_directories_at(tmp):
+		FileAccess.open(tmp + "/pak/tiles.pak", FileAccess.WRITE).close()
 	var coll := InstallProfile.probe(tmp)
-	if not coll.ok() and coll.error_text().contains("collision"):
+	if not "pak" in DirAccess.get_directories_at(tmp) or (not coll.ok() and coll.error_text().contains("collision")):
 		print("ok\tcase-fold collision refused: %s" % coll.error_text().split("\n")[0])
 	else:
 		fails += 1

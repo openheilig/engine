@@ -27,17 +27,27 @@ const BUNDLED_HERO_DIGESTS := {
 static func validate_runtime(path: String) -> String:
 	var profile := InstallProfile.probe(path)
 	if not profile.ok(): return profile.error_text()
-	if profile.family != InstallProfile.Family.LGP_LINUX:
-		return "This Android build needs the prepared Linux Gold data"
+	var windows := profile.family == InstallProfile.Family.WINDOWS_GOLD and profile.executable_format == "pe"
+	if not windows and profile.family != InstallProfile.Family.LGP_LINUX:
+		return "Choose an installed Sacred Gold folder for Linux or Windows"
 	for file: String in [
-		"sacred", "world/floor.pak", "world/static.pak", "world/triggers.pak", "world/sectors.keyx",
+		"sacred.exe" if windows else "sacred",
+		"world/floor.pak", "world/static.pak", "world/triggers.pak", "world/sectors.keyx",
 		"pak/items.pak", "pak/models.pak", "pak/texture.pak", "pak/mixed.pak",
 		"pak/motions.pak", "pak/weapon.pak", "pak/creature.pak", "bin/balance.bin",
-		"scripts/us/global.res", "bin/type_npc_seraphim/startcode.bin",
+		"bin/type_npc_seraphim/startcode.bin",
 		"bin/type_npc_seraphim/funkcode.bin", "bin/type_npc_seraphim/vectoren.bin",
 	]:
-		if not FileAccess.file_exists(path.path_join(file)):
+		var found := not InstallProfile.resolve_case(path, file).is_empty() if windows \
+			else FileAccess.file_exists(path.path_join(file))
+		if not found:
 			return "The retail import is missing " + file
+	var settings := SettingsCfg.load_startup("", path)
+	if settings.resource_path(path).is_empty():
+		return "The retail import is missing its localized scripts/<language>/global.res"
+	if windows:
+		if not settings.values.get("DETAILLEVEL", "").is_valid_int():
+			return "Windows Gold import needs its original Settings.cfg (in the game folder or __support/app)"
 	return ""
 
 
@@ -107,6 +117,7 @@ static func _admit(rows: Array, free_bytes: int, hashed: bool) -> Dictionary:
 		# A listed starter is a candidate the copy drops unless its digest is the stock one.
 		if (parts.size() == 1 and parts[0].to_lower() not in ROOT_FILES) \
 				or (parts.size() > 1 and parts[0].to_lower() not in DIRECTORIES \
+				and path.to_lower() != InstallProfile.WINDOWS_SETTINGS \
 				and not (BUNDLED_HERO_DIGESTS.has(path) and (not hashed or BUNDLED_HERO_DIGESTS[path] == row[2]))):
 			return _error("Not a retail data path: " + path)
 		var key := path.to_lower()
@@ -138,6 +149,9 @@ static func _admit(rows: Array, free_bytes: int, hashed: bool) -> Dictionary:
 static func listed(path: String, directory: bool) -> bool:
 	var parts := path.split("/")
 	if parts[-1].begins_with(".") and path != PROFILE_METADATA: return false
+	if parts[0].to_lower() == "__support":
+		var key := path.to_lower()
+		return key in ["__support", "__support/app"] if directory else key == InstallProfile.WINDOWS_SETTINGS
 	if parts.size() == 1:
 		if directory: return parts[0].to_lower() in DIRECTORIES or parts[0] == "save"
 		return parts[0].to_lower() in ROOT_FILES

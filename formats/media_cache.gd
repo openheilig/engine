@@ -1,8 +1,8 @@
 extends RefCounted
 ## User-local conversion, not an engine import or a ResourceLoader entry point.
 ## Host ffmpeg/ffprobe are independently installed executables; never bundled.
-## Source: LGP install/movie MPEG-1 + MP2 (research row 84); Bink is accepted
-## only when the installed host actually decodes its video AND embedded audio.
+## Linux retail uses MPEG; Windows retail may use Bink or WMV. The host
+## must decode the selected movie's video and embedded audio.
 ## Recipe changes require a new version. No commercial media belongs in res://.
 const Pak := preload("res://formats/pak.gd")
 const MOVIES := ["intro", "introuw", "act1", "act2", "act3", "act4", "extro", "extrouw", "ascaron", "oem"]
@@ -26,7 +26,7 @@ func begin(install: String, movie_id: String, ffmpeg: String = "ffmpeg", ffprobe
 		return "unknown installed movie id: %s" % movie_id
 	var source := _source(install, movie_id)
 	if source == "":
-		return "missing or unsafe installed movie: %s (expected movie/%s.mpg or .bik)" % [movie_id, movie_id]
+		return "missing or unsafe installed movie: %s (expected movie/%s.mpg, .bik or .wmv)" % [movie_id, movie_id]
 	_cancelled = false
 	_started = Time.get_ticks_msec()
 	_thread = Thread.new()
@@ -118,7 +118,7 @@ static func _source(install: String, movie_id: String) -> String:
 	var dir := DirAccess.open(directory)
 	if dir == null:
 		return ""
-	for extension: String in ["mpg", "bik"]:
+	for extension: String in ["mpg", "bik", "wmv"]:
 		var candidates: Array[String] = []
 		for file: String in dir.get_files():
 			if file.to_lower() == movie_id + "." + extension:
@@ -142,7 +142,7 @@ func _prepare(source: String, movie_id: String, ffmpeg: String, ffprobe: String)
 		return {"error": "cannot create private media work directory"}
 	var result := _convert(source, movie_id, ffmpeg, ffprobe, root, work)
 	# All paths are fixed names under this worker's private directory.
-	for name: String in ["source.mpg", "source.bik", "movie.ogv", "metadata.json"]:
+	for name: String in ["source.mpg", "source.bik", "source.wmv", "movie.ogv", "metadata.json"]:
 		var path := work.path_join(name)
 		if FileAccess.file_exists(path):
 			DirAccess.remove_absolute(path)
@@ -320,8 +320,8 @@ static func _validate_streams(info: Dictionary, derived: bool) -> String:
 			return "invalid movie dimension metadata"
 	if not video.get("avg_frame_rate") is String or not audio.get("sample_rate") is String or typeof(audio.get("channels")) not in [TYPE_INT, TYPE_FLOAT]:
 		return "invalid movie frame-rate/audio metadata"
-	var video_codecs := ["theora"] if derived else ["mpeg1video", "mpeg2video", "binkvideo"]
-	var audio_codecs := ["vorbis"] if derived else ["mp2", "binkaudio_dct", "binkaudio_rdft"]
+	var video_codecs := ["theora"] if derived else ["mpeg1video", "mpeg2video", "binkvideo", "wmv3"]
+	var audio_codecs := ["vorbis"] if derived else ["mp2", "binkaudio_dct", "binkaudio_rdft", "wmav2"]
 	if video.get("codec_name", "") not in video_codecs or audio.get("codec_name", "") not in audio_codecs:
 		return "unsupported installed movie codecs: %s / %s" % [video.get("codec_name", "?"), audio.get("codec_name", "?")]
 	var width := int(video.get("width", 0))

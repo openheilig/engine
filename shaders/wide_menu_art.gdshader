@@ -6,7 +6,12 @@ uniform sampler2D edge_tones : filter_linear, repeat_disable;
 uniform bool gold = false;
 uniform bool selector = false;
 uniform bool right = false;
-uniform bool wider_than_art = false;
+// Canvas px the panel spans outward from the seam.
+uniform float wing_width = 170.667;
+uniform float band_height = 0.0;
+// Top or bottom band instead of a side wing.
+uniform bool band = false;
+uniform bool bottom = false;
 
 float hash21(vec2 v) {
 	vec3 p = fract(vec3(v.xyx) * 0.1031);
@@ -138,51 +143,67 @@ vec3 selector_side(vec2 p, float seed) {
 
 
 void fragment() {
-	float d = right ? UV.x : 1.0 - UV.x;
-	vec2 p = vec2(d * 170.667, UV.y * 768.0);
-	float seed = right ? 41.38 : 8.27;
-	float grain = hash21(floor(p * 1.24) + seed) - 0.5;
-	vec3 authored;
+	// Scenery continues outward in canvas px; d keeps the seam blends tuned
+	// for the 16:9 wing (170.667 px) and saturates beyond it.
+	float d;
 	vec3 color;
-	if (selector) {
-		authored = selector_side(p, seed);
-		vec3 tones = texture(edge_tones, vec2(0.5, UV.y)).rgb;
-		float fog_bank = smoothstep(0.39, 0.53, UV.y) * (1.0 - smoothstep(0.72, 0.84, UV.y));
-		float match_strength = gold ? 0.70 + 0.23 * fog_bank : 0.70;
+	if (band) {
+		float t = (bottom ? UV.y : 1.0 - UV.y) * band_height;
+		vec2 p = vec2(UV.x * 1024.0, bottom ? 768.0 + t : -t);
+		d = t / 170.667;
+		float seed = bottom ? 23.91 : 61.74;
+		vec3 authored = selector ? selector_side(p, seed) : (gold ? gold_side(p, seed) : basic_side(p, seed));
+		vec3 tones = texture(edge_tones, vec2(UV.x, 0.5)).rgb;
+		float match_strength = selector ? 0.70 : (gold ? 0.57 : 0.62);
 		color = mix(authored, tones, match_strength * (1.0 - smoothstep(0.0, 0.85, d)));
-		color += grain * 0.038;
-		if (d < 0.027) {
-			vec3 near_edge = texture(edge_art, vec2(0.0, UV.y)).rgb;
-			color = mix(near_edge, color, smoothstep(0.0, 0.027, d));
+		color += (hash21(floor(p * 1.24) + seed) - 0.5) * 0.04;
+		color = mix(texture(edge_art, vec2(UV.x, 0.0)).rgb, color, smoothstep(0.0, 0.031, d));
+		if (selector) {
+			color *= 1.0 - 0.26 * smoothstep(0.24, 1.0, d);
 		}
-		color *= 1.0 - 0.26 * smoothstep(0.24, 1.0, d);
-	} else if (gold) {
-		authored = gold_side(p, seed);
-		vec3 near_edge = texture(edge_art, vec2(0.0, UV.y)).rgb;
-		float row = UV.y + (noise(p * vec2(0.035, 0.057) + seed) - 0.5) * 0.035;
-		// Grade the new landscape with a regional palette, not a pulled-out final column.
-		vec3 palette = (texture(edge_art, vec2(0.37, row - 0.024)).rgb
-			+ texture(edge_art, vec2(0.79, row - 0.012)).rgb
-			+ texture(edge_art, vec2(0.54, row)).rgb
-			+ texture(edge_art, vec2(0.88, row + 0.013)).rgb
-			+ texture(edge_art, vec2(0.26, row + 0.025)).rgb) * 0.20;
-		color = mix(authored, palette, 0.57 * (1.0 - smoothstep(0.0, 0.80, d)));
-		color += grain * 0.055;
-		color = mix(near_edge, color, smoothstep(0.0, 0.022, d));
 	} else {
-		authored = basic_side(p, seed);
-		// Blend broad color without drawing a row of retail pixels across the new scenery.
-		vec3 tones = texture(edge_tones, vec2(0.5, UV.y)).rgb;
-		color = mix(authored, tones, 0.62 * (1.0 - smoothstep(0.0, 0.65, d)));
-		color += grain * mix(0.017, 0.044, smoothstep(132.0, 185.0, p.y));
-		if (d < 0.031) {
+		vec2 p = vec2((right ? UV.x : 1.0 - UV.x) * wing_width, UV.y * 768.0);
+		d = p.x / 170.667;
+		float seed = right ? 41.38 : 8.27;
+		float grain = hash21(floor(p * 1.24) + seed) - 0.5;
+		vec3 authored;
+		if (selector) {
+			authored = selector_side(p, seed);
+			vec3 tones = texture(edge_tones, vec2(0.5, UV.y)).rgb;
+			float fog_bank = smoothstep(0.39, 0.53, UV.y) * (1.0 - smoothstep(0.72, 0.84, UV.y));
+			float match_strength = gold ? 0.70 + 0.23 * fog_bank : 0.70;
+			color = mix(authored, tones, match_strength * (1.0 - smoothstep(0.0, 0.85, d)));
+			color += grain * 0.038;
+			if (d < 0.027) {
+				vec3 near_edge = texture(edge_art, vec2(0.0, UV.y)).rgb;
+				color = mix(near_edge, color, smoothstep(0.0, 0.027, d));
+			}
+			color *= 1.0 - 0.26 * smoothstep(0.24, 1.0, d);
+		} else if (gold) {
+			authored = gold_side(p, seed);
 			vec3 near_edge = texture(edge_art, vec2(0.0, UV.y)).rgb;
-			color = mix(near_edge, color, smoothstep(0.0, 0.031, d));
+			float row = UV.y + (noise(p * vec2(0.035, 0.057) + seed) - 0.5) * 0.035;
+			// Grade the new landscape with a regional palette, not a pulled-out final column.
+			vec3 palette = (texture(edge_art, vec2(0.37, row - 0.024)).rgb
+				+ texture(edge_art, vec2(0.79, row - 0.012)).rgb
+				+ texture(edge_art, vec2(0.54, row)).rgb
+				+ texture(edge_art, vec2(0.88, row + 0.013)).rgb
+				+ texture(edge_art, vec2(0.26, row + 0.025)).rgb) * 0.20;
+			color = mix(authored, palette, 0.57 * (1.0 - smoothstep(0.0, 0.80, d)));
+			color += grain * 0.055;
+			color = mix(near_edge, color, smoothstep(0.0, 0.022, d));
+		} else {
+			authored = basic_side(p, seed);
+			// Blend broad color without drawing a row of retail pixels across the new scenery.
+			vec3 tones = texture(edge_tones, vec2(0.5, UV.y)).rgb;
+			color = mix(authored, tones, 0.62 * (1.0 - smoothstep(0.0, 0.65, d)));
+			color += grain * mix(0.017, 0.044, smoothstep(132.0, 185.0, p.y));
+			if (d < 0.031) {
+				vec3 near_edge = texture(edge_art, vec2(0.0, UV.y)).rgb;
+				color = mix(near_edge, color, smoothstep(0.0, 0.031, d));
+			}
 		}
 	}
 	color *= (1.0 - (gold ? 0.24 : 0.11) * smoothstep(0.43, 1.0, d));
-	if (wider_than_art) {
-		color *= 1.0 - smoothstep(0.80, 1.0, d);
-	}
 	COLOR = vec4(color, 1.0);
 }

@@ -197,6 +197,13 @@ static func run(host: Node, argv: Array, before_capture: Callable = Callable()) 
 			return {"ok": false, "error": "cannot create output directory %s" % out}
 	if not await host._await_settled():
 		return {"ok": false, "error": "world did not finish loading"}
+	# Scenario runs pass --settle-frames: the world can settle after a varying number
+	# of frames, so run a fixed count, then start the timeline from a rebased clock.
+	var settle_frames := int(_flag(argv, "--settle-frames=", "0"))
+	for _settle in settle_frames:
+		await host.get_tree().process_frame
+	if settle_frames > 0:
+		host.begin_scenario_timeline()
 
 	var frame_clock := "--drive-clock=frames" in argv
 	const FRAME_MS := 1000.0 / 60.0

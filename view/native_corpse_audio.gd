@@ -231,11 +231,9 @@ func _load_stream(sound_id: int) -> Dictionary:
 			if decoded.has("error"): return _fail("native sound%d: %s" % [sound_id, decoded["error"]])
 			stream = decoded["stream"]
 		0x21:
-			if bytes.size() < 4 or bytes.slice(0, 4).get_string_from_ascii() != "OggS":
-				return _fail("native sound%d has no declared Ogg payload" % sound_id)
-			var ogg := AudioStreamOggVorbis.load_from_buffer(bytes)
-			if ogg != null: ogg.loop = false
-			stream = ogg
+			var decoded := SoundStream.decode_compressed(bytes)
+			if decoded.has("error"): return _fail("native sound%d: %s" % [sound_id, decoded["error"]])
+			stream = decoded["stream"]
 		_:
 			return _fail("native sound%d has unsupported source codec flag" % sound_id)
 	if stream == null or stream.get_length() <= 0.0:
@@ -245,7 +243,7 @@ func _load_stream(sound_id: int) -> Dictionary:
 			stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
 			stream.loop_begin = 0
 			stream.loop_end = roundi(stream.get_length() * stream.mix_rate)
-		elif stream is AudioStreamOggVorbis:
+		elif stream is AudioStreamOggVorbis or stream is AudioStreamMP3:
 			stream.loop = true
 	_streams[sound_id] = stream
 	return {"ok": true}
