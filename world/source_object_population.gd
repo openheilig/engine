@@ -140,6 +140,21 @@ static func _static_census(statics: Sacred.Statics) -> String:
 	for first in range(1, count, 4096):
 		var n := mini(4096, count - first)
 		var block := statics.packed_records(first, n)
+		# Bulk path: a complete block decodes to int32 words in one native
+		# call; each 64-byte record is 16 words, self ID at word 0 and item
+		# type at word 1. Signed and unsigned readings agree on both
+		# comparisons for every reachable value. Anything short, empty or
+		# partial falls through to the per-record path below, unchanged.
+		if block.size() == n * 64:
+			var words := block.to_int32_array()
+			for j in n:
+				var word_at := j * 16
+				var index := first + j
+				if words[word_at] != index:
+					return "869 static producer census cannot admit record%d" % index
+				if words[word_at + 1] == SOULCATCHER:
+					return "static source record%d can produce869; an actual active object population is required" % index
+			continue
 		for j in n:
 			var index := first + j
 			var bytes := block

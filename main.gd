@@ -1319,6 +1319,7 @@ func _ready() -> void:
 			else:
 				player_cell = _session.player_cell
 			_boot_phase("session", Time.get_ticks_msec() - _bt_session)
+			var _bt_tail := Time.get_ticks_msec() if _boot_phases else 0
 			if _session.error != "":
 				push_error(_session.error)
 				get_tree().quit(1)
@@ -1366,12 +1367,24 @@ func _ready() -> void:
 				walk.support_ref = player.support_ref
 				walk.support_layer = player.support_layer
 			if not _restored_on_boot:
+				var _bt_step := Time.get_ticks_msec() if _boot_phases else 0
 				await _loading.step(70, "Initquest")
+				if _bt_step != 0:
+					_boot_phase("tail-step-initquest", Time.get_ticks_msec() - _bt_step)
+			var _bt_dlg := Time.get_ticks_msec() if _boot_phases else 0
 			_initialize_dialogue_runtime(install)
+			if _bt_dlg != 0:
+				_boot_phase("tail-dialogue", Time.get_ticks_msec() - _bt_dlg)
 			if not _restored_on_boot:
+				var _bt_step2 := Time.get_ticks_msec() if _boot_phases else 0
 				await _loading.step(90, "Openquest")
+				if _bt_step2 != 0:
+					_boot_phase("tail-step-openquest", Time.get_ticks_msec() - _bt_step2)
 			if not _restored_on_boot:
+				var _bt_mat := Time.get_ticks_msec() if _boot_phases else 0
 				var materialization_error := _session.materialize_source_actors(9)
+				if _bt_mat != 0:
+					_boot_phase("tail-materialize", Time.get_ticks_msec() - _bt_mat)
 				if materialization_error != "":
 					push_error(materialization_error)
 					get_tree().quit(1)
@@ -1391,6 +1404,7 @@ func _ready() -> void:
 			# (row 616's settle race), so hanging the NPC and creature builds off
 			# _show_player would make them silently absent from exactly the runs
 			# that photograph them.
+			var _bt_rig := Time.get_ticks_msec() if _boot_phases else 0
 			var models: Sacred.Models = Sacred.Models.shared(install.path_join("pak/models.pak"))
 			if _show_player:
 				if models != null:
@@ -1414,6 +1428,10 @@ func _ready() -> void:
 							_player_view.vertex_count, _player_view.triangle_count])
 						_dress_player(install, models, items)
 						_animate_hero(models)
+			if _bt_rig != 0:
+				_boot_phase("tail-player-rig", Time.get_ticks_msec() - _bt_rig)
+			if _bt_tail != 0:
+				_boot_phase("tail-session", Time.get_ticks_msec() - _bt_tail)
 			var _bt_hud := Time.get_ticks_msec()
 			_build_hud(tex_pak)
 			_build_sector_env(install)
@@ -1791,19 +1809,31 @@ func _mount_dialogue_runtime(session: GameSession, ordinary_birth: bool) -> Stri
 	var cast := session.quest_log
 	cast.bind_runtime(session)
 	session.region19_surface_sampler = MorphBurstView.sample
+	var _bt_m0 := Time.get_ticks_msec() if _boot_phases else 0
 	var start := Sacred.Startcode.new(dir)
+	if _bt_m0 != 0:
+		_boot_phase("mount-startcode", Time.get_ticks_msec() - _bt_m0)
 	cast.quest_origin = start.start_cell
+	var _bt_m1 := Time.get_ticks_msec() if _boot_phases else 0
 	var resources := Sacred.Resources.for_install(session.install)
+	if _bt_m1 != 0:
+		_boot_phase("mount-resources", Time.get_ticks_msec() - _bt_m1)
+	var _bt_m2 := Time.get_ticks_msec() if _boot_phases else 0
 	var runtime := DialogueRuntime.new(dir, cast, resources)
 	if not runtime.bootstrap(start):
 		return "dialogue bootstrap: %s" % runtime.last_error
+	if _bt_m2 != 0:
+		_boot_phase("mount-runtime", Time.get_ticks_msec() - _bt_m2)
 	session.dialogue_runtime = runtime
 	if ordinary_birth and session.campaign.is_empty() and session.start_class == "type_npc_seraphim":
 		if session.sim.interior == null:
 			return "ordinary corpse producer census requires the actual static/world mount"
+		var _bt_m3 := Time.get_ticks_msec() if _boot_phases else 0
 		var admission: Dictionary = preload("res://world/source_object_population.gd").certify_ordinary(
 			session._source_bootstrap, runtime.vm, runtime.table, runtime.code,
 			session.sim.interior._statics, session._native_items, session.native_source_context)
+		if _bt_m3 != 0:
+			_boot_phase("mount-certify", Time.get_ticks_msec() - _bt_m3)
 		if admission.has("error"):
 			return str(admission["error"])
 	return ""
@@ -2316,6 +2346,7 @@ func _initialize_dialogue_runtime(install: String) -> void:
 	var dir := install.path_join(base).path_join(_start_class)
 	var cast := _session.quest_log
 	var runtime = _session.dialogue_runtime
+	var _bt_dlg_mount := Time.get_ticks_msec() if _boot_phases else 0
 	if runtime == null:
 		var mounted := _mount_dialogue_runtime(_session, not _restored_on_boot)
 		if mounted != "":
@@ -2323,6 +2354,8 @@ func _initialize_dialogue_runtime(install: String) -> void:
 			get_tree().quit(1)
 			return
 		runtime = _session.dialogue_runtime
+	if _bt_dlg_mount != 0:
+		_boot_phase("tail-dlg-mount", Time.get_ticks_msec() - _bt_dlg_mount)
 	_quest_cast = cast
 	_quest_log = cast
 	var layer := CanvasLayer.new()
@@ -2334,6 +2367,7 @@ func _initialize_dialogue_runtime(install: String) -> void:
 	layer.add_child(_dialogue_view)
 	_dialogue_view.bind_runtime(runtime)
 	_dialogue_view.resized.connect(_layout_scaled_presentations)
+	var _bt_dlg_ui := Time.get_ticks_msec() if _boot_phases else 0
 	var ui := _hud.ui_elements(install, _tex_pak_ref) if _hud != null \
 		else UiElements.new(install, _tex_pak_ref)
 	var admission: Dictionary = _dialogue_view.configure_retail(install, _tex_pak_ref, ui)
@@ -2341,6 +2375,8 @@ func _initialize_dialogue_runtime(install: String) -> void:
 		push_error("dialogue retail presentation: %s" % admission["error"])
 		get_tree().quit(1)
 		return
+	if _bt_dlg_ui != 0:
+		_boot_phase("tail-dlg-configure", Time.get_ticks_msec() - _bt_dlg_ui)
 	_dialogue_view.result_ready.connect(_on_dialogue_result)
 	var presentation_layer := CanvasLayer.new()
 	presentation_layer.layer = 100
@@ -2348,11 +2384,14 @@ func _initialize_dialogue_runtime(install: String) -> void:
 	add_child(presentation_layer)
 	_script_presentation = ScriptPresentation.new()
 	presentation_layer.add_child(_script_presentation)
+	var _bt_dlg_pres := Time.get_ticks_msec() if _boot_phases else 0
 	var presentation_admission: Dictionary = _script_presentation.configure_retail(install, _retail_settings, ui)
 	if not presentation_admission["ok"]:
 		push_error("script retail presentation: %s" % presentation_admission["error"])
 		get_tree().quit(1)
 		return
+	if _bt_dlg_pres != 0:
+		_boot_phase("tail-dlg-present", Time.get_ticks_msec() - _bt_dlg_pres)
 	_layout_scaled_presentations()
 
 
