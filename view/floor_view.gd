@@ -116,6 +116,12 @@ const PAN_SLICE_MAX_USEC := 8000
 ## the same per-frame allowance SectorView uses while settling.
 const SETTLE_SLICE_USEC := 40000
 var settle_mode := false
+## Written by SectorView.stream() every frame: true while sector intake owns
+## decode/build work. Settle mode defers floor composition while this is true:
+## nothing is presented until the settle pump returns, so a build started
+## against a still-growing sector set is cancelled and discarded by the next
+## arrival instead of contributing to the final image.
+var sector_stream_busy := false
 ## Set by SectorView.stage_timing (--boot-phases / load_bench): composition
 ## time accumulates into the owner's stage dictionary under "floor-compose".
 var stage_timing := false
@@ -621,23 +627,39 @@ func _sync_frame() -> void:
 			or not _can_reuse(_build, transform, projection, rect, viewport_rid, anchor)):
 		_cancel_build()
 	# Reserve retirement progress even under repeated camera cancellation.
+	var retire_t := Time.get_ticks_usec() if stage_timing else 0
 	_retire_slice(0 if complete_before_draw else mini(_deadline, Time.get_ticks_usec() + 500))
+	if retire_t != 0:
+		stage_usec["floor-retire"] = stage_usec.get("floor-retire", 0) \
+			+ Time.get_ticks_usec() - retire_t
 	var reusable := _displayed != null \
 		and _can_reuse(_displayed, transform, projection, rect, viewport_rid, anchor)
 	var remaining := 0 if complete_before_draw else maxi(0, _deadline - Time.get_ticks_usec())
+	var actor_t := Time.get_ticks_usec() if stage_timing else 0
 	var actors_active := _sync_actor_targets()
+	if actor_t != 0:
+		stage_usec["floor-actors"] = stage_usec.get("floor-actors", 0) \
+			+ Time.get_ticks_usec() - actor_t
 	var actor_order_changed := _actor_order_dirty
 	if reusable:
 		var admission_changed := false
 		if _displayed.epoch == _epoch and _displayed.revision == _revision:
+			var admission_t := Time.get_ticks_usec() if stage_timing else 0
 			admission_changed = _apply_admission(_displayed)
+			if admission_t != 0:
+				stage_usec["floor-admission"] = stage_usec.get("floor-admission", 0) \
+					+ Time.get_ticks_usec() - admission_t
 		var pan := anchor - _displayed.anchor
 		var moved := _canvas.position != pan
 		_canvas.position = pan
 		if moved:
 			_position_display(rect, transform)
 			_rendered = null
+		var order_t := Time.get_ticks_usec() if stage_timing else 0
 		var shadows_active := _refresh_actor_order(rect)
+		if order_t != 0:
+			stage_usec["floor-actors"] = stage_usec.get("floor-actors", 0) \
+				+ Time.get_ticks_usec() - order_t
 		if _animated or actors_active or shadows_active:
 			_target.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 		elif admission_changed or moved or _target.render_target_update_mode == SubViewport.UPDATE_ALWAYS:
@@ -657,7 +679,14 @@ func _sync_frame() -> void:
 		or motion.y != 0.0 and offset_from_lead.y * motion.y >= 0.0)
 	# Do not accumulate snapshots/RIDs behind a fast rolling camera. When
 	# retirement owes work, the existing remainder drains it before building.
-	if _build == null and _retired.is_empty() and (_dirty or not reusable or prefetch):
+	var build_t := Time.get_ticks_usec() if stage_timing else 0
+	# Settle deferral: while the stream still owns sector intake, starting a
+	# build only burns slices the next arrival discards. _dirty stays set, so
+	# the final compose starts as soon as the stream quiets. Play-time paths
+	# (settle_mode off) and an in-flight build (ticked above/below) are
+	# untouched; is_settled() still gates on the composed generation.
+	if _build == null and _retired.is_empty() and (_dirty or not reusable or prefetch) \
+			and not (settle_mode and sector_stream_busy):
 		if not _sectors.is_empty() or _displayed != null:
 			var build_transform := transform
 			var build_anchor := anchor
@@ -676,7 +705,14 @@ func _sync_frame() -> void:
 		_build_tick.emit()
 	if _build != null and _build.ready:
 		_publish_build(rect, transform, anchor, actors_active)
+	if build_t != 0:
+		stage_usec["floor-build"] = stage_usec.get("floor-build", 0) \
+			+ Time.get_ticks_usec() - build_t
+	var tail_retire_t := Time.get_ticks_usec() if stage_timing else 0
 	_retire_slice()
+	if tail_retire_t != 0:
+		stage_usec["floor-retire"] = stage_usec.get("floor-retire", 0) \
+			+ Time.get_ticks_usec() - tail_retire_t
 
 
 func is_settled() -> bool:

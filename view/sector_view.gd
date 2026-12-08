@@ -582,6 +582,9 @@ func _stream_sectors() -> void:
 	while _build_job.is_empty() and not _pending.is_empty() \
 			and Time.get_ticks_usec() < _slice_deadline:
 		_add_sector(_pending.pop_front())
+	# Settle deferral input for FloorView.sector_stream_busy: recomputed after
+	# the slice loop so a sector committed this frame still counts as busy.
+	_floor_view.sector_stream_busy = not _build_job.is_empty() or not _pending.is_empty()
 	# The consumer gets the remainder, not an additional slice.
 	_floor_view.stream_budget_credit_usec = maxi(-shared, allowance + started - Time.get_ticks_usec()) \
 		if not _settle_mode and not _region_loading else 0
