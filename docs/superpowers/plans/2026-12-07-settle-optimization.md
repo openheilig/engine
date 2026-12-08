@@ -79,11 +79,11 @@ Stages ≥ 150 ms get a task below — `cells` and `floor-compose`. Two ≥ 150 
 
 **Measured:** 307 ms boot median, 372 ms in the 3×3 bench — the largest build stage. Only 24–28 ms of the span is texture decode (`cells-image`); the rest is per-cell `decode_u8` height/light reads, `_tile_stack`/`texture_id`/`slot_uv` lookups and per-corner `Packed*Array` appends.
 
-- [ ] **Step 1: Record a private golden** — probe script hashes `var_to_bytes()` of the pos/uv/uv2/col/idx buffers and the masked buffers for the 3×3 start region into `<private>/cells-golden.tsv` (task 5 pattern).
-- [ ] **Step 2: Implement** — read each sector's cell bytes once into typed arrays (`slice().to_int32_array()` &co), precompute the per-tile quad UV tables, append corners from strided views; keep the per-corner height/light gather but vectorized.
-- [ ] **Step 3: Verify** — probe output equals the golden byte-for-byte; windowed `load_bench --only=view.` `cells` stage ≤ 150 ms (from 372); boot_bench `settle-cells` median drops ≥ 100 ms.
-- [ ] **Step 4: Run** `floor_check,floor_sort_check,sector_scheduler_check,texture_cache_check` → PASS.
-- [ ] **Step 5: Commit.**
+- [x] **Step 1: Record a private golden** — probe script hashes `var_to_bytes()` of the pos/uv/uv2/col/idx buffers and the masked buffers for the 3×3 start region into `<private>/cells-golden.tsv` (task 5 pattern).
+- [x] **Step 2: Implement** — read each sector's cell bytes once into typed arrays (`slice().to_int32_array()` &co), precompute the per-tile quad UV tables, append corners from strided views; keep the per-corner height/light gather but vectorized.
+- [x] **Step 3: Verify** — probe output equals the golden byte-for-byte; windowed `load_bench --only=view.` `cells` stage ≤ 150 ms (from 372); boot_bench `settle-cells` median drops ≥ 100 ms.
+- [x] **Step 4: Run** `floor_check,floor_sort_check,sector_scheduler_check,texture_cache_check` → PASS.
+- [x] **Step 5: Commit.**
 
 ## Final verification
 
