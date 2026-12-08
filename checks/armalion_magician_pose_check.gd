@@ -26,7 +26,7 @@ func _exercise() -> void:
 	if not expect(body != null and body.worn_attached == 1, "build the original textured rig and attached staff"):
 		if body != null: body.free()
 		finish(); return
-	var floor := FloorView.new()
+	var floor := ArmalionFloorView.new()
 	var issue := floor.set_armalion_sector(source, Vector2i(64, 97))
 	if not expect(issue.is_empty(), issue):
 		body.free(); floor.free(); finish(); return

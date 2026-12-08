@@ -16,7 +16,7 @@ var _source: Source
 var _session: GameSession
 var _hero: ActorState
 var _body: ModelView
-var _floor: FloorView
+var _floor: ArmalionFloorView
 var _night: Night
 var _camera: Camera3D
 var _camera_offset: Vector3
@@ -60,7 +60,7 @@ func start(path: String, type := 3, resume_path := "", september_crt_state := -1
 		if not restored.has("session"): return restored["error"]
 		session = restored["session"]
 	var hero := session.registry.get_actor(session.player_id)
-	var floor := FloorView.new()
+	var floor := ArmalionFloorView.new()
 	var sector := Movement.native_cell(hero.native_movement.world_position) / 64
 	var issue := floor.set_armalion_sector(source, sector, session._armalion_triggers)
 	if not issue.is_empty():

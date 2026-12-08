@@ -23,7 +23,7 @@ func _ready() -> void:
 	_screen.hide()
 
 
-func present(december: bool, darkness: int, floor: FloorView, camera: Camera3D,
+func present(december: bool, darkness: int, floor: ArmalionFloorView, camera: Camera3D,
 		creatures: Array[Vector3i], dungeon := false) -> void:
 	if darkness == 0:
 		_screen.hide()

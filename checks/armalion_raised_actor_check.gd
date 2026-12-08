@@ -66,7 +66,7 @@ func _exercise() -> void:
 			[armed, Vector2i(51, 35), "raised-sword.png", session.registry.get_actor(gandhrak)]]:
 		var body: ModelView = row[0]
 		camera.position = Vector3(body.position.x, body.position.y + 28.0, 512.0)
-		var floor := FloorView.new()
+		var floor := ArmalionFloorView.new()
 		var issue := floor.set_armalion_sector(source, row[1], session._armalion_triggers)
 		if not expect(issue.is_empty(), issue):
 			floor.free(); body.free(); finish(); return

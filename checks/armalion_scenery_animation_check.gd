@@ -16,7 +16,7 @@ func _exercise() -> void:
 	var source := Source.new(args[0])
 	if not expect(source.build == "2001-12-11", source.error):
 		finish(); return
-	var floor := FloorView.new()
+	var floor := ArmalionFloorView.new()
 	var issue := floor.set_armalion_sector(source, Vector2i(51, 35))
 	if not expect(issue.is_empty(), issue):
 		floor.free(); finish(); return

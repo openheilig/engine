@@ -11,8 +11,6 @@ const SHADOW_SHADER: Shader = preload("res://shaders/static_shadow.gdshader")
 const MODEL_SHADER: Shader = preload("res://shaders/model_canvas.gdshader")
 const ADDITIVE_MODEL_SHADER: Shader = preload("res://shaders/native_corpse_add.gdshader")
 const ACTOR_SHADOW_SHADER: Shader = preload("res://shaders/actor_shadow_canvas.gdshader")
-const ArmalionFloor := preload("res://view/armalion_floor.gd")
-const ArmalionSource := preload("res://formats/armalion_source.gd")
 var SHADOW_INDICES := PackedInt32Array([0, 1, 2, 2, 1, 3])
 var QUAD_INDICES := PackedInt32Array([0, 1, 2, 0, 2, 3])
 
@@ -153,14 +151,11 @@ const CELLS_PER_CULL_BLOCK := 32
 var _motion_anchor := Vector2(NAN, NAN)
 var _object_sectors: Dictionary[int, Dictionary] = {}
 var _shadow_material: ShaderMaterial
-var _armalion_shadow_alpha := 255
 ## Native static order does not depend on camera or raw admission. Retain one
 ## geometry-revision snapshot across pan and admission changes.
 var _object_order: Array = []
 var _object_order_revision := -1
 var _animated := false
-var _armalion_capture_clock_ms := -1
-var _armalion_triggers: RefCounted
 var _actors: Dictionary[int, Dictionary] = {}
 var _actor_commands: Array[Dictionary] = []
 var pick_revision := 0
@@ -393,13 +388,6 @@ func _bind_shadow_atlas(texture: Texture2D) -> void:
 	_shadow_material.set_shader_parameter(&"shadow_tex", texture)
 
 
-func set_armalion_shadow_alpha(alpha: int) -> void:
-	if _armalion_triggers == null or _shadow_material == null or alpha == _armalion_shadow_alpha: return
-	_armalion_shadow_alpha = alpha
-	_shadow_material.set_shader_parameter(&"shadow_opacity", alpha / 255.0)
-	if _target != null: _target.render_target_update_mode = SubViewport.UPDATE_ONCE
-
-
 func configure_enemy_rings(pak: Sacred.Pak, projection: Basis) -> void:
 	_ring_basis = projection
 	_ring_fill = _ring_texture(pak, "UI_DISPLAY_GROUNDSYMBOL01.TGA")
@@ -435,67 +423,6 @@ func set_sector(key: int, texture: Texture2DArray, arrays: Array, masked_arrays:
 	_sectors[key] = data
 	_revision += 1
 	_dirty = true
-
-
-func set_armalion_sector(source: ArmalionSource, coordinates: Vector2i, triggers: RefCounted = null) -> String:
-	var terrain := ArmalionFloor.build(source, coordinates)
-	if terrain.has("error"): return terrain["error"]
-	if _armalion_triggers == null or (triggers != null and triggers != _armalion_triggers):
-		var owner := triggers if triggers != null else source.open_trigger_state()
-		if owner == null: return "Armalion building art requires the original trigger owner"
-		var shadow_id := 2148 if source.build == "2001-09-20" else 2772
-		var shadow := Sacred.TextureFormat.decode_texture(source.textures, shadow_id)
-		if shadow == null or shadow.get_size() != Vector2i(256, 256):
-			return "invalid original Armalion shadow atlas"
-		_bind_shadow_atlas(ImageTexture.create_from_image(shadow))
-		if _armalion_triggers != null:
-			_armalion_triggers.state_changed.disconnect(_armalion_building_storey_changed)
-		_armalion_triggers = owner
-		_armalion_triggers.state_changed.connect(_armalion_building_storey_changed)
-	var opaque: ArmalionFloor.Surface = terrain["opaque"]
-	var masked: ArmalionFloor.Surface = terrain["masked"]
-	var key := coordinates.y * 100 + coordinates.x
-	set_sector(key, terrain["texture"], opaque.arrays(), masked.arrays(), opaque.metadata, masked.metadata)
-	set_objects(key, terrain["objects"])
-	return ""
-
-
-func armalion_light_publication() -> Vector3i:
-	if _armalion_triggers == null or _displayed == null or not _displayed.ready:
-		return Vector3i(-1, -1, -1)
-	return Vector3i(_displayed.epoch, _displayed.revision, _displayed.admission_revision)
-
-
-func armalion_lights(origin: Vector2i, scale := 1.0) -> Array[Vector3i]:
-	var lights: Array[Vector3i] = []
-	if _displayed == null or _armalion_triggers == null: return lights
-	for span: Dictionary in _displayed.armalion_light_spans:
-		var trigger: int = span["trigger"]
-		if trigger >= 0 and (not _armalion_triggers.has_trigger(trigger) \
-				or _armalion_triggers.state(trigger) != span["armalion_state"]): continue
-		var lamp: Vector3i = span["armalion_light"]
-		var point := Vector2i(Vector2(Vector2i(lamp.x, lamp.y) - origin - Vector2i(512, 384)) * scale) + Vector2i(512, 384)
-		if not Rect2i(-512, -512, 2048, 1792).has_point(point): continue
-		lights.append(Vector3i(point.x, point.y, int(lamp.z * scale)))
-		if lights.size() == 1024: break
-	return lights
-
-
-func _armalion_building_storey_changed(_id: int, _before: int, _state: int) -> void:
-	invalidate_objects()
-
-
-## Pin an original capture's counter without changing Gold or the live clock.
-func set_armalion_capture_clock_ms(milliseconds: int) -> bool:
-	if milliseconds < -1 or milliseconds > 0x7fffffff:
-		return false
-	if milliseconds == _armalion_capture_clock_ms: return true
-	_armalion_capture_clock_ms = milliseconds
-	for data: Dictionary in _object_sectors.values():
-		if not data.has("layer_arrays"): continue
-		for material: ShaderMaterial in data["materials"].values():
-			material.set_shader_parameter(&"armalion_capture_clock_ms", milliseconds)
-	return true
 
 
 func set_objects(key: int, data: Dictionary) -> void:
@@ -1441,7 +1368,7 @@ func _build_object_span(g: Generation, entry: Dictionary) -> bool:
 		for vertex: int in QUAD_INDICES:
 			batch_indices.append(offset + vertex)
 	if not batch_points.is_empty():
-		if span.has("armalion_light"): g.armalion_light_spans.append(span)
+		_collect_light_span(span, g)
 		if span.has("light"): g.light_spans.append(span)
 		_submit_object_batch(g, data, batch_layer, packed,
 			batch_indices, batch_points, batch_colors, batch_uvs)
@@ -1459,7 +1386,7 @@ func _submit_object_batch(g: Generation, data: Dictionary, layer: int, order: in
 			var atlas: Vector2i = data["layer_arrays"][layer]
 			material.set_shader_parameter(&"tex", data["textures"][atlas.x])
 			material.set_shader_parameter(&"layer", atlas.y)
-			material.set_shader_parameter(&"armalion_capture_clock_ms", _armalion_capture_clock_ms)
+			_set_object_dialect_params(material)
 		else:
 			material.set_shader_parameter(&"tex", data["texture"])
 			material.set_shader_parameter(&"layer", layer)
@@ -1476,19 +1403,28 @@ func _apply_admission(g: Generation) -> bool:
 		return false
 	for slot: Dictionary in g.admission_slots:
 		var span: Dictionary = slot["span"]
-		var admitted: bool
-		if span.has("armalion_state"):
-			var trigger: int = span["trigger"]
-			admitted = _armalion_triggers != null and _armalion_triggers.has_trigger(trigger) \
-				and _armalion_triggers.state(trigger) == span["armalion_state"]
-		else:
-			admitted = span["admitted"]
+		var admitted := _admit_span(span)
 		for index in range(slot["start"], slot["end"]):
 			RenderingServer.canvas_item_set_visible(g.items[index], admitted)
 	for item in g.material_13_items:
 		RenderingServer.canvas_item_set_visible(item, not _material_13_hidden)
 	g.admission_revision = _admission_revision
 	return true
+
+
+## Dialect seams: the shared build routes these three decisions through virtual
+## hooks so the base carries no dialect knowledge. ArmalionFloorView overrides
+## them; the base defaults are the ordinary (non-dialect) behaviour.
+func _collect_light_span(_span: Dictionary, _g: Generation) -> void:
+	pass
+
+
+func _set_object_dialect_params(_material: ShaderMaterial) -> void:
+	pass
+
+
+func _admit_span(span: Dictionary) -> bool:
+	return span["admitted"]
 
 
 func _rebuild_actor_order() -> void:

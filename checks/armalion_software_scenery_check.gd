@@ -83,7 +83,7 @@ func _exercise() -> void:
 		selected = 112
 	var sector := Vector2i(38, 29) if mode.is_empty() else cell / 64
 	var key := sector.y * 100 + sector.x
-	var floor := FloorView.new()
+	var floor := ArmalionFloorView.new()
 	var triggers := source.open_trigger_state()
 	if selector >= 0: triggers.replace_state(selector, selector_word)
 	var issue := floor.set_armalion_sector(source, sector, triggers)

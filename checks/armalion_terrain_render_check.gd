@@ -54,7 +54,7 @@ func _exercise() -> void:
 				"cold item state restores that exact visible weapon"):
 			if body != null: body.free()
 			finish(); return
-	var floor := FloorView.new()
+	var floor := ArmalionFloorView.new()
 	if not expect(floor.has_method("set_armalion_sector"), "v4 terrain cannot reach the shared floor compositor"):
 		body.free(); floor.free(); finish(); return
 	var camera := Camera3D.new()
