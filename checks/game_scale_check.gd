@@ -22,22 +22,22 @@ func _run() -> void:
 	var panel := preload("res://view/settings_panel.gd").new()
 	root.add_child(panel)
 	panel.open()
-	var compact: CheckButton = panel._controls.get("compact_hud")
+	var compact: Button = panel._controls.get("compact_hud")
 	if not expect(compact != null and not compact.button_pressed, "Display offers Compact HUD but leaves Classic selected"):
 		finish()
 		return
 	compact.button_pressed = true
-	panel._save()
+	panel._commit()
 	expect(Preferences.read_saved().get("compact_hud") == true and Preferences.active["compact_hud"],
 		"applying the menu option switches the live preference and saves it")
 	panel.open()
 	expect(compact.button_pressed, "the menu remembers the chosen layout")
 	compact.button_pressed = false
-	panel._save()
+	panel._commit()
 	expect(Preferences.read_saved().get("compact_hud") == false and not Preferences.active["compact_hud"],
 		"the same control restores Classic immediately and persistently")
 	panel.open()
-	var option: OptionButton = panel._controls.get("game_scale")
+	var option = panel._controls.get("game_scale")
 	if not expect(option != null and option.item_count == 3 and option.selected == 0,
 			"Display settings offer 1x, 1.5x and 2x with 1x selected"):
 		panel.queue_free()

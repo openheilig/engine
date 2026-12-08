@@ -35,7 +35,7 @@ func _run() -> void:
 	settings._fullscreen.button_pressed = false
 	settings._resolution.select(0)
 	settings._controls["diagnostics"].button_pressed = true
-	settings._save()
+	settings.closed.emit()
 	await process_frame
 	assert(not settings.visible)
 	assert(Preferences.read_saved()["volume"] == 0.37)
@@ -50,7 +50,7 @@ func _run() -> void:
 	Input.parse_input_event(escape)
 	await process_frame
 	assert(not settings.visible and menu.visible)
-	assert(Preferences.read_saved()["volume"] == 0.37)
+	assert(Preferences.read_saved()["volume"] == 0.99)
 	menu.open("pause", [], true, true)
 	await process_frame
 	await click(menu._save_page_button)

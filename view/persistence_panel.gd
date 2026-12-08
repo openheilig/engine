@@ -26,7 +26,7 @@ var _leave_cancel: Button
 var _leave_accept: Button
 var _chrome: RetailChrome
 
-var _settings: VBoxContainer
+var _settings: PanelContainer
 var _menu_body: VBoxContainer
 var _slot_body: VBoxContainer
 var _page: String = "home"
@@ -100,7 +100,7 @@ func _init() -> void:
 	pages.add_child(body)
 	_menu_body = body
 	_settings = SettingsPanel.new()
-	pages.add_child(_settings)
+	_root.add_child(_settings)
 	_settings.closed.connect(_close_settings)
 	_settings.applied.connect(func(values: Dictionary) -> void: settings_applied.emit(values))
 	_settings.data_import_requested.connect(func() -> void: data_import_requested.emit())
@@ -230,6 +230,7 @@ func _resize_menu() -> void:
 ## colour and button art on the pause/save/load menus and hero selector.
 func configure(install: String, pak) -> void:
 	_chrome = RetailChrome.new(install, pak)
+	_settings.configure(_chrome)
 	_campaign_setup.configure(install, _chrome)
 	if not _chrome.ok:
 		return
@@ -443,6 +444,7 @@ func _go_home() -> void:
 
 
 func _open_settings() -> void:
+	_panel.visible = false
 	_menu_body.visible = false
 	_settings.set_data_import_available(_from_menu)
 	_settings.open()
@@ -450,6 +452,7 @@ func _open_settings() -> void:
 
 
 func _close_settings() -> void:
+	_panel.visible = true
 	if _from_menu:
 		_return_to_menu()
 		return

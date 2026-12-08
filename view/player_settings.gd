@@ -18,6 +18,9 @@ const RETAIL := {"detail": "DETAILLEVEL", "quality": "SOUNDQUALITY",
 	"taskbar_icons": "TASKBAR_ICONS"}
 static var active: Dictionary = {}
 
+static func defaults() -> Dictionary:
+	return DEFAULTS.merged({"fullscreen": true, "size": Vector2i(1280, 720), "vsync": true, "muted": false, "volume": 1.0}, true)
+
 static func current() -> Dictionary:
 	var values := DEFAULTS.merged(active, true)
 	var fullscreen := DisplayServer.window_get_mode() in [DisplayServer.WINDOW_MODE_FULLSCREEN, DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN]
@@ -129,6 +132,8 @@ static func _apply_window(values: Dictionary) -> void:
 static func apply(values: Dictionary) -> void:
 	active = DEFAULTS.merged(values, true)
 	RenderingServer.global_shader_parameter_set(&"native_liquid_detail", active["detail"])
+	# Black, not the engine grey, so a sub-pixel edge at the screen border never shows a colour stripe.
+	RenderingServer.set_default_clear_color(Color.BLACK)
 	var window := (Engine.get_main_loop() as SceneTree).root
 	var android := OS.get_name() == "Android"
 	if not android:
