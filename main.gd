@@ -1291,9 +1291,12 @@ func _ready() -> void:
 	if region == Vector3i.ZERO and _probe_ticks <= 0:
 		var _bt_ig := Time.get_ticks_msec() if _boot_phases else 0
 		_build_persistence_panel()
+		if _boot_phases:
+			_boot_phase("pre-panel", Time.get_ticks_msec() - _bt_ig)
+		var _bt_ig2 := Time.get_ticks_msec() if _boot_phases else 0
 		await _loading.step(60, "Initgame")
-		if _bt_ig != 0:
-			_boot_phase("pre-initgame", Time.get_ticks_msec() - _bt_ig)
+		if _bt_ig2 != 0:
+			_boot_phase("pre-step-initgame", Time.get_ticks_msec() - _bt_ig2)
 		if _load_path != "":
 			# cEngine "Loading savegame" 95, then the save reader (80CCA20) with
 			# a3=1: the GFXLOADING screen and its label stay. Only the in-game
@@ -1642,7 +1645,12 @@ func _build_persistence_panel() -> void:
 	_persistence_panel.continue_requested.connect(_on_continue_requested)
 	_persistence_panel.new_game_requested.connect(_on_new_game_requested)
 	_persistence_panel.install_path = _install_ref
-	_persistence_panel.configure(_install_ref, _tex_pak_ref)
+	# configure() is the panel's only expensive step (RetailChrome theme, button
+	# art, settings/campaign sub-panels -- measured 211 of the 234 ms boot cost).
+	# Defer it to first display: the object and its signal wiring exist now, so
+	# every .visible check and menu_returned connection keeps working, but a boot
+	# that never opens the persistence menu does not pay for the chrome.
+	_persistence_panel.tex_pak = _tex_pak_ref
 	_persistence_panel.main_menu_requested.connect(_return_to_main_menu)
 	_persistence_panel.settings_applied.connect(_apply_player_settings)
 	_persistence_panel.data_import_requested.connect(_replace_game_data)

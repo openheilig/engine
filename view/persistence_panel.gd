@@ -18,6 +18,10 @@ const SAVE_DIRECTORY := "user://saves/"
 const SettingsPanel := preload("res://view/settings_panel.gd")
 const CampaignPanel := preload("res://view/campaign_panel.gd")
 var install_path: String = ""
+## Set by the owner before first display; _ensure_configured() feeds these to
+## configure() so boot can defer the expensive chrome build.
+var tex_pak
+var _configured := false
 var start_selection: Dictionary = {}
 var _campaign_setup: CampaignPanel
 var _main_menu_button: Button
@@ -229,6 +233,9 @@ func _resize_menu() -> void:
 ## Retail's own pause-menu surface: the owned AntiquaSSK face, retail backdrop
 ## colour and button art on the pause/save/load menus and hero selector.
 func configure(install: String, pak) -> void:
+	if _configured:
+		return
+	_configured = true
 	_chrome = RetailChrome.new(install, pak)
 	_settings.configure(_chrome)
 	_campaign_setup.configure(install, _chrome)
@@ -252,7 +259,17 @@ func configure(install: String, pak) -> void:
 		_chrome.style_button(b)
 		b.add_theme_stylebox_override("focus", focus)
 
+
+func _ensure_configured() -> void:
+	# Only auto-configure when the owner armed the panel with install data.
+	# Standalone panels (component checks) set neither and stay unconfigured,
+	# exactly as before this deferral existed.
+	if not _configured and install_path != "" and tex_pak != null:
+		configure(install_path, tex_pak)
+
+
 func open(mode: String, slots: Array[Dictionary], can_save: bool, can_continue: bool) -> void:
+	_ensure_configured()
 	_mode = mode
 	_from_menu = false
 	_page = "saves" if mode in ["save", "load"] else "home"
