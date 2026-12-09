@@ -6,6 +6,7 @@ signal data_import_requested
 
 const Preferences := preload("res://view/player_settings.gd")
 const Choice := preload("res://view/settings_choice.gd")
+const BuildInfo := preload("res://build_info.gd")
 ## Minimum touch target on every control (44 px, the phone guideline).
 const TOUCH_TARGET := 44.0
 const RAIL_WIDTH := 120.0
@@ -150,6 +151,9 @@ func _build_pages() -> void:
 	if version_line == "":
 		version_line = "Version %s" % str(ProjectSettings.get_setting("application/config/version", "dev"))
 	_row(about, version_line)
+	_row(about, "Commit %s" % BuildInfo.git_commit())
+	var godot_info: Dictionary = Engine.get_version_info()
+	_row(about, "Godot %s.%s.%s" % [godot_info.get("major"), godot_info.get("minor"), godot_info.get("patch")])
 	_row(about, "by Roman Linev and the OpenHeilig contributors")
 	_row(about, "MIT License")
 	_action(about, "github.com/openheilig", func() -> void: OS.shell_open("https://github.com/openheilig"))
