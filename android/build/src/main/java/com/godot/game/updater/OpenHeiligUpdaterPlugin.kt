@@ -143,6 +143,15 @@ class OpenHeiligUpdaterPlugin(godot: Godot) : GodotPlugin(godot), Controller.Hos
 	@UsedByGodot
 	fun setPreference(key: String, on: Boolean) = controller.setPreference(key, on)
 
+	/** Installed app version for the settings About page. */
+	@UsedByGodot
+	fun appInfo(): String {
+		val json = org.json.JSONObject()
+		json.put("versionName", com.godot.game.BuildConfig.VERSION_NAME)
+		json.put("versionCode", com.godot.game.BuildConfig.VERSION_CODE)
+		return json.toString()
+	}
+
 	override fun onGodotSetupCompleted() {
 		// Startup reconciliation after restart or in-place app replacement.
 		controller.reconcileStartup()

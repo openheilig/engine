@@ -136,6 +136,19 @@ func _build_pages() -> void:
 	_controls["diagnostics"] = _toggle(data[0], "Show diagnostics (F3)")
 	_data_import = _action(data[1], "Choose game data folder", func() -> void: data_import_requested.emit())
 	_action(data[1], "Save diagnostic log", _save_diagnostic_log)
+	var about := _page("About", 1)[0]
+	var app_title := Label.new()
+	app_title.text = "OpenHeilig"
+	app_title.add_theme_font_size_override("font_size", 24)
+	app_title.add_theme_color_override("font_color", HEADING)
+	about.add_child(app_title)
+	if OS.get_name() == "Android" and Engine.has_singleton("OpenHeiligUpdater"):
+		var app_info: Variant = JSON.parse_string(Engine.get_singleton("OpenHeiligUpdater").appInfo())
+		if app_info is Dictionary:
+			_row(about, "Version %s (%d)" % [str(app_info.get("versionName", "")), int(app_info.get("versionCode", 0))])
+	_row(about, "by Roman Linev and the OpenHeilig contributors")
+	_row(about, "MIT License")
+	_action(about, "github.com/openheilig", func() -> void: OS.shell_open("https://github.com/openheilig"))
 
 
 func set_data_import_available(available: bool) -> void:
