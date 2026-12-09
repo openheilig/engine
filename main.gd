@@ -1017,6 +1017,10 @@ func _ready() -> void:
 		get_tree().quit(1)
 		return
 	if _scenario_requested:
+		# Scenario runs are a determinism harness: drive the sim from the fixed tick,
+		# never the wall clock. Without this, _live_elapsed stays on whenever
+		# --fixed-fps isn't seen in get_cmdline_args(), reintroducing run-to-run jitter.
+		_live_elapsed = false
 		if _scenario_name.is_empty() or _checkpoint_path.is_empty() or _scenario_run_id.is_empty():
 			push_error("scenario requires nonempty --scenario, --checkpoint-out and --scenario-run-id")
 			get_tree().quit(1)
@@ -1330,6 +1334,12 @@ func _ready() -> void:
 			# paths produce identical state by construction. _registry/
 			# _quest_log/_player_id remain as aliases for the many call sites
 			# that predate the session; they are the same objects.
+			# Scenario/checkpoint runs are a determinism harness: seed the ambient
+			# sim from a fixed rng_state + clock instead of the wall clock and
+			# Godot's random global seed, so repeat runs are bit-identical.
+			if _scenario_requested:
+				GameSession.deterministic_ambient_rng = 1
+				GameSession.deterministic_ambient_clock_ms = 0
 			var _bt_session := Time.get_ticks_msec()
 			if _session == null:
 				_session = GameSession.new_game(install, player_cell, _hero_path,
@@ -3071,13 +3081,19 @@ func _process(delta: float) -> void:
 	if _scenario_name != "":
 		gear_tick = Engine.get_process_frames() - _timeline_start_frame if _scenario_timeline_active else 0
 	RenderingServer.global_shader_parameter_set(&"native_gear_tick", gear_tick & 0xffff)
-	var elapsed := 0.0 if _scenario_name != "" and not _scenario_timeline_active else delta
+	# Scenario runs are a determinism harness: drive sim + scene clock from a fixed
+	# tick, not the _process delta, whose host timing (xvfb jitter even at --fixed-fps)
+	# diverged repeat runs. Ordinary play (no --scenario) keeps the real delta.
+	var fdelta := delta
+	if _scenario_name != "" and not _live_elapsed and _sim != null:
+		fdelta = _sim.tick_dt()
+	var elapsed := 0.0 if _scenario_name != "" and not _scenario_timeline_active else fdelta
 	if _live_elapsed:
 		var now := int(Time.get_unix_time_from_system() * 1000.0) - IsoCamera.INPUT_EPOCH_MS
 		elapsed = (now - _native_frame_ms) * 0.001
 		_native_frame_ms = now
 	else:
-		_fixed_scene_seconds += delta
+		_fixed_scene_seconds += fdelta
 	_show_world_cursor(_startup_ready and _show_hud and not _ui_paused)
 	# Modifier/button lifetimes are sampled before advancing the one sim clock.
 	if _startup_ready and _session != null:

@@ -31,6 +31,14 @@ const ArmalionArrow := preload("res://world/armalion_arrow.gd")
 const ArmalionClock := preload("res://world/armalion_clock.gd")
 const ArmalionPursuit := preload("res://world/armalion_pursuit.gd")
 const ArmalionModels := preload("res://formats/armalion_models.gd")
+
+## Deterministic ambient seeding for scenario/checkpoint harness runs. The engine
+## sets these before new_game so _initialize_ambient uses a fixed rng_state + clock
+## instead of the wall clock and Godot's randomly-seeded global RNG; repeat runs are
+## then bit-identical. Defaults (0 / -1) mean ordinary play: real clock, random seed.
+static var deterministic_ambient_rng: int = 0
+static var deterministic_ambient_clock_ms: int = -1
+
 signal armalion_effect_requested(stream: AudioStreamMP3)
 signal armalion_notice_requested(text: String)
 signal armalion_dialogue_changed(state: Dictionary)
@@ -928,11 +936,20 @@ func _initialize_ambient(hero: Sacred.Hero, difficulty: int) -> String:
 	_source_bootstrap = startup
 	var counts := PackedByteArray()
 	counts.resize(100)
-	var unix_ms := int(Time.get_unix_time_from_system() * 1000.0)
-	# The LGP platform clock uses this epoch, or first-observation minus1
-	# when the system clock predates it. Persist the supplied port clock.
-	var clock := (unix_ms - mini(1219300000000, unix_ms - 1)) & 0xffffffff
-	ambient.initialize({"rng_state": int(randi() % (AmbientState.RNG_MODULUS - 1)) + 1,
+	var rng_seed: int
+	var clock: int
+	if deterministic_ambient_rng != 0:
+		# Deterministic harness: fixed ambient seed + clock, never the wall clock
+		# or Godot's randomly-seeded global RNG, so repeat runs are bit-identical.
+		rng_seed = deterministic_ambient_rng
+		clock = deterministic_ambient_clock_ms
+	else:
+		var unix_ms := int(Time.get_unix_time_from_system() * 1000.0)
+		# The LGP platform clock uses this epoch, or first-observation minus1
+		# when the system clock predates it. Persist the supplied port clock.
+		clock = (unix_ms - mini(1219300000000, unix_ms - 1)) & 0xffffffff
+		rng_seed = int(randi() % (AmbientState.RNG_MODULUS - 1)) + 1
+	ambient.initialize({"rng_state": rng_seed,
 		"last_region": 0xffffffff, "clock_ms": clock,
 		"stats_duration_ms": hero.source_duration_ms, "difficulty": difficulty,
 		"detail_level": detail, "hero_set_counts": Array(counts), "last_tick": 0,
