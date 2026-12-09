@@ -142,10 +142,14 @@ func _build_pages() -> void:
 	app_title.add_theme_font_size_override("font_size", 24)
 	app_title.add_theme_color_override("font_color", HEADING)
 	about.add_child(app_title)
+	var version_line := ""
 	if OS.get_name() == "Android" and Engine.has_singleton("OpenHeiligUpdater"):
 		var app_info: Variant = JSON.parse_string(Engine.get_singleton("OpenHeiligUpdater").appInfo())
 		if app_info is Dictionary:
-			_row(about, "Version %s (%d)" % [str(app_info.get("versionName", "")), int(app_info.get("versionCode", 0))])
+			version_line = "Version %s (%d)" % [str(app_info.get("versionName", "")), int(app_info.get("versionCode", 0))]
+	if version_line == "":
+		version_line = "Version %s" % str(ProjectSettings.get_setting("application/config/version", "dev"))
+	_row(about, version_line)
 	_row(about, "by Roman Linev and the OpenHeilig contributors")
 	_row(about, "MIT License")
 	_action(about, "github.com/openheilig", func() -> void: OS.shell_open("https://github.com/openheilig"))
