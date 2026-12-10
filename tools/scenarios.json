@@ -26,14 +26,32 @@
 			"class": "type_npc_seraphim",
 			"campaign": "",
 			"steps": [
-				{"ms": 500, "verb": "move", "args": ["640", "400"]},
-				{"ms": 700, "verb": "click", "args": ["640", "400"]}
+				{"ms": 300, "verb": "click", "args": ["369", "635"]},
+				{"ms": 800, "verb": "click", "args": ["627", "461"]},
+				{"ms": 1300, "verb": "move", "args": ["640", "400"]},
+				{"ms": 1500, "verb": "click", "args": ["640", "400"]}
 			],
 			"shots_ms": [0, 2500, 6000],
 			"checkpoints": {
 				"2500": {"require_click_goal": true},
 				"6000": {"arrive": true, "expect_anim": "IDLE"}
 			}
+		},
+		{
+			"name": "drag-probe",
+			"route": "default",
+			"class": "type_npc_seraphim",
+			"campaign": "",
+			"steps": [
+				{"ms": 300, "verb": "click", "args": ["369", "635"]},
+				{"ms": 800, "verb": "click", "args": ["627", "461"]},
+				{"ms": 1200, "verb": "hold", "args": ["512", "384"]},
+				{"ms": 1400, "verb": "move", "args": ["412", "384"]},
+				{"ms": 1800, "verb": "move", "args": ["362", "384"]},
+				{"ms": 5600, "verb": "release", "args": []}
+			],
+			"shots_ms": [1100, 2500, 4000, 5500, 7000],
+			"checkpoints": {}
 		}
 	]
 }
