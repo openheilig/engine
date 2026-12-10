@@ -1482,7 +1482,12 @@ func _ready() -> void:
 					_build_quest_cast(install, models, items, tex_pak)
 					if _boot_phases: _boot_phase("cast-quest", Time.get_ticks_msec() - _bt_cast)
 					_scripted_models = models
-					_spawn_sector_views(_registry.ids(), _scripted_models, items, tex_pak)
+					if _scenario_requested:
+						# Determinism harness: complete every boot rig mount (and its
+						# authored-listener sim write) before the timeline starts.
+						await _spawn_sector_views(_registry.ids(), _scripted_models, items, tex_pak)
+					else:
+						_spawn_sector_views(_registry.ids(), _scripted_models, items, tex_pak)
 					if _boot_phases: _boot_phase("cast-sector-views", Time.get_ticks_msec() - _bt_cast)
 			_boot_phase("cast+views", Time.get_ticks_msec() - _bt_cast)
 
@@ -2323,6 +2328,17 @@ func _run_scenario() -> void:
 			if model != null:
 				model.freeze_anim(_scenario_freeze_at)
 		_scenario_visual_frozen = true
+	# Hermetic gate viewport: saved player window settings must not alter the
+	# declared qualification surface (drive.gd RETAIL_W/H). Force a windowed
+	# 1024x768 at 1:1 content scale for the scenario run only, and let the
+	# resize settle before Drive.run measures the viewport.
+	var gate_window := (Engine.get_main_loop() as SceneTree).root
+	gate_window.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
+	gate_window.content_scale_factor = 1.0
+	gate_window.mode = Window.MODE_WINDOWED
+	gate_window.size = Vector2i(Drive.RETAIL_W, Drive.RETAIL_H)
+	await get_tree().process_frame
+	await get_tree().process_frame
 	var script := ""
 	for step: Dictionary in _scenario_steps:
 		script += "%d %s %s; " % [int(step["ms"]), step["verb"],
@@ -3079,7 +3095,9 @@ func _process(delta: float) -> void:
 		_sector_rig_slice.emit()
 	var gear_tick := Time.get_ticks_msec()
 	if _scenario_name != "":
-		gear_tick = Engine.get_process_frames() - _timeline_start_frame if _scenario_timeline_active else 0
+		# Determinism: count sim ticks, not host-paced process frames — frame
+		# counts at capture diverge between repeat runs under xvfb jitter.
+		gear_tick = _sim.tick if (_scenario_timeline_active and _sim != null) else 0
 	RenderingServer.global_shader_parameter_set(&"native_gear_tick", gear_tick & 0xffff)
 	# Scenario runs are a determinism harness: drive sim + scene clock from a fixed
 	# tick, not the _process delta, whose host timing (xvfb jitter even at --fixed-fps)
@@ -7423,7 +7441,7 @@ func _spawn_sector_views(ids: Array[int], models: Sacred.Models,
 		if staged and _sector_rig_building and not pick["corpse_bound"]:
 			deferred += 1
 			continue
-		if _startup_ready and built > 0 and not pick["corpse_bound"] \
+		if _startup_ready and built > 0 and not _scenario_requested and not pick["corpse_bound"] \
 				and (prepared_batch or Time.get_ticks_usec() - started > RIG_SLICE_USEC):
 			deferred += 1
 			continue
@@ -7470,7 +7488,7 @@ func _spawn_sector_views(ids: Array[int], models: Sacred.Models,
 		_creature_cells.append(cell)
 		if actor.native_motion != null:
 			_apply_npc_motion(pv, actor, true)
-		if pending:
+		if pending and not _scenario_requested:
 			break # Remaining actors are rediscovered against the current frame and session.
 	print("sector-views\tbuilt=%d\tdeferred=%d" % [built, deferred])
 
