@@ -275,13 +275,9 @@ func _bind_sim_hooks() -> void:
 	sim.pursuit_draw = ambient.draw
 	sim.pursuit_admission = _native_navigation_admission
 	sim.pursuit_door_query = _initial_pursuit_door
-	sim.restrict_focus_support = _chapel_exit_locked
+	# No focus-support restriction: the frozen native route crosses the chapel
+	# exit while quest 1 runs (route doc C1 / native23 held support1→0; contract C1).
 
-
-func _chapel_exit_locked(actor: ActorState) -> bool:
-	# The novice's installed exit01 choice closes Quest 1 and starts Quest 9.
-	return actor.support_ref == 758530 and campaign.is_empty() and start_class == START_CLASS \
-		and quest_log.is_running(1)
 
 func enqueue_dialogue(definition: String, owner: int, handle: String) -> void:
 	if handle.is_empty():
